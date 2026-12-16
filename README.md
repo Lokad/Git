@@ -13,8 +13,7 @@ use the commit IDs for all file and history queries.
 using Lokad.NGit;
 
 var repo = Repository.Open("/srv/project.git");
-var release = repo.ReadCommit(repo.ResolveCommit("refs/tags/v1"));
-var tip = repo.ReadCommit(repo.ResolveCommit("main"));
+var (release, tip) = repo.ReadCommitPair("refs/tags/v1", "main");
 
 Console.WriteLine($"{release.Id} {release.Subject}");
 Console.WriteLine($"{tip.Id} {tip.Author.Name} {tip.Author.When:o}");
@@ -26,6 +25,9 @@ foreach (var change in repo.Compare(release.Id, tip.Id))
     Console.WriteLine($"{change.Kind} {change.Path}");
 ```
 
+`ReadCommitPair` peels both revisions and reads their commit metadata. It
+shares a single packed reference table for the two lookups. Loose refs can
+change independently during a call. Each new call reads current refs.
 `Resolve("v1")` returns the tag object's ID for an annotated tag.
 `ResolveCommit("v1")` follows the tag chain. `FindReference("HEAD")`
 reports an unborn branch with a null ID. `FindEntry` returns null for an

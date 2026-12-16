@@ -5,6 +5,83 @@ namespace Lokad.NGit.Tests;
 public sealed class RefTests
 {
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void CommitPairsResolveEachEndpointIncludingSymbolsAndSuffixes(bool sha256)
+    {
+        using var repo = new ReaderFixture(sha256, packed: false);
+        var reader = Repository.Open(repo.DirectoryPath);
+        File.WriteAllText(Path.Combine(repo.DirectoryPath, "refs/tags/alias"), "ref: refs/tags/v1\n");
+        Check();
+        repo.Repack();
+        Check();
+
+        File.WriteAllText(Path.Combine(repo.DirectoryPath, "refs/heads/main"), repo.FirstCommitId);
+        Assert.Equal(repo.FirstCommitId, reader.ReadCommitPair("v1", "main").To.Id.ToString());
+        File.WriteAllText(Path.Combine(repo.DirectoryPath, "refs/heads/v1"), repo.FirstCommitId);
+        Assert.Throws<AmbiguousRevisionException>(() => reader.ReadCommitPair("main", "v1"));
+        Assert.Throws<AmbiguousRevisionException>(() => reader.ReadCommitPair("v1", "main"));
+        Assert.Throws<ArgumentException>(() => reader.ReadCommitPair("main", "../config"));
+        Assert.Throws<KeyNotFoundException>(() => reader.ReadCommitPair("absent", "HEAD"));
+        Assert.Throws<InvalidOperationException>(() => reader.ReadCommitPair("HEAD", repo.BlobId));
+        Assert.Throws<OperationCanceledException>(() => reader.ReadCommitPair("main", "HEAD", new CancellationToken(true)));
+
+        void Check()
+        {
+            foreach (var (left, right) in new[] { ("v1", "main"), ("alias", "HEAD"), ("@", "main^"),
+                         ("main^", "main~2"), ("v1^{commit}", "refs/heads/main"), (repo.TagId[..8], repo.TipId) })
+            {
+                var (from, to) = reader.ReadCommitPair(left, right);
+                Assert.Equal(reader.ResolveCommit(left), from.Id);
+                Assert.Equal(reader.ResolveCommit(right), to.Id);
+            }
+        }
+    }
+
+    [Fact]
+    public void ReplacementsAndRemovalOfPackedRefsAreVisibleBetweenPairs()
+    {
+        using var repo = new ReaderFixture(false, packed: true);
+        var reader = Repository.Open(repo.DirectoryPath);
+        var path = Path.Combine(repo.DirectoryPath, "packed-refs");
+        var timestamp = File.GetLastWriteTimeUtc(path);
+        var previous = File.ReadAllText(path);
+        Assert.Equal(repo.TipId, reader.ReadCommitPair("v1", "main").To.Id.ToString());
+        File.WriteAllText(path, previous.Replace(repo.TipId, repo.FirstCommitId, StringComparison.Ordinal));
+        File.SetLastWriteTimeUtc(path, timestamp);
+        Assert.Equal(repo.FirstCommitId, reader.ReadCommitPair("v1", "main").To.Id.ToString());
+        File.Delete(path);
+        Assert.Throws<KeyNotFoundException>(() => reader.ReadCommitPair("v1", "main"));
+        File.WriteAllText(path, previous);
+        Assert.Equal(repo.TipId, reader.ReadCommitPair("v1", "main").To.Id.ToString());
+    }
+
+    [Theory]
+    [InlineData("refs")]
+    [InlineData("refs/heads")]
+    [InlineData("packed-refs")]
+    public void CommitPairsRejectLinksAfterAWarmRead(string name)
+    {
+        if (OperatingSystem.IsWindows()) return;
+        using var repo = new ReaderFixture(false, packed: true);
+        var reader = Repository.Open(repo.DirectoryPath);
+        Assert.Equal(repo.TipId, reader.ReadCommitPair("v1", "main").To.Id.ToString());
+        var path = Path.Combine(repo.DirectoryPath, name);
+        if (Directory.Exists(path))
+        {
+            Directory.Move(path, path + "-old");
+            Directory.CreateSymbolicLink(path, path + "-old");
+        }
+        else
+        {
+            File.Move(path, path + "-old");
+            File.CreateSymbolicLink(path, path + "-old");
+        }
+        Assert.Throws<NotSupportedException>(() => reader.ReadCommitPair("v1", "main"));
+        Assert.Throws<NotSupportedException>(() => reader.ResolveCommit("main"));
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void RepackBetweenYieldsDoesNotHideRefs(bool sha256)

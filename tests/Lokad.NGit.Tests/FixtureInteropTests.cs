@@ -31,6 +31,8 @@ public sealed class FixtureInteropTests
         var release = repository.ResolveCommit("v1");
         Assert.Equal(release, repository.Resolve("HEAD^"));
         Assert.Equal(fixture.TaggedCommitId, release.ToString());
+        var pair = repository.ReadCommitPair("v1", "main");
+        Assert.Equal((release, tip), (pair.From.Id, pair.To.Id));
         Assert.Equal("v1", repository.DescribeTag(tip));
         Assert.Equal(Encoding.UTF8.GetString(ReaderFixture.TaggedFileContent), repository.ReadText(release, path));
         var expected = await Git.RunAsync(clone, "diff", "--no-renames", "--name-only", "-z", "v1", "main");

@@ -19,31 +19,21 @@ internal sealed class RefStore(RepositoryLayout layout)
 
     internal GitReference? Resolve(string name)
     {
-        ArgumentException.ThrowIfNullOrEmpty(name);
-        if (name == "@")
-            name = "HEAD";
-        if (!RefName.IsValid(name))
-            throw new ArgumentException("Invalid reference name.", nameof(name));
-
         var files = new Files(layout, _table);
-        if (name == "HEAD" || name.StartsWith("refs/", StringComparison.Ordinal))
-            return files.Resolve(new RefName(name));
+        return files.Match(name, files.ReadCandidates(name));
+    }
 
-        // Read loose candidates before loading packed-refs. A concurrent pack-refs
-        // publishes its new table first and only then removes the loose copies.
-        var candidates = new[] { $"refs/{name}", $"refs/tags/{name}", $"refs/heads/{name}",
-            $"refs/remotes/{name}", $"refs/remotes/{name}/HEAD" };
-        var loose = files.ReadCandidates(candidates);
-        GitReference? match = null;
-        for (int i = 0; i < candidates.Length; i++)
+    internal (GitReference? From, GitReference? To) ResolvePair(string from, string to, CancellationToken token)
+    {
+        var files = new Files(layout, _table, token);
+        var left = files.ReadCandidates(from);
+        if (from == to)
         {
-            if (files.Resolve(new RefName(candidates[i]), loose[i]) is not { } found)
-                continue;
-            if (match is not null)
-                throw new AmbiguousRevisionException(name);
-            match = found;
+            var match = files.Match(from, left);
+            return (match, match);
         }
-        return match;
+        var right = files.ReadCandidates(to);
+        return (files.Match(from, left), files.Match(to, right));
     }
 
     internal IEnumerable<GitReference> Enumerate(CancellationToken cancellationToken = default)
@@ -121,24 +111,39 @@ internal sealed class RefStore(RepositoryLayout layout)
 
         internal Dictionary<string, GitReference> Packed => _packed ??= ReadPacked();
 
-        internal GitReference? Resolve(RefName name) => Resolve(name, ReadLoose(name));
+        internal readonly record struct Candidate(RefName Name, RefName Target, string? FirstTarget, string? Loose);
 
-        internal GitReference? Resolve(RefName name, string? loose)
+        internal GitReference? Resolve(RefName name) => Resolve(Follow(name, ReadLoose(name)));
+
+        private GitReference? Resolve(Candidate candidate)
+        {
+            var (name, target, firstTarget, loose) = candidate;
+            if (loose is not null)
+                return new GitReference(name.Value, ParseId(loose, layout.Format), firstTarget);
+            if (target.IsPrivate || !Packed.TryGetValue(target.Value, out var packed))
+                return firstTarget is null ? null : new GitReference(name.Value, null, firstTarget);
+            return firstTarget is null ? packed : new GitReference(name.Value, packed.Id, firstTarget, packed.PeeledId);
+        }
+
+        internal GitReference? Match(string name, Candidate[] candidates)
+        {
+            GitReference? match = null;
+            foreach (var candidate in candidates)
+            {
+                if (Resolve(candidate) is not { } found) continue;
+                if (match is not null) throw new AmbiguousRevisionException(name);
+                match = found;
+            }
+            return match;
+        }
+
+        private Candidate Follow(RefName name, string? loose)
         {
             string? firstTarget = null;
             var current = name;
             HashSet<RefName>? visited = null;
-            while (true)
+            while (loose is not null && loose.StartsWith("ref:", StringComparison.Ordinal))
             {
-                if (loose is null)
-                {
-                    if (current.IsPrivate || !Packed.TryGetValue(current.Value, out var packed))
-                        return firstTarget is null ? null : new GitReference(name.Value, null, firstTarget);
-                    return new GitReference(name.Value, packed.Id, firstTarget, packed.PeeledId);
-                }
-
-                if (!loose.StartsWith("ref:", StringComparison.Ordinal))
-                    return new GitReference(name.Value, ParseId(loose, layout.Format), firstTarget);
                 visited ??= [];
                 if (!visited.Add(current) || visited.Count > 32)
                     throw new InvalidDataException("Cyclic or excessively deep symbolic reference.");
@@ -146,6 +151,7 @@ internal sealed class RefStore(RepositoryLayout layout)
                 firstTarget ??= current.Value;
                 loose = ReadLoose(current);
             }
+            return new Candidate(name, current, firstTarget, loose);
         }
 
         internal void SnapshotLoose(IEnumerable<string> names)
@@ -160,24 +166,53 @@ internal sealed class RefStore(RepositoryLayout layout)
             _loose = values;
         }
 
-        internal string?[] ReadCandidates(string[] names)
+        // A concurrent pack-refs publishes the table before deleting loose
+        // refs. Follow all loose candidates (including symbolic targets) for
+        // both names before consulting a single packed table.
+        private string?[]? _roots;
+
+        internal Candidate[] ReadCandidates(string name)
         {
-            // Validate the shared prefix once. The last two candidates are
-            // the same remote path with and without a trailing /HEAD.
-            var result = new string?[names.Length];
-            var root = Path.Combine(layout.CommonDirectory, "refs");
-            if (Attributes(root) is null) return result;
-            for (int i = 0; i < names.Length - 1; i++)
+            ArgumentException.ThrowIfNullOrEmpty(name);
+            if (name == "@") name = "HEAD";
+            if (!RefName.IsValid(name))
+                throw new ArgumentException("Invalid reference name.", nameof(name));
+            if (name == "HEAD" || name.StartsWith("refs/", StringComparison.Ordinal))
             {
-                var name = new RefName(names[i]);
-                if (name.IsPrivate)
-                    result[i] = ReadLoose(name);
-                else
+                var full = new RefName(name);
+                return [Follow(full, ReadLoose(full))];
+            }
+
+            _roots ??= Roots();
+            var candidates = new Candidate[Prefixes.Length + 1];
+            string? remote = null;
+            for (int i = 0; i < _roots.Length; i++)
+            {
+                var full = new RefName(Prefixes[i] + name);
+                remote = null;
+                var value = full.IsPrivate ? ReadLoose(full) :
+                    _roots[i] is { } path ? ReadUnder(path, name, out remote) : null;
+                candidates[i] = Follow(full, value);
+            }
+            var head = new RefName(candidates[^2].Name.Value + "/HEAD");
+            candidates[^1] = Follow(head, remote is null ? null : ReadUnder(remote, "HEAD", out _));
+            return candidates;
+        }
+
+        private static readonly string[] Prefixes = ["refs/", "refs/tags/", "refs/heads/", "refs/remotes/"];
+
+        private string?[] Roots()
+        {
+            var result = new string?[Prefixes.Length];
+            for (int i = 0; i < result.Length; i++)
+            {
+                string path = Path.Join(layout.CommonDirectory, Prefixes[i].AsSpan(..^1));
+                if (i == 0 && OperatingSystem.IsLinux())
                 {
-                    result[i] = ReadUnder(root, name.Value.AsSpan("refs/".Length), out var directory);
-                    if (i == names.Length - 2 && directory is not null)
-                        result[^1] = ReadUnder(directory, "HEAD", out _);
+                    CheckLink(path);
+                    result[i] = path;
                 }
+                else if (Attributes(path) is not null) result[i] = path;
             }
             return result;
         }
@@ -216,6 +251,12 @@ internal sealed class RefStore(RepositoryLayout layout)
             if ((attributes & FileAttributes.ReparsePoint) != 0)
                 throw new NotSupportedException("Filesystem links within the reference store are unsupported.");
             return attributes;
+        }
+
+        private static void CheckLink(string path)
+        {
+            if (new FileInfo(path).LinkTarget is not null)
+                throw new NotSupportedException("Filesystem links within the reference store are unsupported.");
         }
 
         internal void AddLooseNames(SortedSet<string> names, string root, bool? perWorktree)
@@ -260,7 +301,11 @@ internal sealed class RefStore(RepositoryLayout layout)
         private Dictionary<string, GitReference> ReadPacked()
         {
             var path = Path.Combine(layout.CommonDirectory, "packed-refs");
-            var text = Attributes(path) is null ? null : MetadataFile.Read(path, MaxTableBytes);
+            // On Linux readlink checks for a link without querying the file's
+            // permissions. The open handles a concurrently removed table.
+            if (OperatingSystem.IsLinux() && table.HasSnapshot) CheckLink(path);
+            else if (Attributes(path) is null) return table.Parse(null, layout.Format, token);
+            var text = MetadataFile.Read(path, MaxTableBytes);
             return table.Parse(text, layout.Format, token);
         }
     }
@@ -269,6 +314,7 @@ internal sealed class RefStore(RepositoryLayout layout)
     {
         private sealed record Snapshot(string Text, Dictionary<string, GitReference> References);
         private volatile Snapshot? _last;
+        internal bool HasSnapshot => _last is not null;
 
         internal Dictionary<string, GitReference> Parse(string? contents, GitObjectFormat format, CancellationToken token)
         {
@@ -306,8 +352,7 @@ internal sealed class RefStore(RepositoryLayout layout)
                 if (name.IsPrivate || !result.TryAdd(name.Value, previous))
                     throw new InvalidDataException("Private or duplicate packed reference.");
             }
-            if (contents is { Length: <= 65536 })
-                _last = new Snapshot(contents, result);
+            _last = contents is { Length: <= 65536 } ? new Snapshot(contents, result) : null;
             return result;
         }
     }

@@ -152,17 +152,42 @@ public sealed partial class Repository
     public ObjectId ResolveCommit(string revision, CancellationToken cancellationToken = default) =>
         ResolveCore(revision, true, cancellationToken);
 
-    private ObjectId ResolveCore(string revision, bool requireCommit, CancellationToken token)
+    /// <summary>Reads both endpoints of a comparison using one packed reference table.
+    /// Loose references can change independently while the names are being read.</summary>
+    public (GitCommit From, GitCommit To) ReadCommitPair(string fromRevision, string toRevision,
+        CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var from = BaseName(fromRevision);
+        var to = BaseName(toRevision);
+        var refs = _refs.ResolvePair(from, to, cancellationToken);
+        var left = ResolveCore(fromRevision, from, refs.From, true, cancellationToken);
+        var first = ReadCommit(left, cancellationToken);
+        var right = ResolveCore(toRevision, to, refs.To, true, cancellationToken);
+        return (first, ReadCommit(right, cancellationToken));
+    }
+
+    private static string BaseName(string revision)
     {
         ArgumentException.ThrowIfNullOrEmpty(revision);
-        token.ThrowIfCancellationRequested();
         int end = revision.AsSpan().IndexOfAny('~', '^');
-        if (end < 0) end = revision.Length;
-        var id = ResolveName(revision[..end], token);
+        return end < 0 ? revision : revision[..end];
+    }
 
+    private ObjectId ResolveCore(string revision, bool requireCommit, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var name = BaseName(revision);
+        return ResolveCore(revision, name, FindReference(name), requireCommit, token);
+    }
+
+    private ObjectId ResolveCore(string revision, string name, GitReference? reference,
+        bool requireCommit, CancellationToken token)
+    {
+        var id = ResolveName(name, reference, token);
         IReadOnlySet<ObjectId>? boundaries = null;
         bool verified = false;
-        var suffix = revision.AsSpan(end);
+        var suffix = revision.AsSpan(name.Length);
         while (!suffix.IsEmpty)
         {
             token.ThrowIfCancellationRequested();
@@ -214,9 +239,8 @@ public sealed partial class Repository
         return id;
     }
 
-    private ObjectId ResolveName(string name, CancellationToken token)
+    private ObjectId ResolveName(string name, GitReference? reference, CancellationToken token)
     {
-        var reference = FindReference(name);
         ObjectId? match = null;
         if (name.Length >= 4 && name.Length <= Format.ByteLength() * 2 && name.All(char.IsAsciiHexDigit))
         {
