@@ -15,13 +15,13 @@ internal sealed class PackStore(string objectsDirectory, GitObjectFormat format)
 
     internal GitObject? TryRead(ObjectId id, CancellationToken cancellationToken)
     {
-        using var cursor = new Cursor(this, retainSnapshot: false);
-        return cursor.TryRead(id, cancellationToken);
+        using var cursor = new Cursor(this);
+        return cursor.TryRead(id, cancellationToken, retainSnapshot: false);
     }
 
     // One operation owns the enumerator, and thus the open pack, until it
     // switches packs or finishes. Never share stream positions across readers.
-    internal sealed class Cursor(PackStore store, bool retainSnapshot = true) : IDisposable
+    internal sealed class Cursor(PackStore store) : IDisposable
     {
         private IEnumerator<(PackIndex Index, PackReader Pack, long Offset)>? _active;
 
@@ -44,7 +44,7 @@ internal sealed class PackStore(string objectsDirectory, GitObjectFormat format)
             return null;
         }
 
-        internal GitObject? TryRead(ObjectId id, CancellationToken token)
+        internal GitObject? TryRead(ObjectId id, CancellationToken token, bool retainSnapshot = true)
         {
             ClosePack();
             _active = store.OpenPacks(id, token, retainSnapshot).GetEnumerator();

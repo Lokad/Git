@@ -56,6 +56,9 @@ public sealed class MetadataCacheTests
             Assert.Null(reader.FindEntry(tip, new GitPath("docs/READ ME.txt")));
         }
         Assert.Throws<OperationCanceledException>(() => reader.FindEntry(tip, path, new CancellationToken(true)));
+        var uncached = ObjectId.Parse(fixture.FirstCommitId);
+        Assert.Throws<OperationCanceledException>(() => reader.FindEntry(uncached, path, new CancellationToken(true)));
+        Assert.Null(reader.FindEntry(uncached, path));
     }
 
     [Fact]

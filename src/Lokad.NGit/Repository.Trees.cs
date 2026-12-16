@@ -54,11 +54,17 @@ public sealed partial class Repository
     public GitTreeEntry? FindEntry(ObjectId commitId, GitPath path, CancellationToken cancellationToken = default)
     {
         if (path.Bytes.IsEmpty) throw new ArgumentException("Expected a Git path.", nameof(path));
-        using var cursor = new PackStore.Cursor(_packs);
-        var root = ReadCommit(commitId, cancellationToken, cursor).TreeId;
+        cancellationToken.ThrowIfCancellationRequested();
+        // A hit on both caches needs no pack cursor. Keep one cursor for
+        // the commit and all its subtrees on a cold lookup.
+        var commit = _commits.Find(commitId);
+        using var load = commit is null ? new PackStore.Cursor(_packs) : null;
+        var root = (commit ?? LoadCommit(commitId, cancellationToken, load)).TreeId;
         if (_paths.Find(new PathKey(root, path)) is { } cached)
             return new GitTreeEntry(path, cached.Mode, cached.Id);
 
+        using var lookup = load is null ? new PackStore.Cursor(_packs) : null;
+        var cursor = load ?? lookup!;
         var tree = root;
         foreach (var range in path.Bytes.Split((byte)'/'))
         {
