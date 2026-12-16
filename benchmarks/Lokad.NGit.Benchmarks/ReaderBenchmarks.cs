@@ -16,6 +16,9 @@ public class ReaderBenchmarks
     private Repository _repository = null!;
     private ObjectId _tip, _tagged;
     private readonly GitPath _path = new(ReaderFixture.FilePath);
+    internal string DirectoryPath => _fixture.DirectoryPath;
+    internal ObjectId Tip => _tip;
+    internal ObjectId Tagged => _tagged;
 
     [GlobalSetup]
     public void Setup()

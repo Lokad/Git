@@ -16,6 +16,11 @@ public class HistoryBenchmarks
     private ReaderFixture _fixture = null!;
     private Repository _repository = null!;
     private ObjectId _tip, _previous;
+    internal string DirectoryPath => _fixture.DirectoryPath;
+    internal ObjectId Tip => _tip;
+    internal ObjectId Previous => _previous;
+    internal GitPath Wide => _wide;
+    internal GitPath Deep => _deep;
 
     [GlobalSetup]
     public void Setup()

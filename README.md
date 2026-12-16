@@ -100,6 +100,9 @@ Use `--filter '*HistoryBenchmarks*' --job short` for a quick local sample
 of the larger fixture. The harness reports elapsed time and managed bytes
 per operation. Benchmark reports and generated projects are ignored.
 
+For a paired comparison against the native C API on Linux, see the
+[libgit2 benchmark instructions](benchmarks/libgit2/README.md).
+
 ## Packaging
 
 ```sh

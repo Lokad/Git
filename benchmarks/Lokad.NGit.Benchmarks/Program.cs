@@ -1,6 +1,9 @@
 using BenchmarkDotNet.Running;
 using Lokad.NGit.Benchmarks;
 
+if (args is ["--compare-libgit2"] or ["--compare-libgit2", "--smoke"])
+    return LibGit2Comparison.Run(smoke: args.Length == 2);
+
 new BlobHashBenchmarks().Verify();
 if (args is ["--smoke"])
 {

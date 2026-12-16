@@ -20,6 +20,8 @@ public class BlobStreamBenchmarks
     private ReaderFixture _fixture = null!;
     private Repository _repository = null!;
     private ObjectId _id;
+    internal string DirectoryPath => _fixture.DirectoryPath;
+    internal ObjectId Id => _id;
 
     [GlobalSetup]
     public void Setup()
