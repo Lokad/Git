@@ -38,8 +38,12 @@ public sealed partial class Repository
 
     private GitTree OpenTree(ObjectId id, CancellationToken token)
     {
+        token.ThrowIfCancellationRequested();
+        if (_trees.Find(id) is { } cached) return new GitTree(cached, Format);
         using var tree = ReadObject(id, token);
-        return new GitTree(Metadata(tree, GitObjectKind.Tree, token), Format);
+        var data = Metadata(tree, GitObjectKind.Tree, token);
+        _trees.Remember(id, data, data.Length + 128);
+        return new GitTree(data, Format);
     }
 
     /// <summary>Looks up a path at a commit. Does not follow symlinks or enter submodules.</summary>

@@ -10,6 +10,8 @@ public sealed partial class Repository
     private readonly RefStore _refs;
     private readonly LooseStore _loose;
     private readonly PackStore _packs;
+    private readonly MetadataCache<GitCommit> _commits = new(4 * 1024 * 1024);
+    private readonly MetadataCache<byte[]> _trees = new(4 * 1024 * 1024);
 
     private Repository(RepositoryLayout layout)
     {
@@ -69,8 +71,14 @@ public sealed partial class Repository
     /// <summary>Decodes a commit by its exact ID.</summary>
     public GitCommit ReadCommit(ObjectId id, CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (_commits.Find(id) is { } cached) return cached;
         using var obj = ReadObject(id, cancellationToken);
-        return new GitCommit(id, Metadata(obj, GitObjectKind.Commit, cancellationToken));
+        var data = Metadata(obj, GitObjectKind.Commit, cancellationToken);
+        var commit = new GitCommit(id, data);
+        // Allow for the original bytes, decoded identities and the parent list.
+        _commits.Remember(id, commit, 512 + 3 * data.Length);
+        return commit;
     }
 
     /// <summary>Decodes one annotated tag without following its target.</summary>

@@ -59,9 +59,10 @@ public class HistoryBenchmarks
         var edit = new GitChange(GitChangeKind.Modified,
             new GitTreeEntry(_wide, GitFileMode.Regular, ObjectId.Parse(blobs[^2])),
             new GitTreeEntry(_wide, GitFileMode.Regular, ObjectId.Parse(blobs[^1])));
-        if (_repository.ResolveCommit("main") != _tip || WalkFirstParent() != CommitCount || CountChangedPaths() != 1 ||
+        if (_repository.ResolveCommit("main") != _tip || WalkFromFreshOpen() != CommitCount ||
+            WalkFirstParent() != CommitCount || CountChangedPaths() != 1 ||
             !_repository.WalkFirstParent(_tip, int.MaxValue).Select(c => c.Id).SequenceEqual(commits.Reverse()) ||
-            FindWide() != edit.After ||
+            CompareFromFreshOpen() != 1 || FindWide() != edit.After ||
             FindDeep() != new GitTreeEntry(_deep, GitFileMode.Regular, ObjectId.Parse(blobs[0])) ||
             !_repository.Compare(_previous, _tip).SequenceEqual([edit]))
         {
@@ -96,10 +97,18 @@ public class HistoryBenchmarks
     public int WalkFirstParent() => _repository.WalkFirstParent(_tip, int.MaxValue).Count();
 
     [Benchmark]
+    public int WalkFromFreshOpen() =>
+        Repository.Open(_fixture.DirectoryPath).WalkFirstParent(_tip, int.MaxValue).Count();
+
+    [Benchmark]
     public GitTreeEntry? FindWide() => _repository.FindEntry(_tip, _wide);
 
     [Benchmark]
     public GitTreeEntry? FindDeep() => _repository.FindEntry(_tip, _deep);
+
+    [Benchmark]
+    public int CompareFromFreshOpen() =>
+        Repository.Open(_fixture.DirectoryPath).Compare(_previous, _tip).Count();
 
     [Benchmark]
     public int CountChangedPaths() => _repository.Compare(_previous, _tip).Count();

@@ -34,8 +34,13 @@ Paths use slash-separated raw bytes. `GitPath.ToString()`, commit subjects
 and bodies use UTF-8 for display. Use `GitPath.Bytes`, `RawMessage` and
 `EncodingName` when exact bytes or a different encoding matter.
 
-`Repository` keeps a bounded pack index cache and holds no open handles
-between operations. Dispose every `GitObject` and every stream returned by
+`Repository` holds no open handles between operations. It caches pack indexes,
+verified commit metadata and encoded trees by ID. The commit and tree caches
+each have a 4 MiB budget. A cached snapshot may outlive its storage file.
+Use `ReadObject` to check the current stored bytes. Reopen after changing the
+repository configuration or storage format.
+
+Dispose every `GitObject` and every stream returned by
 `OpenFile` or `OpenBlob`. Each stream is a seekable snapshot verified before
 return, so seeking to a range still incurs a full initial read. Objects over
 1 MiB use temporary files deleted on disposal. A delta may need space for
@@ -82,7 +87,9 @@ The .NET 11 BenchmarkDotNet harness validates results outside timed regions.
 It measures hashing, opening a repository, reading a commit, comparing and
 inspecting releases, streaming blobs and resolving a chain of 32 deltas.
 The generated history has 1,000 commits, a directory with 1,000 files,
-a path 32 directories deep and a one-file change.
+a path 32 directories deep and a one-file change. The history benchmarks
+measure both warm queries and queries that include a fresh repository open.
+The OS filesystem cache is left intact.
 
 ```sh
 dotnet run -c Release --project benchmarks/Lokad.NGit.Benchmarks -- --smoke
