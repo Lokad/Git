@@ -45,8 +45,8 @@ public sealed partial class Repository
         token.ThrowIfCancellationRequested();
         if (_trees.Find(id) is { } cached) return new GitTree(cached, Format);
         using var tree = ReadObject(id, token, cursor);
-        var data = Metadata(tree, GitObjectKind.Tree, token);
-        _trees.Remember(id, data, data.Length + 128);
+        var data = new TreeData(Metadata(tree, GitObjectKind.Tree, token));
+        _trees.Remember(id, data, data.CacheCost);
         return new GitTree(data, Format);
     }
 

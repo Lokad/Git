@@ -39,7 +39,7 @@ and bodies use UTF-8 for display. Use `GitPath.Bytes`, `RawMessage` and
 `Repository` holds no open handles between operations. A first-parent walk
 or tree traversal can hold a pack open until its enumerator is disposed.
 The repository caches pack indexes and verified objects by ID. Commits,
-encoded trees and small blobs (up to 64 KiB) each have a 4 MiB cache.
+encoded trees (including lookup offsets) and small blobs (up to 64 KiB) each have a 4 MiB cache.
 Annotated tags and resolved paths each have a 1 MiB cache. Path lookups
 use the root tree ID and exact path bytes. A repository can also retain
 one peeled commit up to 64 KiB awaiting decoding and one checksummed

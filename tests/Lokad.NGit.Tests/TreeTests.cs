@@ -83,6 +83,48 @@ public sealed class TreeTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ReusedDirectoryFindsFilesAndDirectoriesInRawGitOrder(bool sha256)
+    {
+        using var fixture = new ReaderFixture(sha256, false);
+        var repo = Repository.Open(fixture.DirectoryPath);
+        using var tree = new MemoryStream();
+        void Add(string name, string id)
+        {
+            tree.Write(Encoding.UTF8.GetBytes(name));
+            tree.WriteByte(0);
+            tree.Write(Convert.FromHexString(id));
+        }
+        Add("100755 a.txt", fixture.BlobId);
+        Add("40000 a", fixture.TipTreeId);
+        Add("120000 a0", fixture.TaggedBlobId);
+        for (int i = 0; i < 300; i++)
+            Add($"100644 file{i:D3}", i % 2 == 0 ? fixture.BlobId : fixture.TaggedBlobId);
+        tree.Write("100644 "u8);
+        tree.Write([0xff, 0]);
+        tree.Write(Convert.FromHexString(fixture.BlobId));
+        var treeId = fixture.WriteLoose("tree", tree.ToArray());
+        var tip = Commit(fixture, treeId);
+        var entries = repo.ReadTree(ObjectId.Parse(treeId));
+        Assert.Null(repo.FindEntry(tip, new GitPath("absent")));
+        await Parallel.ForEachAsync(entries.Reverse(), (entry, _) =>
+        {
+            Assert.Equal(entry, repo.FindEntry(tip, entry.Path));
+            return ValueTask.CompletedTask;
+        });
+        Assert.Equal(fixture.BlobId, repo.FindEntry(tip, new GitPath("a/" + ReaderFixture.FilePath))!.Value.Id.ToString());
+        Assert.Null(repo.FindEntry(tip, new GitPath("a.")));
+        Assert.Null(repo.FindEntry(tip, new GitPath("a.txt/child")));
+        Assert.Null(repo.FindEntry(tip, new GitPath("file0010")));
+
+        tree.Write("100644 truncated"u8);
+        var corrupt = Commit(fixture, fixture.WriteLoose("tree", tree.ToArray()));
+        for (int i = 0; i < 3; i++)
+            Assert.Throws<InvalidDataException>(() => repo.FindEntry(corrupt, new GitPath("a.txt")));
+    }
+
+    [Theory]
     [InlineData("")]
     [InlineData("/file")]
     [InlineData("a//b")]

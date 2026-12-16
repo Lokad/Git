@@ -12,7 +12,7 @@ public sealed partial class Repository
     private readonly PackStore _packs;
     private readonly MetadataCache<ObjectId, GitCommit> _commits = new(4 * 1024 * 1024, ObjectId.DigestComparer.Instance);
     private readonly MetadataCache<ObjectId, GitTag> _tags = new(1024 * 1024, ObjectId.DigestComparer.Instance);
-    private readonly MetadataCache<ObjectId, byte[]> _trees = new(4 * 1024 * 1024, ObjectId.DigestComparer.Instance);
+    private readonly MetadataCache<ObjectId, TreeData> _trees = new(4 * 1024 * 1024, ObjectId.DigestComparer.Instance);
     private readonly MetadataCache<ObjectId, byte[]> _blobs = new(4 * 1024 * 1024, ObjectId.DigestComparer.Instance);
     private sealed record CommitBytes(ObjectId Id, byte[] Data);
     private CommitBytes? _peeled;
