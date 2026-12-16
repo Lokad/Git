@@ -42,3 +42,49 @@ foreach ($extension in 'nupkg', 'snupkg') {
         $archive.Dispose()
     }
 }
+
+# Use a fresh cache and only the local feed. This also catches stale packages with
+# the same version and accidental dependencies on internals or project outputs.
+$consumer = [System.IO.Directory]::CreateTempSubdirectory("ngit-consumer-")
+try {
+    $projectFile = Join-Path $consumer.FullName 'Consumer.csproj'
+    @"
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFrameworks>net10.0;net11.0</TargetFrameworks>
+    <OutputType>Exe</OutputType>
+    <UseAppHost>false</UseAppHost>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <NuGetAudit>false</NuGetAudit>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Lokad.NGit" Version="[$version]" />
+  </ItemGroup>
+</Project>
+"@ | Set-Content -LiteralPath $projectFile
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'PackageSmoke.cs') -Destination $consumer.FullName
+    Copy-Item -Path (Join-Path $root 'tests/Fixtures/*.cs') -Destination $consumer.FullName
+    # Some SDK layouts restore the previous runtime's targeting packs from NuGet.
+    # Reuse only those framework archives from the locked library restore.
+    $feed = $consumer.CreateSubdirectory('frameworks')
+    $assets = Get-Content -Raw (Join-Path $root 'src/Lokad.NGit/obj/project.assets.json') | ConvertFrom-Json -AsHashtable
+    foreach ($framework in $assets.project.frameworks.Values) {
+        foreach ($pack in $framework.downloadDependencies) {
+            $name = $pack.name.ToLowerInvariant()
+            $number = $pack.version.TrimStart('[').Split(',')[0]
+            $cached = Join-Path $assets.project.restore.packagesPath "$name/$number/$name.$number.nupkg"
+            Copy-Item -LiteralPath $cached -Destination $feed.FullName
+        }
+    }
+    dotnet restore $projectFile --source $directory --source $feed.FullName --packages (Join-Path $consumer.FullName 'packages')
+    if ($LASTEXITCODE) { throw 'Could not restore the local package.' }
+    dotnet build $projectFile -c Release --no-restore
+    if ($LASTEXITCODE) { throw 'Could not build the package consumer.' }
+    foreach ($target in 'net10.0', 'net11.0') {
+        dotnet (Join-Path $consumer.FullName "bin/Release/$target/Consumer.dll")
+        if ($LASTEXITCODE) { throw "Package smoke check failed on $target." }
+    }
+} finally {
+    $consumer.Delete($true)
+}
