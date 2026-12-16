@@ -33,18 +33,30 @@ internal sealed class RefStore(RepositoryLayout layout)
         return match;
     }
 
-    internal IEnumerable<GitReference> Enumerate()
+    internal IEnumerable<GitReference> Enumerate(CancellationToken cancellationToken = default)
     {
-        var files = new Files(layout);
+        cancellationToken.ThrowIfCancellationRequested();
+        var files = new Files(layout, cancellationToken);
         var names = new SortedSet<string>(StringComparer.Ordinal);
         bool linked = layout.GitDirectory != layout.CommonDirectory;
-        Files.AddLooseNames(names, layout.CommonDirectory, linked ? false : null);
+        files.AddLooseNames(names, layout.CommonDirectory, linked ? false : null);
         if (linked)
-            Files.AddLooseNames(names, layout.GitDirectory, true);
-        names.UnionWith(files.Packed.Keys);
+            files.AddLooseNames(names, layout.GitDirectory, true);
+        // Once pack-refs replaces the packed table it can prune all loose names it
+        // covered. Retain the loose values before opening that table, including
+        // symbolic targets that may be resolved after the first yield.
+        files.SnapshotLoose(names);
+        foreach (var name in files.Packed.Keys)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            names.Add(name);
+        }
         foreach (var name in names)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
             if (files.Resolve(new RefName(name)) is { } reference)
                 yield return reference;
+        }
     }
 
     internal bool IsShallow(ObjectId id) => ReadShallow().Contains(id);
@@ -75,9 +87,10 @@ internal sealed class RefStore(RepositoryLayout layout)
 
     // One packed-refs snapshot per lookup or enumeration. A subsequent operation
     // sees replacements, even when the file size and modification time are unchanged.
-    private sealed class Files(RepositoryLayout layout)
+    private sealed class Files(RepositoryLayout layout, CancellationToken token = default)
     {
         private Dictionary<string, GitReference>? _packed;
+        private Dictionary<string, string>? _loose;
 
         internal Dictionary<string, GitReference> Packed => _packed ??= ReadPacked();
 
@@ -108,8 +121,22 @@ internal sealed class RefStore(RepositoryLayout layout)
             }
         }
 
+        internal void SnapshotLoose(IEnumerable<string> names)
+        {
+            var values = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var name in names)
+            {
+                token.ThrowIfCancellationRequested();
+                if (ReadLoose(new RefName(name)) is { } value)
+                    values.Add(name, value);
+            }
+            _loose = values;
+        }
+
         internal string? ReadLoose(RefName name)
         {
+            if (_loose is not null)
+                return _loose.GetValueOrDefault(name.Value);
             var path = name.IsPrivate ? layout.GitDirectory : layout.CommonDirectory;
             // Do not follow links in refs. A linked directory could redirect a
             // lookup outside the store, or make enumeration recurse indefinitely.
@@ -132,7 +159,7 @@ internal sealed class RefStore(RepositoryLayout layout)
             return attributes;
         }
 
-        internal static void AddLooseNames(SortedSet<string> names, string root, bool? perWorktree)
+        internal void AddLooseNames(SortedSet<string> names, string root, bool? perWorktree)
         {
             var refs = Path.Combine(root, "refs");
             if (Attributes(refs) is null)
@@ -141,8 +168,19 @@ internal sealed class RefStore(RepositoryLayout layout)
             pending.Push(refs);
             while (pending.TryPop(out var dir))
             {
-                foreach (var path in Directory.EnumerateFileSystemEntries(dir))
+                IEnumerable<string> entries;
+                try
                 {
+                    entries = Directory.EnumerateFileSystemEntries(dir);
+                }
+                catch (DirectoryNotFoundException)
+                {
+                    // A concurrent pack-refs can remove empty subdirectories.
+                    continue;
+                }
+                foreach (var path in entries)
+                {
+                    token.ThrowIfCancellationRequested();
                     if (Path.GetFileName(path).StartsWith('.') || path.EndsWith(".lock", StringComparison.Ordinal))
                         continue;
                     if (Attributes(path) is not { } attributes)
@@ -171,6 +209,7 @@ internal sealed class RefStore(RepositoryLayout layout)
             var text = MetadataFile.Read(path, MaxTableBytes).AsSpan();
             foreach (var range in text.Split('\n'))
             {
+                token.ThrowIfCancellationRequested();
                 var line = text[range].TrimEnd('\r');
                 if (line.IsEmpty || line[0] == '#')
                 {

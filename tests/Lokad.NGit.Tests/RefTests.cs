@@ -7,6 +7,27 @@ public sealed class RefTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public void RepackBetweenYieldsDoesNotHideRefs(bool sha256)
+    {
+        using var repo = new ReaderFixture(sha256, false);
+        File.WriteAllText(Path.Combine(repo.DirectoryPath, "refs", "tags", "z-alias"), "ref: refs/tags/v1\n");
+        var refs = new RefStore(RepositoryLayout.Open(repo.DirectoryPath));
+        using var iterator = refs.Enumerate().GetEnumerator();
+        Assert.True(iterator.MoveNext());
+        Assert.Equal("refs/heads/main", iterator.Current.Name);
+        repo.Repack();
+        var tail = new List<GitReference>();
+        while (iterator.MoveNext())
+            tail.Add(iterator.Current);
+        Assert.Equal(["refs/tags/light", "refs/tags/v1", "refs/tags/z-alias"], tail.Select(r => r.Name));
+        Assert.Equal(ObjectId.Parse(repo.TagId), tail[^1].Id);
+        Assert.Null(tail[^1].PeeledId);
+        Assert.Equal(ObjectId.Parse(repo.TaggedCommitId), refs.Resolve("z-alias")?.PeeledId);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public void ReadsUnbornAndDetachedHead(bool sha256)
     {
         using var repo = new ReaderFixture(sha256, false, empty: true);
