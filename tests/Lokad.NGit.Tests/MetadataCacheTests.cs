@@ -45,6 +45,40 @@ public sealed class MetadataCacheTests
         Assert.Throws<OperationCanceledException>(() => repo.ReadTree(commit.TreeId, cancelled));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SmallBlobsHavePrivateStreamsAndRawReadsStillCheckStorage(bool sha256)
+    {
+        using var fixture = new ReaderFixture(sha256, packed: false);
+        var reader = Repository.Open(fixture.DirectoryPath);
+        var id = ObjectId.Parse(fixture.BlobId);
+        using var first = reader.OpenBlob(id);
+        first.WriteByte(0);
+        File.Delete(Path.Combine(fixture.DirectoryPath, "objects", fixture.BlobId[..2], fixture.BlobId[2..]));
+        using var second = reader.OpenBlob(id);
+        Assert.Equal('D', second.ReadByte());
+        second.WriteByte(0);
+        using var third = reader.OpenBlob(id);
+        using var data = new MemoryStream();
+        third.CopyTo(data);
+        Assert.Equal(ReaderFixture.FileContent, data.ToArray());
+        Assert.Throws<GitObjectNotFoundException>(() => reader.ReadObject(id));
+        Assert.Throws<OperationCanceledException>(() => reader.OpenBlob(id, new CancellationToken(true)));
+    }
+
+    [Fact]
+    public void LargerBlobsAreNotRetained()
+    {
+        using var fixture = new ReaderFixture(false, packed: false);
+        var reader = Repository.Open(fixture.DirectoryPath);
+        var hex = fixture.WriteLoose("blob", new byte[65537]);
+        var id = ObjectId.Parse(hex);
+        using var first = reader.OpenBlob(id);
+        File.Delete(Path.Combine(fixture.DirectoryPath, "objects", hex[..2], hex[2..]));
+        Assert.Throws<GitObjectNotFoundException>(() => reader.OpenBlob(id));
+    }
+
     [Fact]
     public async Task CachedTreesHaveIndependentCursors()
     {

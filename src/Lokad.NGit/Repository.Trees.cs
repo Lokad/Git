@@ -70,10 +70,27 @@ public sealed partial class Repository
     /// <summary>Returns a verified, seekable snapshot of a blob. The caller must dispose the stream.</summary>
     public Stream OpenBlob(ObjectId id, CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (_blobs.Find(id) is { } cached)
+        {
+            var copy = new MemoryStream(cached.Length);
+            copy.Write(cached);
+            copy.Position = 0;
+            return copy;
+        }
+
         var obj = ReadObject(id, cancellationToken);
-        if (obj.Kind == GitObjectKind.Blob) return obj.Content;
-        obj.Dispose();
-        throw new InvalidOperationException("The requested object is not a blob.");
+        if (obj.Kind != GitObjectKind.Blob)
+        {
+            obj.Dispose();
+            throw new InvalidOperationException("The requested object is not a blob.");
+        }
+
+        // Bound each copy below the large object heap threshold. Never share
+        // cached bytes with a caller, even through a stream's backing buffer.
+        if (obj.Length <= 64 * 1024 && obj.Content is MemoryStream memory)
+            _blobs.Remember(id, memory.ToArray(), (int)obj.Length + 128);
+        return obj.Content;
     }
 
     /// <summary>Opens a file or raw symbolic link target by commit. The caller must dispose the stream.</summary>

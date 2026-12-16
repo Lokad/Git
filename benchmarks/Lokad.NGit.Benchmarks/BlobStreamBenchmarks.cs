@@ -38,9 +38,17 @@ public class BlobStreamBenchmarks
         _repository = Repository.Open(_fixture.DirectoryPath);
         _id = ObjectId.Parse(id);
         using var actual = new MemoryStream(expected.Length);
-        Copy(actual);
-        if (!actual.GetBuffer().AsSpan(0, (int)actual.Length).SequenceEqual(expected))
-            throw new InvalidOperationException("The streamed blob differs from the generated input.");
+        Verify(CopyVerified);
+        Verify(Copy);
+        Verify(Copy);
+
+        void Verify(Action<Stream> read)
+        {
+            actual.SetLength(0);
+            read(actual);
+            if (!actual.GetBuffer().AsSpan(0, (int)actual.Length).SequenceEqual(expected))
+                throw new InvalidOperationException("The streamed blob differs from the generated input.");
+        }
     }
 
     private (string Id, byte[] Data) Loose(int sizeMiB)
@@ -78,6 +86,16 @@ public class BlobStreamBenchmarks
 
     [Benchmark]
     public void ReadBlob() => Copy(Stream.Null);
+
+    // Bypass the snapshot cache to measure the complete verified delta chain.
+    [Benchmark]
+    public void VerifyAndCopyBlob() => CopyVerified(Stream.Null);
+
+    private void CopyVerified(Stream destination)
+    {
+        using var blob = _repository.ReadObject(_id);
+        blob.Content.CopyTo(destination);
+    }
 
     private void Copy(Stream destination)
     {

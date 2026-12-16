@@ -12,6 +12,7 @@ public sealed partial class Repository
     private readonly PackStore _packs;
     private readonly MetadataCache<GitCommit> _commits = new(4 * 1024 * 1024);
     private readonly MetadataCache<byte[]> _trees = new(4 * 1024 * 1024);
+    private readonly MetadataCache<byte[]> _blobs = new(4 * 1024 * 1024);
 
     private Repository(RepositoryLayout layout)
     {
