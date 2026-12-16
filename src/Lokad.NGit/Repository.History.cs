@@ -33,6 +33,10 @@ public sealed partial class Repository
             yield return ReadCommit(node.Id, token, cursor);
     }
 
+    private readonly record struct RangeKey(ObjectId Left, ObjectId Right, bool Symmetric, GitHistoryOrder Order);
+    private sealed record RangeSnapshot(RangeKey Key, ObjectId[] Ids);
+    private volatile RangeSnapshot? _lastRange;
+
     /// <summary>
     /// Yields commits reachable from right but not left (left..right). With symmetric set,
     /// yields commits reachable from exactly one tip (left...right). Requires complete ancestry.
@@ -48,9 +52,37 @@ public sealed partial class Repository
             yield break;
         }
 
+        // Repeated reports often resolve the same two immutable tips. Shallow
+        // boundaries can change independently and must be checked every time.
+        cancellationToken.ThrowIfCancellationRequested();
+        var boundaries = _refs.ReadShallow(cancellationToken);
+        var key = new RangeKey(left, right, symmetric, order);
+        if (boundaries.Count == 0 && _lastRange is { } cached && cached.Key == key)
+        {
+            using var replay = new PackStore.Cursor(_packs);
+            foreach (var id in cached.Ids)
+                yield return ReadCommit(id, cancellationToken, replay);
+            yield break;
+        }
+
+        // Publish only after a complete, successful walk. Retain at most
+        // one short sequence, with no decoded commit messages or graph.
+        List<ObjectId>? ids = boundaries.Count == 0 ? [] : null;
+        foreach (var commit in ComputeRange(left, right, symmetric, order, boundaries, cancellationToken))
+        {
+            if (ids?.Count == 1024) ids = null;
+            ids?.Add(commit.Id);
+            yield return commit;
+        }
+        if (ids is not null) _lastRange = new RangeSnapshot(key, ids.ToArray());
+    }
+
+    private IEnumerable<GitCommit> ComputeRange(ObjectId left, ObjectId right, bool symmetric,
+        GitHistoryOrder order, IReadOnlySet<ObjectId> boundaries, CancellationToken cancellationToken)
+    {
         HashSet<ObjectId> excluded = [];
         using (var cursor = new PackStore.Cursor(_packs))
-        foreach (var node in Topological(right, left, cursor, cancellationToken))
+        foreach (var node in Topological(right, left, cursor, cancellationToken, boundaries))
         {
             if (node.Reachable == Side.Both)
             {
@@ -154,10 +186,10 @@ public sealed partial class Repository
     // Count children before walking so clock skew cannot put a parent ahead of
     // its descendants. Retain edges and timestamps, never the full commit payloads.
     private IEnumerable<HistoryNode> Topological(ObjectId right, ObjectId? left,
-        PackStore.Cursor cursor, CancellationToken token)
+        PackStore.Cursor cursor, CancellationToken token, IReadOnlySet<ObjectId>? boundaries = null)
     {
         token.ThrowIfCancellationRequested();
-        var boundaries = _refs.ReadShallow(token);
+        boundaries ??= _refs.ReadShallow(token);
         ObjectId? incomplete = null;
         var nodes = new Dictionary<ObjectId, HistoryNode>();
         var pending = new Queue<HistoryNode>();

@@ -107,6 +107,32 @@ public sealed class HistoryTests
         Assert.Throws<OperationCanceledException>(() => repo.MergeBases(g.Left, g.Right, token));
     }
 
+    [Theory]
+    [InlineData(GitHistoryOrder.Time)]
+    [InlineData(GitHistoryOrder.Topological)]
+    public void RepeatedRangesRespectBoundariesKeysAndPartialConsumption(GitHistoryOrder order)
+    {
+        using var g = new MergeGraph(false);
+        var repo = g.Repo;
+        var range = repo.WalkRange(g.Left, g.SecondMerge, order: order);
+        Assert.Equal(g.SecondMerge, range.First().Id);
+        Assert.Equal([g.SecondMerge, g.Right], Ids(range));
+        Assert.Equal([g.SecondMerge, g.Right], Ids(range));
+        var shallow = Path.Combine(g.DirectoryPath, "shallow");
+        File.WriteAllText(shallow, g.Left + "\n");
+        Assert.Throws<ShallowHistoryException>(() => range.ToArray());
+        File.Delete(shallow);
+        Assert.Equal([g.SecondMerge, g.Right], Ids(range));
+        using var stop = new CancellationTokenSource();
+        using var iterator = repo.WalkRange(g.Left, g.SecondMerge, false, order, stop.Token).GetEnumerator();
+        Assert.True(iterator.MoveNext());
+        stop.Cancel();
+        Assert.Throws<OperationCanceledException>(() => iterator.MoveNext());
+        Assert.Empty(repo.WalkRange(g.SecondMerge, g.Left, order: order));
+        Assert.Equal([g.SecondMerge, g.Right], Ids(repo.WalkRange(g.SecondMerge, g.Left, true, order)));
+        Assert.Equal([g.SecondMerge], Ids(repo.WalkRange(g.FirstMerge, g.SecondMerge, order: order)));
+    }
+
     [Fact]
     public void MissingCommitIsDifferentFromUnrelatedHistory()
     {
