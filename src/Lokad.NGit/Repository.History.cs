@@ -1,0 +1,214 @@
+namespace Lokad.NGit;
+
+/// <summary>Traversal order for commits reachable through all parents.</summary>
+public enum GitHistoryOrder
+{
+    /// <summary>Newest committer time among discovered commits, with stable discovery order for ties.</summary>
+    Time,
+    /// <summary>Commits precede all their parents. Newer committer times take priority among ready commits.</summary>
+    Topological
+}
+
+public sealed partial class Repository
+{
+    /// <summary>
+    /// Walks all parents from a commit, yielding each reachable commit once.
+    /// A walk reaching a shallow boundary throws after yielding the visible history.
+    /// </summary>
+    public IEnumerable<GitCommit> WalkHistory(ObjectId tip, GitHistoryOrder order = GitHistoryOrder.Time,
+        CancellationToken cancellationToken = default)
+    {
+        return order switch
+        {
+            GitHistoryOrder.Time => WalkByTime(tip, null, null, cancellationToken),
+            GitHistoryOrder.Topological => Topological(tip, null, cancellationToken)
+                .Select(node => ReadCommit(node.Id, cancellationToken)),
+            _ => throw new ArgumentOutOfRangeException(nameof(order))
+        };
+    }
+
+    /// <summary>
+    /// Yields commits reachable from right but not left (left..right). With symmetric set,
+    /// yields commits reachable from exactly one tip (left...right). Requires complete ancestry.
+    /// </summary>
+    public IEnumerable<GitCommit> WalkRange(ObjectId left, ObjectId right, bool symmetric = false,
+        GitHistoryOrder order = GitHistoryOrder.Time, CancellationToken cancellationToken = default)
+    {
+        if (order is not (GitHistoryOrder.Time or GitHistoryOrder.Topological))
+            throw new ArgumentOutOfRangeException(nameof(order));
+        if (left == right)
+        {
+            ReadCommit(right, cancellationToken);
+            yield break;
+        }
+
+        HashSet<ObjectId> excluded = [];
+        foreach (var node in Topological(right, left, cancellationToken))
+        {
+            if (node.Reachable == Side.Both)
+            {
+                if (order == GitHistoryOrder.Time)
+                    excluded.Add(node.Id);
+                continue;
+            }
+            if (order == GitHistoryOrder.Topological && (symmetric || node.Reachable == Side.Right))
+                yield return ReadCommit(node.Id, cancellationToken);
+        }
+
+        if (order == GitHistoryOrder.Time)
+            foreach (var commit in WalkByTime(right, symmetric ? left : null, excluded, cancellationToken))
+                yield return commit;
+    }
+
+    /// <summary>
+    /// Returns true for identical commits and for any path from descendant to ancestor.
+    /// Throws if a shallow boundary prevents proving a negative result.
+    /// </summary>
+    public bool IsAncestor(ObjectId ancestor, ObjectId descendant, CancellationToken cancellationToken = default)
+    {
+        ReadCommit(ancestor, cancellationToken);
+        return ancestor == descendant ||
+            WalkHistory(descendant, cancellationToken: cancellationToken).Any(commit => commit.Id == ancestor);
+    }
+
+    /// <summary>
+    /// Returns all best common ancestors of two commits, including multiple bases for criss-cross merges.
+    /// Returns an empty list for unrelated histories. Requires complete ancestry.
+    /// </summary>
+    public IReadOnlyList<ObjectId> MergeBases(ObjectId left, ObjectId right, CancellationToken cancellationToken = default)
+    {
+        if (left == right)
+        {
+            ReadCommit(right, cancellationToken);
+            return [right];
+        }
+        var bases = new List<ObjectId>();
+        foreach (var node in Topological(right, left, cancellationToken))
+            if (node.Reachable == Side.Both && !node.HasCommonChild)
+                bases.Add(node.Id);
+        return bases.AsReadOnly();
+    }
+
+    private IEnumerable<GitCommit> WalkByTime(ObjectId right, ObjectId? left, HashSet<ObjectId>? excluded,
+        CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        // A range already checked its complete ancestry when computing exclusions.
+        var boundaries = excluded is null ? _refs.ReadShallow(token) : null;
+        var seen = excluded ?? [];
+        ObjectId? incomplete = null;
+        var ready = new PriorityQueue<ObjectId, (long Time, int Sequence)>();
+        // Keep only one decoded message alive, even for a merge with many parents.
+        // On a linear history each object is still read just once.
+        GitCommit? recent = null;
+        void Discover(ObjectId id)
+        {
+            token.ThrowIfCancellationRequested();
+            if (seen.Add(id))
+            {
+                recent = ReadCommit(id, token);
+                ready.Enqueue(id, (-recent.Committer.When.ToUnixTimeSeconds(), seen.Count));
+            }
+        }
+
+        if (left.HasValue)
+            Discover(left.Value);
+        Discover(right);
+        while (ready.TryDequeue(out var id, out _))
+        {
+            token.ThrowIfCancellationRequested();
+            var commit = recent?.Id == id ? recent : ReadCommit(id, token);
+            yield return commit;
+            if (boundaries?.Contains(id) == true)
+                incomplete ??= id;
+            else
+                foreach (var parent in commit.Parents)
+                    Discover(parent);
+        }
+        if (incomplete.HasValue)
+            throw new ShallowHistoryException(incomplete.Value);
+    }
+
+    [Flags]
+    private enum Side { Left = 1, Right = 2, Both = Left | Right }
+
+    private sealed class HistoryNode(ObjectId id)
+    {
+        internal readonly ObjectId Id = id;
+        internal IReadOnlyList<ObjectId> Parents = [];
+        internal long Time;
+        internal int Children;
+        internal Side Reachable;
+        internal bool HasCommonChild;
+    }
+
+    // Count children before walking so clock skew cannot put a parent ahead of
+    // its descendants. Retain edges and timestamps, never the full commit payloads.
+    private IEnumerable<HistoryNode> Topological(ObjectId right, ObjectId? left, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var boundaries = _refs.ReadShallow(token);
+        ObjectId? incomplete = null;
+        var nodes = new Dictionary<ObjectId, HistoryNode>();
+        var pending = new Queue<HistoryNode>();
+        HistoryNode Discover(ObjectId id)
+        {
+            token.ThrowIfCancellationRequested();
+            if (!nodes.TryGetValue(id, out var node))
+            {
+                node = new HistoryNode(id);
+                nodes.Add(id, node);
+                pending.Enqueue(node);
+            }
+            return node;
+        }
+
+        Discover(right).Reachable = Side.Right;
+        if (left.HasValue)
+            Discover(left.Value).Reachable |= Side.Left;
+        while (pending.TryDequeue(out var node))
+        {
+            var commit = ReadCommit(node.Id, token);
+            node.Time = commit.Committer.When.ToUnixTimeSeconds();
+            if (boundaries.Contains(node.Id))
+            {
+                // Missing edges can change both range membership and merge bases.
+                if (left.HasValue)
+                    throw new ShallowHistoryException(node.Id);
+                incomplete ??= node.Id;
+                continue;
+            }
+            node.Parents = commit.Parents;
+            foreach (var parent in node.Parents)
+                Discover(parent).Children++;
+        }
+
+        var ready = new PriorityQueue<HistoryNode, (long Time, int Sequence)>();
+        int sequence = 0;
+        foreach (var node in nodes.Values)
+        {
+            token.ThrowIfCancellationRequested();
+            if (node.Children == 0)
+                ready.Enqueue(node, (-node.Time, sequence++));
+        }
+        while (ready.TryDequeue(out var node, out _))
+        {
+            token.ThrowIfCancellationRequested();
+            yield return node;
+            foreach (var id in node.Parents)
+            {
+                token.ThrowIfCancellationRequested();
+                var parent = nodes[id];
+                parent.Reachable |= node.Reachable;
+                // A common ancestor is non-maximal exactly when it has a common child.
+                parent.HasCommonChild |= node.Reachable == Side.Both;
+                if (--parent.Children == 0)
+                    ready.Enqueue(parent, (-parent.Time, sequence++));
+            }
+        }
+        if (sequence != nodes.Count)
+            throw new InvalidDataException("Cyclic commit ancestry.");
+        if (incomplete.HasValue)
+            throw new ShallowHistoryException(incomplete.Value);
+    }
+}

@@ -1,0 +1,183 @@
+using System.Text;
+using Lokad.NGit.Fixtures;
+
+namespace Lokad.NGit.Tests;
+
+public sealed class HistoryTests
+{
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ClockSkewCanChangeTimeOrderButCannotBreakTopologicalOrder(bool sha256)
+    {
+        using var g = new MergeGraph(sha256);
+        var repo = g.Repo;
+        var time = repo.WalkHistory(g.FirstMerge);
+        var topo = repo.WalkHistory(g.FirstMerge, GitHistoryOrder.Topological);
+        for (int i = 0; i < 2; i++)
+        {
+            Assert.Equal([g.FirstMerge, g.Left, g.Root, g.Right], Ids(time));
+            Assert.Equal([g.FirstMerge, g.Left, g.Right, g.Root], Ids(topo));
+        }
+        Assert.Equal([g.FirstMerge, g.Left, g.Root], Ids(repo.WalkFirstParent(g.FirstMerge, 10)));
+        Assert.Equal([g.Left, g.Right], repo.ReadCommit(g.FirstMerge).Parents);
+        Assert.Equal([g.Right, g.Left], repo.ReadCommit(g.SecondMerge).Parents);
+        Assert.Equal(g.Right, repo.ResolveCommit("HEAD^1^2"));
+    }
+
+    [Theory]
+    [InlineData(GitHistoryOrder.Time)]
+    [InlineData(GitHistoryOrder.Topological)]
+    public void TiedCommitDatesUseStableDiscoveryOrder(GitHistoryOrder order)
+    {
+        using var g = new MergeGraph(false);
+        var peer = g.Commit("peer", 30, g.Root);
+        var other = g.Commit("other", 30, g.Root);
+        var merge = g.Commit("octopus", 80, peer, other, g.Left);
+        Assert.Equal([merge, peer, other, g.Left], Ids(g.Repo.WalkHistory(merge, order)).Where(id => id != g.Root));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void CrissCrossMergesHaveMultipleBestCommonAncestors(bool sha256)
+    {
+        using var g = new MergeGraph(sha256);
+        var repo = g.Repo;
+        Assert.True(repo.IsAncestor(g.Right, g.FirstMerge));
+        Assert.True(repo.IsAncestor(g.Left, g.Left));
+        Assert.False(repo.IsAncestor(g.Left, g.Right));
+        Assert.False(repo.IsAncestor(g.FirstMerge, g.SecondMerge));
+        Assert.Equal([g.Left, g.Right], repo.MergeBases(g.FirstMerge, g.SecondMerge));
+        Assert.Equal([g.Root], repo.MergeBases(g.Left, g.Right));
+        Assert.Equal([g.Left], repo.MergeBases(g.Left, g.Left));
+        Assert.Equal([g.FirstMerge], repo.MergeBases(g.Tip, g.FirstMerge));
+        Assert.Empty(repo.MergeBases(g.Isolated, g.Tip));
+    }
+
+    [Theory]
+    [InlineData(GitHistoryOrder.Time)]
+    [InlineData(GitHistoryOrder.Topological)]
+    public void RangesExcludeEverySharedAncestor(GitHistoryOrder order)
+    {
+        using var g = new MergeGraph(true);
+        var repo = g.Repo;
+        Assert.Equal([g.SecondMerge, g.Right], Ids(repo.WalkRange(g.Left, g.SecondMerge, order: order)));
+        Assert.Equal([g.SecondMerge], Ids(repo.WalkRange(g.FirstMerge, g.SecondMerge, order: order)));
+        Assert.Equal([g.SecondMerge, g.FirstMerge], Ids(repo.WalkRange(g.FirstMerge, g.SecondMerge, true, order)));
+        Assert.Empty(repo.WalkRange(g.Tip, g.FirstMerge, order: order));
+        Assert.Empty(repo.WalkRange(g.Tip, g.Tip, true, order));
+        Assert.Equal([g.Isolated], Ids(repo.WalkRange(g.Tip, g.Isolated, order: order)));
+    }
+
+    [Theory]
+    [InlineData(GitHistoryOrder.Time)]
+    [InlineData(GitHistoryOrder.Topological)]
+    public void ShallowWalkReportsIncompleteHistoryAfterVisibleCommits(GitHistoryOrder order)
+    {
+        using var g = new MergeGraph(false);
+        File.WriteAllText(Path.Combine(g.DirectoryPath, "shallow"), g.Left + "\n");
+        var repo = g.Repo;
+        using var walk = repo.WalkHistory(g.Left, order).GetEnumerator();
+        Assert.True(walk.MoveNext());
+        Assert.Equal(g.Left, walk.Current.Id);
+        Assert.Equal(g.Left, Assert.Throws<ShallowHistoryException>(() => walk.MoveNext()).Id);
+        Assert.Throws<ShallowHistoryException>(() => repo.IsAncestor(g.Root, g.Left));
+        Assert.True(repo.IsAncestor(g.Root, g.FirstMerge)); // The second parent still reaches the root.
+        Assert.Throws<ShallowHistoryException>(() => repo.MergeBases(g.Left, g.Right));
+        Assert.Throws<ShallowHistoryException>(() => repo.WalkRange(g.Right, g.Left, true, order).ToArray());
+        Assert.Empty(repo.WalkRange(g.Left, g.Left, true, order));
+    }
+
+    [Theory]
+    [InlineData(GitHistoryOrder.Time)]
+    [InlineData(GitHistoryOrder.Topological)]
+    public void CancellationIsCheckedAtStartAndDuringEnumeration(GitHistoryOrder order)
+    {
+        using var g = new MergeGraph(false);
+        var repo = g.Repo;
+        using var source = new CancellationTokenSource();
+        var token = source.Token;
+        using var walk = repo.WalkHistory(g.Tip, order, token).GetEnumerator();
+        Assert.True(walk.MoveNext());
+        source.Cancel();
+        Assert.Throws<OperationCanceledException>(() => walk.MoveNext());
+        Assert.Throws<OperationCanceledException>(() => repo.WalkRange(g.FirstMerge, g.Tip, false, order, token).ToArray());
+        Assert.Throws<OperationCanceledException>(() => repo.IsAncestor(g.Left, g.Tip, token));
+        Assert.Throws<OperationCanceledException>(() => repo.MergeBases(g.Left, g.Right, token));
+    }
+
+    [Fact]
+    public void MissingCommitIsDifferentFromUnrelatedHistory()
+    {
+        using var g = new MergeGraph(false);
+        var missing = ObjectId.Parse(new string('e', 40));
+        var broken = g.Commit("broken", 80, missing);
+        Assert.Throws<GitObjectNotFoundException>(() => g.Repo.IsAncestor(missing, missing));
+        Assert.Throws<GitObjectNotFoundException>(() => g.Repo.MergeBases(broken, g.Root));
+        Assert.Throws<GitObjectNotFoundException>(() => g.Repo.WalkHistory(broken).ToArray());
+        Assert.Throws<InvalidDataException>(() => g.Repo.WalkHistory(g.Repo.ReadCommit(g.Left).TreeId).ToArray());
+    }
+
+    [GitTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PackedHistoryAndRangesMatchGit(bool sha256)
+    {
+        using var g = new MergeGraph(sha256);
+        var repo = g.Repo;
+        await Git.RunAsync(g.DirectoryPath, "repack", "-ad");
+        Assert.Equal(await RevList(g.FirstMerge.ToString()), Ids(repo.WalkHistory(g.FirstMerge)));
+        Assert.Equal(await RevList("--date-order", g.FirstMerge.ToString()),
+            Ids(repo.WalkHistory(g.FirstMerge, GitHistoryOrder.Topological)));
+        Assert.Equal(await RevList($"{g.Left}..{g.SecondMerge}"), Ids(repo.WalkRange(g.Left, g.SecondMerge)));
+        Assert.Equal(await RevList($"{g.FirstMerge}...{g.SecondMerge}"),
+            Ids(repo.WalkRange(g.FirstMerge, g.SecondMerge, true)));
+        var bases = await Git.RunAsync(g.DirectoryPath, "merge-base", "--all",
+            g.FirstMerge.ToString(), g.SecondMerge.ToString());
+        Assert.Equal(Parse(bases).ToHashSet(), repo.MergeBases(g.FirstMerge, g.SecondMerge).ToHashSet());
+        await Git.RunAsync(g.DirectoryPath, "merge-base", "--is-ancestor", g.Right.ToString(), g.FirstMerge.ToString());
+        Assert.True(repo.IsAncestor(g.Right, g.FirstMerge));
+
+        async Task<ObjectId[]> RevList(params string[] args) =>
+            Parse(await Git.RunAsync(g.DirectoryPath, ["rev-list", .. args]));
+        static ObjectId[] Parse(byte[] bytes) => Encoding.ASCII.GetString(bytes)
+            .Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(ObjectId.Parse).ToArray();
+    }
+
+    private static IEnumerable<ObjectId> Ids(IEnumerable<GitCommit> commits) => commits.Select(c => c.Id);
+
+    // Independent merges of the same two branches, then a final merge of the merges.
+    // The root has a newer committer timestamp than both its children.
+    private sealed class MergeGraph : IDisposable
+    {
+        private readonly ReaderFixture _fixture;
+        internal string DirectoryPath => _fixture.DirectoryPath;
+        internal readonly Repository Repo;
+        internal readonly ObjectId Root, Left, Right, FirstMerge, SecondMerge, Tip, Isolated;
+
+        internal MergeGraph(bool sha256)
+        {
+            _fixture = new ReaderFixture(sha256, false);
+            Root = Commit("root", 60);
+            Left = Commit("left", 30, Root);
+            Right = Commit("right", 20, Root);
+            FirstMerge = Commit("merge right", 40, Left, Right);
+            SecondMerge = Commit("merge left", 50, Right, Left);
+            Tip = Commit("final", 70, FirstMerge, SecondMerge);
+            Isolated = Commit("isolated", 10);
+            File.WriteAllText(Path.Combine(DirectoryPath, "refs", "heads", "main"), Tip + "\n");
+            Repo = Repository.Open(DirectoryPath);
+        }
+
+        internal ObjectId Commit(string subject, int timestamp, params ObjectId[] parents)
+        {
+            var parentLines = string.Concat(parents.Select(p => $"parent {p}\n"));
+            var identity = FormattableString.Invariant($"Test <test@example.org> {1700000000 + timestamp} +0000");
+            var data = $"tree {_fixture.TipTreeId}\n{parentLines}author {identity}\ncommitter {identity}\n\n{subject}\n";
+            return ObjectId.Parse(_fixture.WriteLoose("commit", Encoding.UTF8.GetBytes(data)));
+        }
+
+        public void Dispose() => _fixture.Dispose();
+    }
+}
