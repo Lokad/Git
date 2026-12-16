@@ -1,5 +1,9 @@
 # Reader measurements
 
+For the subsequent paired benchmarks on a quiet VM, see
+[Reader performance against libgit2](libgit2-performance.md).
+The samples below predate pack reuse and the small-blob cache.
+
 These are development samples on Linux x64 (NixOS 26.05, Intel Core i7-14700KF,
 .NET SDK 11.0.100, runtime 11.0.0, workstation GC) at `1ebc236`. Reproduce the
 workloads from a Release build with the commands below.

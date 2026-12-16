@@ -41,7 +41,7 @@ filesystem under test. Leave the OS page cache warm. Run alone on the host.
 
 - **Fresh** opens a repository for every operation, including native cleanup.
   **Warm** reuses one repository per reader for that case. No process startup,
-  fixture generation, console output or buffer allocation is timed.
+  fixture generation, console output or destination buffer allocation is timed.
 - The adapter loops in C so there is one interop call per batch. For each
   reader, calibrate independently to about 120 ms per batch, warm up three
   batches and time 11 pairs, alternating which reader goes first.
@@ -69,3 +69,31 @@ caching behavior. NGit verifies object hashes and returns seekable snapshots.
 libgit2 exposes a contiguous blob buffer. The benchmark measures the total
 time to deliver the bytes. It does not measure native allocation or isolate
 the cost of hashing and temporary I/O.
+
+## Summarize a run
+
+Use the following optional Python 3 snippet to reproduce the medians and
+middle nine ratios in the [comparison report](../../docs/libgit2-performance.md).
+
+```sh
+python3 - "$work/pairs.csv" <<'PYTHON'
+import csv, statistics, sys
+from collections import defaultdict
+
+cases = defaultdict(list)
+with open(sys.argv[1]) as source:
+    for row in csv.DictReader(line for line in source if not line.startswith("#")):
+        cases[row["case"]].append(row)
+if len(cases) != 24:
+    raise SystemExit("Expected 24 cases")
+print("case,ngit_us,libgit2_us,ngit_B,median_ratio,low,high")
+for case, rows in cases.items():
+    if [int(row["pair"]) for row in rows] != list(range(1, 12)):
+        raise SystemExit(f"Incomplete run for {case}")
+    def median(key):
+        return statistics.median(float(row[key]) for row in rows)
+    ratios = sorted(float(row["ratio"]) for row in rows)
+    print(case, median("ngit_ns") / 1000, median("libgit2_ns") / 1000,
+          median("ngit_B"), ratios[5], ratios[1], ratios[9], sep=",")
+PYTHON
+```
