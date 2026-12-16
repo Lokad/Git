@@ -88,3 +88,8 @@ each request. For each pass, sum the times separately for the eight updates
 and 56 unchanged reports. Divide by the corresponding count for per-request
 times. Compare the two totals for each group within the same pass, then take
 the median of those 11 ratios.
+
+Use `python3 benchmarks/libgit2/replay.py replay.csv repeat.csv` with the
+paths to your two runs. In addition to all eight updates, it separates
+the first request on a new reader from the seven later updates. The low
+and high columns omit the most extreme ratio at each end.

@@ -57,7 +57,8 @@ public sealed partial class Repository
         cancellationToken.ThrowIfCancellationRequested();
         var boundaries = _refs.ReadShallow(cancellationToken);
         var key = new RangeKey(left, right, symmetric, order);
-        if (boundaries.Count == 0 && _lastRange is { } cached && cached.Key == key)
+        var cached = boundaries.Count == 0 ? _lastRange : null;
+        if (cached?.Key == key)
         {
             using var replay = new PackStore.Cursor(_packs);
             foreach (var id in cached.Ids)
@@ -68,7 +69,11 @@ public sealed partial class Repository
         // Publish only after a complete, successful walk. Retain at most
         // one short sequence, with no decoded commit messages or graph.
         List<ObjectId>? ids = boundaries.Count == 0 ? [] : null;
-        foreach (var commit in ComputeRange(left, right, symmetric, order, boundaries, cancellationToken))
+        // A release may stay put while its branch advances. If both move,
+        // try the previously verified branch tip as the common ancestor.
+        ObjectId? verified = cached is null ? null :
+            cached.Key.Left == left ? left : cached.Key.Right;
+        foreach (var commit in ComputeRange(key, boundaries, verified, cancellationToken))
         {
             if (ids?.Count == 1024) ids = null;
             ids?.Add(commit.Id);
@@ -77,12 +82,13 @@ public sealed partial class Repository
         if (ids is not null) _lastRange = new RangeSnapshot(key, ids.ToArray());
     }
 
-    private IEnumerable<GitCommit> ComputeRange(ObjectId left, ObjectId right, bool symmetric,
-        GitHistoryOrder order, IReadOnlySet<ObjectId> boundaries, CancellationToken cancellationToken)
+    private IEnumerable<GitCommit> ComputeRange(RangeKey key, IReadOnlySet<ObjectId> boundaries,
+        ObjectId? verified, CancellationToken cancellationToken)
     {
+        var (left, right, symmetric, order) = key;
         HashSet<ObjectId> excluded = [];
         using (var cursor = new PackStore.Cursor(_packs))
-        foreach (var node in Topological(right, left, cursor, cancellationToken, boundaries))
+        foreach (var node in Topological(right, left, cursor, cancellationToken, boundaries, verified))
         {
             if (node.Reachable == Side.Both)
             {
@@ -186,7 +192,8 @@ public sealed partial class Repository
     // Count children before walking so clock skew cannot put a parent ahead of
     // its descendants. Retain edges and timestamps, never the full commit payloads.
     private IEnumerable<HistoryNode> Topological(ObjectId right, ObjectId? left,
-        PackStore.Cursor cursor, CancellationToken token, IReadOnlySet<ObjectId>? boundaries = null)
+        PackStore.Cursor cursor, CancellationToken token, IReadOnlySet<ObjectId>? boundaries = null,
+        ObjectId? verified = null)
     {
         token.ThrowIfCancellationRequested();
         boundaries ??= _refs.ReadShallow(token);
@@ -208,8 +215,19 @@ public sealed partial class Repository
         Discover(right).Reachable = Side.Right;
         if (left.HasValue)
             Discover(left.Value).Reachable |= Side.Left;
+        // For a range, defer the ancestry of one previously verified commit.
+        // If it is the only leaf in the remaining DAG, every path from both
+        // endpoints reaches it. Its parents are necessarily excluded. Any
+        // other root (including a side branch forked earlier) invalidates
+        // this shortcut, so expand the deferred node before sorting.
+        HistoryNode? deferred = null;
         while (pending.TryDequeue(out var node))
         {
+            if (node.Id == verified)
+            {
+                deferred = node;
+                continue;
+            }
             var commit = ReadCommit(node.Id, token, cursor);
             node.Time = commit.Committer.When.ToUnixTimeSeconds();
             if (boundaries.Contains(node.Id))
@@ -221,6 +239,11 @@ public sealed partial class Repository
                 continue;
             }
             node.Parents = commit.Parents;
+            if (node.Parents.Count == 0 && verified.HasValue)
+            {
+                verified = null;
+                if (deferred is not null) pending.Enqueue(deferred);
+            }
             foreach (var parent in node.Parents)
                 Discover(parent).Children++;
         }

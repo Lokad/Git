@@ -47,8 +47,9 @@ pack up to 64 KiB with its index up to 256 KiB. It can retain the parsed
 packed refs for one table of up to 8 MiB and 131,072 entries. Each lookup
 that needs the table checks all current bytes before reuse. The reader also
 keeps one fully traversed range of up to 1,024 commit IDs, reusable only
-without shallow boundaries. Snapshots can
-outlive their storage files.
+without shallow boundaries. A later range can skip the older history if
+every path from both endpoints reaches a previously verified tip.
+Snapshots can outlive their storage files.
 Use `ReadObject` to check the current stored bytes. Reopen after changing the
 repository configuration or storage format.
 

@@ -133,6 +133,67 @@ public sealed class HistoryTests
         Assert.Equal([g.SecondMerge], Ids(repo.WalkRange(g.FirstMerge, g.SecondMerge, order: order)));
     }
 
+    [Theory]
+    [InlineData(GitHistoryOrder.Time, false)]
+    [InlineData(GitHistoryOrder.Time, true)]
+    [InlineData(GitHistoryOrder.Topological, false)]
+    [InlineData(GitHistoryOrder.Topological, true)]
+    public void MovingRangesCheckEveryPathBeforeExcludingPriorAncestry(GitHistoryOrder order, bool symmetric)
+    {
+        using var g = new MergeGraph(false);
+        var next = g.Commit("next", 80, g.Tip);
+        var other = g.Commit("side", 80, g.Tip);
+        var joined = g.Commit("joined", 40, next, other);
+        var bypass = g.Commit("older fork", 90, g.Left);
+        var rerouted = g.Commit("rerouted", 110, joined, bypass);
+        var unrelated = g.Commit("unrelated", 100, rerouted, g.Isolated);
+        var ranges = new[]
+        {
+            (g.Left, g.Tip), (next, joined), (next, rerouted), (g.Right, unrelated),
+            (g.FirstMerge, g.SecondMerge), (g.Tip, g.Isolated), (g.Tip, joined)
+        };
+        foreach (var (left, right) in ranges)
+        {
+            var cold = Repository.Open(g.DirectoryPath).WalkRange(left, right, symmetric, order);
+            Assert.Equal(Ids(cold), Ids(g.Repo.WalkRange(left, right, symmetric, order)));
+        }
+
+        // A new shallow boundary below a prior tip invalidates the proof.
+        File.WriteAllText(Path.Combine(g.DirectoryPath, "shallow"), g.Left + "\n");
+        var future = g.Commit("future", 120, joined);
+        Assert.Throws<ShallowHistoryException>(() => g.Repo.WalkRange(joined, future, symmetric, order).ToArray());
+        File.Delete(Path.Combine(g.DirectoryPath, "shallow"));
+        var broken = g.Commit("broken", 130, future, ObjectId.Parse(new string('f', 40)));
+        Assert.Throws<GitObjectNotFoundException>(() => g.Repo.WalkRange(future, broken, symmetric, order).ToArray());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void WarmRangesMatchFreshWalksOnSkewedAndDivergentHistories(bool sha256)
+    {
+        using var g = new MergeGraph(sha256);
+        var random = new Random(139);
+        var commits = new List<ObjectId> { g.Tip, g.Isolated };
+        for (int i = 0; i < 80; i++)
+        {
+            var parent = commits[^1];
+            var other = commits[random.Next(commits.Count - 1)];
+            commits.Add(g.Commit($"revision-{i}", random.Next(8),
+                i % 4 == 2 ? [parent, other] : [parent]));
+        }
+        foreach (var order in new[] { GitHistoryOrder.Time, GitHistoryOrder.Topological })
+        for (int i = 2; i < commits.Count; i++)
+        {
+            var left = commits[i % 3 == 0 ? random.Next(i) : i - 1];
+            var right = commits[i];
+            bool symmetric = i % 2 == 1;
+            var expected = Repository.Open(g.DirectoryPath).WalkRange(left, right, symmetric, order);
+            var actual = g.Repo.WalkRange(left, right, symmetric, order);
+            Assert.Equal(Ids(expected), Ids(actual));
+        }
+    }
+
     [Fact]
     public void MissingCommitIsDifferentFromUnrelatedHistory()
     {
