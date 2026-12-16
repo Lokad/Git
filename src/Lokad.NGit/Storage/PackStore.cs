@@ -15,13 +15,13 @@ internal sealed class PackStore(string objectsDirectory, GitObjectFormat format)
 
     internal GitObject? TryRead(ObjectId id, CancellationToken cancellationToken)
     {
-        using var cursor = new Cursor(this);
+        using var cursor = new Cursor(this, retainSnapshot: false);
         return cursor.TryRead(id, cancellationToken);
     }
 
     // One operation owns the enumerator, and thus the open pack, until it
     // switches packs or finishes. Never share stream positions across readers.
-    internal sealed class Cursor(PackStore store) : IDisposable
+    internal sealed class Cursor(PackStore store, bool retainSnapshot = true) : IDisposable
     {
         private IEnumerator<(PackIndex Index, PackReader Pack, long Offset)>? _active;
 
@@ -47,7 +47,7 @@ internal sealed class PackStore(string objectsDirectory, GitObjectFormat format)
         internal GitObject? TryRead(ObjectId id, CancellationToken token)
         {
             ClosePack();
-            _active = store.OpenPacks(id, token).GetEnumerator();
+            _active = store.OpenPacks(id, token, retainSnapshot).GetEnumerator();
             if (_active.MoveNext()) return Read(_active.Current.Offset, token);
             ClosePack();
             return null;
@@ -87,19 +87,34 @@ internal sealed class PackStore(string objectsDirectory, GitObjectFormat format)
                 yield return id;
     }
 
-    // Re-enumerate on a cursor miss so a new pack is visible immediately. A repack
-    // can remove a file between enumeration and open. Retry that race once and
-    // retain the pack handle through extraction even if the name disappears.
+    // A cached index can suggest a filename, never supply the result of a
+    // raw read. Reopen the index and pack and verify the requested object.
+    private string? Candidate(ObjectId id, CancellationToken token)
+    {
+        lock (_gate)
+        {
+            foreach (var (path, index) in _indexes)
+            {
+                token.ThrowIfCancellationRequested();
+                if (index.FindOffset(id) >= 0) return path;
+            }
+        }
+        return null;
+    }
+
+    // Always enumerate on a miss, including a stale suggestion. Retry a
+    // race with an unlink once and retain the handle through extraction.
     private IEnumerable<(PackIndex Index, PackReader Pack, long Offset)> OpenPacks(
-        ObjectId? id, CancellationToken token)
+        ObjectId? id, CancellationToken token, bool retainSnapshot = false)
     {
         token.ThrowIfCancellationRequested();
-        for (int attempt = 0; attempt < 2; attempt++)
+        string? candidate = id.HasValue ? Candidate(id.Value, token) : null;
+        for (int attempt = candidate is null ? 0 : -1; attempt < 2; attempt++)
         {
             IEnumerable<string> paths;
             try
             {
-                paths = Directory.EnumerateFiles(_directory, "pack-*.idx");
+                paths = attempt < 0 ? [candidate!] : Directory.EnumerateFiles(_directory, "pack-*.idx");
             }
             catch (DirectoryNotFoundException)
             {
@@ -125,7 +140,7 @@ internal sealed class PackStore(string objectsDirectory, GitObjectFormat format)
                     continue;
                 }
                 long size = file.Length;
-                byte[]? snapshot = size <= PackReader.SnapshotLimit ? new byte[(int)size] : null;
+                byte[]? snapshot = retainSnapshot && size <= PackReader.SnapshotLimit ? new byte[(int)size] : null;
                 using var pack = snapshot is null ? new PackReader(file.SafeFileHandle, size) : new PackReader(snapshot);
                 try
                 {
@@ -142,7 +157,7 @@ internal sealed class PackStore(string objectsDirectory, GitObjectFormat format)
                     _snapshot = new Snapshot(index, snapshot);
                 yield return (index, pack, offset);
             }
-            if (!missing) yield break;
+            if (attempt >= 0 && !missing) yield break;
         }
     }
 

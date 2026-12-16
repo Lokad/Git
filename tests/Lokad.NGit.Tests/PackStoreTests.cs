@@ -388,6 +388,26 @@ public sealed class PackStoreTests : IDisposable
         AssertCorrupt(row.Id);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void WarmIndexHitReopensStorageAndFallsBackAfterRepacking(bool sha256)
+    {
+        var row = PackFixture.Blob("contents"u8.ToArray(), sha256);
+        var other = PackFixture.Blob("second"u8.ToArray(), sha256);
+        var id = ObjectId.Parse(row.Id);
+        var store = new PackStore(_objects.FullName, sha256 ? GitObjectFormat.Sha256 : GitObjectFormat.Sha1);
+        string first = PackFixture.Write(Packs, sha256, [row]);
+        Verify(store, id, row.Data);
+        string replacement = PackFixture.Write(Packs, sha256, [other, row]);
+        File.Delete(first);
+        Verify(store, id, row.Data);
+        File.Delete(Path.ChangeExtension(first, ".idx"));
+        Verify(store, id, row.Data);
+        File.WriteAllBytes(Path.ChangeExtension(replacement, ".idx"), [1]);
+        Assert.Throws<InvalidDataException>(() => store.TryRead(id, default));
+    }
+
     [Fact]
     public void LongChainIsIterativeAndCancellable()
     {
