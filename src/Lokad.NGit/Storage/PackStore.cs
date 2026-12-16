@@ -10,6 +10,8 @@ internal sealed class PackStore(string objectsDirectory, GitObjectFormat format)
     private readonly Dictionary<string, PackIndex> _indexes = new();
     private readonly Lock _gate = new();
     private long _cachedBytes;
+    private sealed record Snapshot(PackIndex Index, byte[] Contents);
+    private volatile Snapshot? _snapshot;
 
     internal GitObject? TryRead(ObjectId id, CancellationToken cancellationToken)
     {
@@ -21,12 +23,25 @@ internal sealed class PackStore(string objectsDirectory, GitObjectFormat format)
     // switches packs or finishes. Never share stream positions across readers.
     internal sealed class Cursor(PackStore store) : IDisposable
     {
-        private IEnumerator<(PackIndex Index, FileStream Pack, long Offset)>? _active;
+        private IEnumerator<(PackIndex Index, PackReader Pack, long Offset)>? _active;
 
         internal GitObject? TryReadCurrent(ObjectId id, CancellationToken token)
         {
-            long offset = _active?.Current.Index.FindOffset(id) ?? -1;
-            return offset < 0 ? null : Read(offset, token);
+            if (_active is not null)
+            {
+                long offset = _active.Current.Index.FindOffset(id);
+                if (offset >= 0) return Read(offset, token);
+            }
+            if (store._snapshot is { } snapshot)
+            {
+                long offset = snapshot.Index.FindOffset(id);
+                if (offset >= 0)
+                {
+                    using var reader = new PackReader(snapshot.Contents);
+                    return Read(snapshot.Index, reader, offset, token);
+                }
+            }
+            return null;
         }
 
         internal GitObject? TryRead(ObjectId id, CancellationToken token)
@@ -41,6 +56,11 @@ internal sealed class PackStore(string objectsDirectory, GitObjectFormat format)
         private GitObject Read(long offset, CancellationToken token)
         {
             var (index, pack, _) = _active!.Current;
+            return Read(index, pack, offset, token);
+        }
+
+        private GitObject Read(PackIndex index, PackReader pack, long offset, CancellationToken token)
+        {
             try
             {
                 return store.Read(index, pack, offset, token);
@@ -70,7 +90,7 @@ internal sealed class PackStore(string objectsDirectory, GitObjectFormat format)
     // Re-enumerate on a cursor miss so a new pack is visible immediately. A repack
     // can remove a file between enumeration and open. Retry that race once and
     // retain the pack handle through extraction even if the name disappears.
-    private IEnumerable<(PackIndex Index, FileStream Pack, long Offset)> OpenPacks(
+    private IEnumerable<(PackIndex Index, PackReader Pack, long Offset)> OpenPacks(
         ObjectId? id, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
@@ -98,20 +118,28 @@ internal sealed class PackStore(string objectsDirectory, GitObjectFormat format)
                 long offset = id.HasValue ? index.FindOffset(id.Value) : 0;
                 if (offset < 0) continue;
 
-                using var pack = TryOpen(Path.ChangeExtension(path, ".pack"));
-                if (pack == null)
+                using var file = TryOpen(Path.ChangeExtension(path, ".pack"));
+                if (file == null)
                 {
                     missing = true;
                     continue;
                 }
+                long size = file.Length;
+                byte[]? snapshot = size <= PackReader.SnapshotLimit ? new byte[(int)size] : null;
+                using var pack = snapshot is null ? new PackReader(file.SafeFileHandle, size) : new PackReader(snapshot);
                 try
                 {
+                    if (snapshot is not null) file.ReadExactly(snapshot);
                     index.ValidatePack(pack);
                 }
                 catch (EndOfStreamException error)
                 {
                     throw new InvalidDataException("Truncated pack.", error);
                 }
+                // Only retain one small pack. Independent raw reads always
+                // reopen the storage files. Each extracted object is verified.
+                if (snapshot is not null && index.Size <= 256 * 1024 && id.HasValue && index.Matches(snapshot))
+                    _snapshot = new Snapshot(index, snapshot);
                 yield return (index, pack, offset);
             }
             if (!missing) yield break;
@@ -162,7 +190,7 @@ internal sealed class PackStore(string objectsDirectory, GitObjectFormat format)
 
     private readonly record struct Entry(ObjectId Id, long Start, long End, long Length);
 
-    private GitObject Read(PackIndex index, FileStream pack, long offset, CancellationToken token)
+    private GitObject Read(PackIndex index, PackReader pack, long offset, CancellationToken token)
     {
         var seen = new HashSet<long>();
         var entries = new Stack<Entry>();

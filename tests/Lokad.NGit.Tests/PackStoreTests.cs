@@ -15,6 +15,46 @@ public sealed class PackStoreTests : IDisposable
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public void PackWindowsSupportBothDirectionsAndShortFinalWindows(bool sha256)
+    {
+        var random = new Random(932);
+        var rows = new[] { 1, 20000, 512, 122000, 13, 4096 }.Select(size =>
+        {
+            var bytes = new byte[size];
+            random.NextBytes(bytes);
+            return PackFixture.Blob(bytes, sha256);
+        }).ToArray();
+        PackFixture.Write(Packs, sha256, rows);
+        var store = new PackStore(_objects.FullName, sha256 ? GitObjectFormat.Sha256 : GitObjectFormat.Sha1);
+        using var cursor = new PackStore.Cursor(store);
+        foreach (var row in rows.Concat(rows.Reverse()))
+        {
+            var id = ObjectId.Parse(row.Id);
+            using var obj = cursor.TryReadCurrent(id, default) ?? cursor.TryRead(id, default);
+            Assert.NotNull(obj);
+            using var output = new MemoryStream();
+            obj.Content.CopyTo(output);
+            Assert.Equal(row.Data, output.ToArray());
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void IndependentRawReadsBypassTheSmallPackSnapshot(bool sha256)
+    {
+        using var fixture = new ReaderFixture(sha256, packed: true);
+        var reader = Repository.Open(fixture.DirectoryPath);
+        var tip = reader.ReadCommit(ObjectId.Parse(fixture.TipId));
+        var pack = Directory.GetFiles(Path.Combine(fixture.DirectoryPath, "objects", "pack"), "*.pack").Single();
+        File.WriteAllBytes(pack, [0]);
+        Assert.Throws<InvalidDataException>(() => reader.ReadObject(tip.TreeId));
+        Assert.Equal(fixture.BlobId, reader.FindEntry(tip.Id, new GitPath(ReaderFixture.FilePath))!.Value.Id.ToString());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public void WalkRetainsItsPackAcrossPruningAndDiscoversNewPacks(bool sha256)
     {
         using var source = new ReaderFixture(sha256, packed: false);

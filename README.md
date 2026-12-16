@@ -39,7 +39,9 @@ or tree traversal can hold a pack open until its enumerator is disposed.
 The repository caches pack indexes and verified objects by ID. Commits,
 encoded trees and small blobs (up to 64 KiB) each have a 4 MiB cache.
 Annotated tags and resolved paths each have a 1 MiB cache. Path lookups
-use the root tree ID and exact path bytes. A snapshot may outlive its storage file.
+use the root tree ID and exact path bytes. A repository can also retain one
+checksummed pack up to 64 KiB with its index up to 256 KiB. Snapshots can
+outlive their storage files.
 Use `ReadObject` to check the current stored bytes. Reopen after changing the
 repository configuration or storage format.
 

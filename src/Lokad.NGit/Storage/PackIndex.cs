@@ -132,7 +132,17 @@ internal sealed class PackIndex
         return (new ObjectId(Name(_ordinals[index])), end);
     }
 
-    internal void ValidatePack(FileStream pack)
+    // Only keep small packs as snapshots if their full contents match the
+    // validated index. Objects in the snapshot still require individual hashes.
+    internal bool Matches(ReadOnlySpan<byte> pack)
+    {
+        Span<byte> digest = stackalloc byte[32];
+        if (_hashSize == 20) SHA1.HashData(pack[..^20], digest);
+        else SHA256.HashData(pack[..^32], digest);
+        return digest[.._hashSize].SequenceEqual(pack[^_hashSize..]);
+    }
+
+    internal void ValidatePack(Stream pack)
     {
         Span<byte> header = stackalloc byte[12];
         pack.ReadExactly(header);

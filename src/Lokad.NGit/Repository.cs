@@ -88,7 +88,8 @@ public sealed partial class Repository
 
     private GitCommit LoadCommit(ObjectId id, CancellationToken cancellationToken, PackStore.Cursor? cursor)
     {
-        using var obj = ReadObject(id, cancellationToken, cursor);
+        using var standalone = cursor is null ? new PackStore.Cursor(_packs) : null;
+        using var obj = ReadObject(id, cancellationToken, cursor ?? standalone);
         var data = Metadata(obj, GitObjectKind.Commit, cancellationToken);
         var commit = new GitCommit(id, data);
         // Allow for the original bytes, decoded identities and the parent list.

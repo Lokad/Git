@@ -95,7 +95,8 @@ public sealed partial class Repository
             return copy;
         }
 
-        var obj = ReadObject(id, cancellationToken);
+        using var cursor = new PackStore.Cursor(_packs);
+        var obj = ReadObject(id, cancellationToken, cursor);
         if (obj.Kind != GitObjectKind.Blob)
         {
             obj.Dispose();
