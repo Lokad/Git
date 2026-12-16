@@ -1,0 +1,31 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFrameworks>net10.0;net11.0</TargetFrameworks>
+    <PackageId>Lokad.NGit</PackageId>
+    <Title>Lokad.NGit</Title>
+    <Description>A fully managed Git client for .NET 10 and .NET 11. Under development.</Description>
+    <Authors>Lokad</Authors>
+    <Company>Lokad</Company>
+    <Version>0.1.0</Version>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageLicenseFile>LICENSE.txt</PackageLicenseFile>
+    <PackageIcon>icon.png</PackageIcon>
+    <PackageReleaseNotes>See CHANGELOG.md for release details.</PackageReleaseNotes>
+    <PackageTags>git;git-client;version-control;managed</PackageTags>
+    <PackageProjectUrl>https://github.com/Lokad/NGit</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/Lokad/NGit.git</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PublishRepositoryUrl>true</PublishRepositoryUrl>
+    <EmbedUntrackedSources>true</EmbedUntrackedSources>
+    <DebugType>portable</DebugType>
+    <ContinuousIntegrationBuild Condition="'$(Configuration)' == 'Release'">true</ContinuousIntegrationBuild>
+    <IncludeSymbols>true</IncludeSymbols>
+    <SymbolPackageFormat>snupkg</SymbolPackageFormat>
+    <PackageOutputPath>../../artifacts/nuget/$(Version)/</PackageOutputPath>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <GeneratePackageOnBuild>false</GeneratePackageOnBuild>
+  </PropertyGroup>
+  <ItemGroup>
+    <None Include="../../LICENSE.txt;../../README.md;../../CHANGELOG.md;../../icon.png" Pack="true" PackagePath="/" Visible="false" />
+  </ItemGroup>
+</Project>

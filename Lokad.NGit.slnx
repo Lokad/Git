@@ -1,0 +1,11 @@
+<Solution>
+  <Folder Name="/benchmarks/">
+    <Project Path="benchmarks/Lokad.NGit.Benchmarks/Lokad.NGit.Benchmarks.csproj" />
+  </Folder>
+  <Folder Name="/src/">
+    <Project Path="src/Lokad.NGit/Lokad.NGit.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Lokad.NGit.Tests/Lokad.NGit.Tests.csproj" />
+  </Folder>
+</Solution>
