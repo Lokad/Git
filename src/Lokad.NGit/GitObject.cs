@@ -139,6 +139,22 @@ public sealed class GitObject : IDisposable
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (length < 0) throw new InvalidDataException("Negative object length.");
+        if (length <= BufferedLimit)
+        {
+            // Read directly into the snapshot. The final read also forces zlib
+            // to validate the trailer when the payload filled the buffer.
+            var bytes = GC.AllocateUninitializedArray<byte>((int)length);
+            for (int position = 0; position < bytes.Length;)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                int count = uncompressedContent.Read(bytes.AsSpan(position));
+                if (count == 0) throw new InvalidDataException("Git object shorter than declared.");
+                position += count;
+            }
+            if (uncompressedContent.ReadByte() != -1)
+                throw new InvalidDataException("Git object longer than declared.");
+            return VerifyBuffer(id, kind, bytes);
+        }
         using var hash = IncrementalHash.CreateHash(id.Format.HashAlgorithm());
         Span<byte> header = stackalloc byte[32];
         int size = WriteHeader(header, kind, length);

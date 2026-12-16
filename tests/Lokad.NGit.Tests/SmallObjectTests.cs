@@ -5,6 +5,37 @@ namespace Lokad.NGit.Tests;
 
 public sealed class SmallObjectTests
 {
+    [Theory]
+    [InlineData(0)]
+    [InlineData(8191)]
+    [InlineData(8192)]
+    [InlineData(8193)]
+    public void ShortReadsStillCheckLengthAndPayloadAcrossBufferLimit(int size)
+    {
+        var bytes = new byte[size];
+        new Random(3621).NextBytes(bytes);
+        var header = Encoding.ASCII.GetBytes(FormattableString.Invariant($"blob {size}\0"));
+        var id = new ObjectId(SHA256.HashData((byte[])[.. header, .. bytes]));
+        GitObject Read(byte[] data)
+        {
+            using var input = new ShortReads(data);
+            return GitObject.ReadVerified(id, GitObjectKind.Blob, size, input, default);
+        }
+        using var result = Read(bytes);
+        Assert.Equal(0, result.Content.Position);
+        Assert.Equal(bytes, ((MemoryStream)result.Content).ToArray());
+        Assert.Throws<InvalidDataException>(() => Read([.. bytes, 1]));
+        if (size == 0) return;
+        Assert.Throws<InvalidDataException>(() => Read(bytes[..^1]));
+        bytes[^1] ^= 1;
+        Assert.Throws<InvalidDataException>(() => Read(bytes));
+    }
+
+    private sealed class ShortReads(byte[] bytes) : MemoryStream(bytes)
+    {
+        public override int Read(Span<byte> buffer) => base.Read(buffer[..Math.Min(buffer.Length, 31)]);
+    }
+
     [Fact]
     public void SingleBlockDigestMatchesFrameworkAtEveryLength()
     {

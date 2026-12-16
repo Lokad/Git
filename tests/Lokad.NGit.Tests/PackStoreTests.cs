@@ -13,6 +13,36 @@ public sealed class PackStoreTests : IDisposable
     public void Dispose() => _objects.Delete(recursive: true);
 
     [Theory]
+    [InlineData("valid")]
+    [InlineData("truncated")]
+    [InlineData("trailing")]
+    [InlineData("checksum")]
+    public void DynamicBlockVerifiesTheEntireStream(string variant)
+    {
+        // A single dynamic block from zlib level 6. Pin the bytes so a
+        // different compressor cannot silently select the fixed decoder.
+        var data = Encoding.ASCII.GetBytes(string.Concat(Enumerable.Repeat(
+            "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda\n", 32)));
+        var encoded = Convert.FromBase64String(
+            "eJzty1EKwCAMA9D/naJXi1im2M7C/NrptccY5CMhEB4sGqTogtxwh1S1szXebvORL4/Matl9nhqIgBi8VFygp6enp6en/53fVRTiXw==");
+        Assert.Equal(5, encoded[2] & 7);
+        Assert.Equal(2048, data.Length);
+        if (variant == "truncated") encoded = encoded[..^1];
+        if (variant == "checksum") encoded[^1] ^= 1;
+        if (variant == "trailing") encoded = [.. encoded, 0];
+        var row = PackFixture.Blob(data);
+        PackFixture.Write(Packs, false, [row], (file, _) =>
+        {
+            file.Write([0xb0, 0x80, 1]); // OBJ_BLOB, 2048 bytes
+            file.Write(encoded);
+        });
+        if (variant == "valid")
+            Verify(new PackStore(_objects.FullName, GitObjectFormat.Sha1), ObjectId.Parse(row.Id), data);
+        else
+            AssertCorrupt(row.Id);
+    }
+
+    [Theory]
     [InlineData(false, false)]
     [InlineData(true, false)]
     [InlineData(false, true)]
