@@ -188,19 +188,25 @@ public sealed partial class Repository
         return match ?? reference?.Id ?? throw new KeyNotFoundException("Missing revision or unborn branch.");
     }
 
-    private ObjectId Peel(ObjectId id, GitObjectKind? target, CancellationToken token)
+    private ObjectId Peel(ObjectId id, GitObjectKind? target, CancellationToken token) =>
+        PeelWithInfo(id, target, token).Id;
+
+    private (ObjectId Id, GitObjectKind Kind, GitTag? Tag) PeelWithInfo(
+        ObjectId id, GitObjectKind? target, CancellationToken token)
     {
         GitObjectKind? declared = null;
+        GitTag? outer = null;
         for (int depth = 0; depth < 128; depth++)
         {
             using var obj = ReadObject(id, token);
             if (declared.HasValue && obj.Kind != declared.Value)
                 throw new InvalidDataException("Object type disagrees with referring object.");
             if (obj.Kind == target || (target == null && obj.Kind != GitObjectKind.Tag))
-                return id;
+                return (id, obj.Kind, outer);
             if (obj.Kind == GitObjectKind.Tag)
             {
                 var tag = new GitTag(id, Metadata(obj, GitObjectKind.Tag, token));
+                outer ??= tag;
                 id = tag.TargetId;
                 declared = tag.TargetKind;
             }

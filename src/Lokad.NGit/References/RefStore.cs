@@ -49,7 +49,7 @@ internal sealed class RefStore(RepositoryLayout layout)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var files = new Files(layout, cancellationToken);
-        var names = new SortedSet<string>(StringComparer.Ordinal);
+        var names = new SortedSet<string>(Comparer<string>.Create(CompareNames));
         bool linked = layout.GitDirectory != layout.CommonDirectory;
         files.AddLooseNames(names, layout.CommonDirectory, linked ? false : null);
         if (linked)
@@ -69,6 +69,20 @@ internal sealed class RefStore(RepositoryLayout layout)
             if (files.Resolve(new RefName(name)) is { } reference)
                 yield return reference;
         }
+    }
+
+    // UTF-8 byte order is Unicode scalar order. The only difference from UTF-16
+    // ordinal order is that supplementary characters follow all BMP characters.
+    private static int CompareNames(string left, string right)
+    {
+        int i = left.AsSpan().CommonPrefixLength(right);
+        if (i == left.Length || i == right.Length)
+            return left.Length - right.Length;
+        if (char.IsHighSurrogate(left[i]) && right[i] > '\udfff')
+            return 1;
+        if (char.IsHighSurrogate(right[i]) && left[i] > '\udfff')
+            return -1;
+        return left[i] - right[i];
     }
 
     internal bool IsShallow(ObjectId id) => ReadShallow().Contains(id);
