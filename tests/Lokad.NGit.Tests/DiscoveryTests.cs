@@ -32,6 +32,16 @@ public sealed class DiscoveryTests : IDisposable
     }
 
     [Fact]
+    public void DiscoveryDoesNotAscendFromMissingPathsOrOrdinaryFiles()
+    {
+        CreateStore(".git", false);
+        var path = Path.Combine(_root, "child");
+        Assert.Throws<DirectoryNotFoundException>(() => RepositoryLayout.Open(path));
+        File.WriteAllText(path, "ordinary file");
+        Assert.Throws<InvalidDataException>(() => RepositoryLayout.Open(path));
+    }
+
+    [Fact]
     public void GitfilePathIsRelativeToItsContainingDirectory()
     {
         var git = CreateStore("store with spaces", false);

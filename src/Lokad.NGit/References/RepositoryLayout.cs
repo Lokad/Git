@@ -15,13 +15,8 @@ internal sealed class RepositoryLayout
     {
         ArgumentException.ThrowIfNullOrEmpty(path);
         path = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
-        if (!Directory.Exists(path))
-        {
-            if (File.Exists(path)) return FromGitFile(path, options);
-            throw new DirectoryNotFoundException("Repository directory does not exist.");
-        }
-
-        for (var directory = new DirectoryInfo(path); directory != null; directory = directory.Parent)
+        var start = new DirectoryInfo(path);
+        for (var directory = start; directory != null; directory = directory.Parent)
         {
             var dotGit = Path.Combine(directory.FullName, ".git");
             var attributes = new FileInfo(dotGit).Attributes;
@@ -32,7 +27,18 @@ internal sealed class RepositoryLayout
                 return FromGitFile(dotGit, options);
             }
 
-            if (!File.Exists(Path.Combine(directory.FullName, "HEAD"))) continue;
+            if (!File.Exists(Path.Combine(directory.FullName, "HEAD")))
+            {
+                // A found .git or HEAD already establishes that path is a
+                // directory. Check for a gitfile or a missing starting path
+                // only before falling back to parent discovery.
+                if (directory == start && !start.Exists)
+                {
+                    if (File.Exists(path)) return FromGitFile(path, options);
+                    throw new DirectoryNotFoundException("Repository directory does not exist.");
+                }
+                continue;
+            }
             bool objects = Directory.Exists(Path.Combine(directory.FullName, "objects"));
             if (!objects && !File.Exists(Path.Combine(directory.FullName, "commondir"))) continue;
             var worktree = directory.Name == ".git" ? directory.Parent?.FullName : null;
