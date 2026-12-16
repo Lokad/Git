@@ -16,6 +16,8 @@ if (args is ["--smoke"])
     LibGit2Comparison.VerifyReferences();
     foreach (bool sha256 in new[] { false, true })
     {
+        using (var delta = new Lokad.NGit.Fixtures.ReaderFixture(sha256, false, empty: true))
+            new BlobCase("mixed", 4096, Depth: 8, Mixed: true).Prepare(delta, sha256);
         using (var graph = new Lokad.NGit.Fixtures.ReaderFixture(sha256, false, empty: true))
             new Workloads(graph, sha256).Graph(100, merges: true);
         using (var tree = new Lokad.NGit.Fixtures.ReaderFixture(sha256, false, empty: true))

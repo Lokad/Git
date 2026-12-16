@@ -6,6 +6,7 @@
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="BenchmarkDotNet" />
+    <Compile Include="../Fixtures/*.cs" Link="Fixtures/%(Filename)%(Extension)" />
     <Compile Include="../../tests/Fixtures/*.cs" Link="Fixtures/%(Filename)%(Extension)" />
     <ProjectReference Include="../../src/Lokad.NGit/Lokad.NGit.csproj" />
   </ItemGroup>

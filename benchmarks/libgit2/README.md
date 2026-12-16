@@ -133,3 +133,9 @@ missing-path outcomes. A successful empty diff has zero output bytes.
   64 packs. Read 64 shuffled objects with `ReadObject` and `git_odb_read`,
   copying all 128 KiB. A separate query requests an absent ID. The
   implementations differ in raw object caching and verification.
+- `blobs` uses verified raw reads of source-like text and seeded
+  high-entropy bytes from 64 KiB to 64 MiB. It includes a loose and packed
+  pair at 2 MiB. OFS chains of depth 1 and 8 and alternating OFS/REF
+  chains of depth 8 and 32 edit the first, middle and last bytes, insert
+  and delete. Each intermediate object is verified before timing. The
+  smaller deltas also have fresh `OpenBlob` comparisons.

@@ -66,6 +66,12 @@ internal static partial class LibGit2Comparison
             yield return new("storage", layout, layout, Query.RawSeries, Capacity: 64 * 2048);
             yield return new("storage", layout, layout, Query.Missing);
         }
+        foreach (var blob in BlobCase.Cases)
+        {
+            yield return new("blobs", blob.Name, blob.Name, Query.RawSeries, Capacity: blob.Size);
+            if (blob.Depth > 0 && blob.Size <= 65536)
+                yield return new("blobs", blob.Name, blob.Name, Query.Blob, true, Capacity: blob.Size);
+        }
         const string tree = "tree10000";
         yield return new("trees", tree, tree + "-first", Query.Find, true, "file00000.txt");
         yield return new("trees", tree, tree + "-middle", Query.Find, true, "file05000.txt");
@@ -114,6 +120,14 @@ internal static partial class LibGit2Comparison
 
                 switch (group.First().Suite)
                 {
+                    case "blobs":
+                        using (var fixture = new ReaderFixture(false, false, empty: true))
+                        {
+                            var (id, bytes) = BlobCase.Cases.Single(b => b.Name == group.Key).Prepare(fixture);
+                            foreach (var item in group)
+                                Compare(item with { Capacity = bytes.Length }, fixture.DirectoryPath, id, id, smoke, ids: [id]);
+                        }
+                        break;
                     case "graph":
                     case "trees":
                     case "storage":
