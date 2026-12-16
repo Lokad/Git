@@ -1,4 +1,6 @@
+using System.Buffers;
 using System.Text;
+using Microsoft.Win32.SafeHandles;
 
 namespace Lokad.NGit;
 
@@ -16,20 +18,86 @@ internal static class MetadataFile
             if (length > maxBytes)
                 throw new InvalidDataException("Repository metadata file exceeds the supported size.");
             Span<byte> bytes = length <= 1024 ? stackalloc byte[(int)length] : new byte[(int)length];
-            for (int offset = 0; offset < bytes.Length;)
-            {
-                int count = RandomAccess.Read(file, bytes[offset..], offset);
-                if (count == 0) throw new EndOfStreamException();
-                offset += count;
-            }
-            var text = Utf8.GetString(bytes);
-            if (text.Contains('\0'))
-                throw new InvalidDataException("Unexpected null byte in repository metadata.");
-            return text;
+            ReadExactly(file, bytes, 0);
+            return Decode(bytes);
         }
         catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
         {
             return null;
+        }
+    }
+
+    // Return the previous array only after comparing every byte from one
+    // newly opened file. A rename can preserve both size and timestamp.
+    internal static byte[]? ReadSnapshot(string path, int maxBytes, byte[]? previous, CancellationToken token)
+    {
+        try
+        {
+            using var file = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            long length = RandomAccess.GetLength(file);
+            if (length > maxBytes)
+                throw new InvalidDataException("Repository metadata file exceeds the supported size.");
+            token.ThrowIfCancellationRequested();
+            if (previous?.Length != length)
+            {
+                var bytes = GC.AllocateUninitializedArray<byte>((int)length);
+                ReadExactly(file, bytes, 0);
+                return bytes;
+            }
+
+            byte[]? rental = null;
+            Span<byte> buffer = length <= 1024 ? stackalloc byte[(int)length] :
+                (rental = ArrayPool<byte>.Shared.Rent((int)Math.Min(length, 65536)));
+            try
+            {
+                for (int offset = 0; offset < length;)
+                {
+                    token.ThrowIfCancellationRequested();
+                    var chunk = buffer[..Math.Min(buffer.Length, previous.Length - offset)];
+                    ReadExactly(file, chunk, offset);
+                    if (!chunk.SequenceEqual(previous.AsSpan(offset, chunk.Length)))
+                    {
+                        var updated = GC.AllocateUninitializedArray<byte>(previous.Length);
+                        previous.AsSpan(0, offset).CopyTo(updated);
+                        chunk.CopyTo(updated.AsSpan(offset));
+                        offset += chunk.Length;
+                        ReadExactly(file, updated.AsSpan(offset), offset);
+                        return updated;
+                    }
+                    offset += chunk.Length;
+                }
+                return previous;
+            }
+            finally
+            {
+                if (rental != null) ArrayPool<byte>.Shared.Return(rental);
+            }
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return null;
+        }
+    }
+
+    private static void ReadExactly(SafeFileHandle file, Span<byte> bytes, int offset)
+    {
+        while (!bytes.IsEmpty)
+        {
+            int count = RandomAccess.Read(file, bytes, offset);
+            if (count == 0) throw new EndOfStreamException();
+            bytes = bytes[count..];
+            offset += count;
+        }
+    }
+
+    internal static string Decode(ReadOnlySpan<byte> bytes)
+    {
+        try
+        {
+            var text = Utf8.GetString(bytes);
+            if (text.Contains('\0'))
+                throw new InvalidDataException("Unexpected null byte in repository metadata.");
+            return text;
         }
         catch (DecoderFallbackException)
         {

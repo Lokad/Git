@@ -5,6 +5,64 @@ namespace Lokad.NGit.Tests;
 public sealed class RefTests
 {
     [Theory]
+    [InlineData(0)]
+    [InlineData(65535)]
+    [InlineData(65536)]
+    [InlineData(170000)]
+    public void MetadataComparisonChecksEveryChunkWithoutChangingPriorBytes(int changedAt)
+    {
+        using var repo = new ReaderFixture(false, false, empty: true);
+        string path = Path.Combine(repo.DirectoryPath, "packed-refs");
+        var data = new byte[170001];
+        new Random(178).NextBytes(data);
+        File.WriteAllBytes(path, data);
+        byte[] Read(byte[]? previous) => MetadataFile.ReadSnapshot(path, data.Length, previous, default)!;
+        var first = Read(null);
+        Assert.Same(first, Read(first));
+        data[changedAt] ^= 1;
+        data[^2] ^= 1;
+        File.WriteAllBytes(path, data);
+        var updated = Read(first);
+        Assert.NotSame(first, updated);
+        Assert.NotEqual(first[changedAt], updated[changedAt]);
+        Assert.Equal(data, updated);
+        Assert.Same(updated, Read(updated));
+        Assert.Throws<InvalidDataException>(() => MetadataFile.ReadSnapshot(path, data.Length - 1, updated, default));
+        Assert.Throws<OperationCanceledException>(() => MetadataFile.ReadSnapshot(path, data.Length, updated, new CancellationToken(true)));
+    }
+
+    [Fact]
+    public async Task PackedSnapshotsRemainConsistentDuringAtomicReplacement()
+    {
+        using var fixture = new ReaderFixture(false, true);
+        string path = Path.Combine(fixture.DirectoryPath, "packed-refs");
+        var time = File.GetLastWriteTimeUtc(path);
+        var padding = "#" + new string('x', 135000) + "\n";
+        void Publish(string id)
+        {
+            File.WriteAllText(path + ".lock", $"{id} refs/heads/a\n{padding}{id} refs/heads/b\n");
+            File.SetLastWriteTimeUtc(path + ".lock", time);
+            File.Move(path + ".lock", path, true);
+        }
+        Publish(fixture.TipId);
+        var reader = Repository.Open(fixture.DirectoryPath);
+        var worker = Task.Run(() =>
+        {
+            for (int i = 0; i < 50; i++)
+                Publish(i % 2 == 0 ? fixture.TipId : fixture.FirstCommitId);
+        });
+        for (int i = 0; i < 100; i++)
+        {
+            var pair = reader.ReadCommitPair("a", "b");
+            Assert.Equal(pair.From.Id, pair.To.Id);
+        }
+        await worker;
+        Assert.Equal(fixture.FirstCommitId, reader.ResolveCommit("b").ToString());
+        Publish(new string('0', 40));
+        Assert.Throws<InvalidDataException>(() => reader.ResolveCommit("b"));
+    }
+
+    [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public void CommitPairsResolveEachEndpointIncludingSymbolsAndSuffixes(bool sha256)

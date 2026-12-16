@@ -307,28 +307,32 @@ internal sealed class RefStore(RepositoryLayout layout)
             // On Linux readlink checks for a link without querying the file's
             // permissions. The open handles a concurrently removed table.
             if (OperatingSystem.IsLinux() && table.HasSnapshot) CheckLink(path);
-            else if (Attributes(path) is null) return table.Parse(null, layout.Format, token);
-            var text = MetadataFile.Read(path, MaxTableBytes);
-            return table.Parse(text, layout.Format, token);
+            else if (Attributes(path) is null) return [];
+            return table.Read(path, layout.Format, token);
         }
     }
 
     private sealed class PackedTable
     {
-        private sealed record Snapshot(string Text, Dictionary<string, GitReference> References);
+        private sealed record Snapshot(byte[] Bytes, Dictionary<string, GitReference> References);
         private volatile Snapshot? _last;
         internal bool HasSnapshot => _last is not null;
 
-        internal Dictionary<string, GitReference> Parse(string? contents, GitObjectFormat format, CancellationToken token)
+        internal Dictionary<string, GitReference> Read(string path, GitObjectFormat format, CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
-            // Always read current bytes. Matching size and timestamp alone
-            // cannot distinguish two versions of packed-refs.
-            if (_last is { } cached && cached.Text == contents)
+            var cached = _last;
+            var bytes = MetadataFile.ReadSnapshot(path, MaxTableBytes, cached?.Bytes, token);
+            if (bytes is null)
+            {
+                _last = null;
+                return [];
+            }
+            if (cached != null && ReferenceEquals(bytes, cached.Bytes))
                 return cached.References;
             var result = new Dictionary<string, GitReference>(StringComparer.Ordinal);
             GitReference? previous = null;
-            var text = contents.AsSpan();
+            var text = MetadataFile.Decode(bytes).AsSpan();
             foreach (var range in text.Split('\n'))
             {
                 token.ThrowIfCancellationRequested();
@@ -355,7 +359,8 @@ internal sealed class RefStore(RepositoryLayout layout)
                 if (name.IsPrivate || !result.TryAdd(name.Value, previous))
                     throw new InvalidDataException("Private or duplicate packed reference.");
             }
-            _last = contents is { Length: <= 65536 } ? new Snapshot(contents, result) : null;
+            // Bound both the UTF-8 data and the number of decoded entries.
+            _last = bytes.Length <= 8 * 1024 * 1024 && result.Count <= 131072 ? new Snapshot(bytes, result) : null;
             return result;
         }
     }
