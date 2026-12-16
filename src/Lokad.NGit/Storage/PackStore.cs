@@ -1,0 +1,230 @@
+using System.IO.Compression;
+
+namespace Lokad.NGit;
+
+internal sealed class PackStore(string objectsDirectory, GitObjectFormat format)
+{
+    private const long CacheLimit = 256L * 1024 * 1024;
+    private const int MaxChainLength = 4096;
+    private readonly string _directory = Path.Combine(objectsDirectory, "pack");
+    private readonly Dictionary<string, PackIndex> _indexes = new();
+    private readonly Lock _gate = new();
+    private long _cachedBytes;
+
+    internal GitObject? TryRead(ObjectId id, CancellationToken cancellationToken)
+    {
+        foreach (var (index, pack, offset) in OpenPacks(id, cancellationToken))
+        {
+            try
+            {
+                return Read(index, pack, offset, cancellationToken);
+            }
+            catch (EndOfStreamException error)
+            {
+                throw new InvalidDataException("Truncated pack entry.", error);
+            }
+        }
+        return null;
+    }
+
+    internal IEnumerable<ObjectId> Find(string lowercaseHexPrefix, CancellationToken cancellationToken)
+    {
+        foreach (var (index, _, _) in OpenPacks(null, cancellationToken))
+            foreach (var id in index.Find(lowercaseHexPrefix, cancellationToken))
+                yield return id;
+    }
+
+    // Re-enumerate on each lookup so a new pack is visible immediately. A repack
+    // can remove a file between enumeration and open. Retry that race once and
+    // retain the pack handle through extraction even if the name disappears.
+    private IEnumerable<(PackIndex Index, FileStream Pack, long Offset)> OpenPacks(
+        ObjectId? id, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        for (int attempt = 0; attempt < 2; attempt++)
+        {
+            IEnumerable<string> paths;
+            try
+            {
+                paths = Directory.EnumerateFiles(_directory, "pack-*.idx");
+            }
+            catch (DirectoryNotFoundException)
+            {
+                yield break;
+            }
+            bool missing = false;
+            foreach (string path in paths)
+            {
+                token.ThrowIfCancellationRequested();
+                var index = GetIndex(path, token);
+                if (index == null)
+                {
+                    missing = true;
+                    continue;
+                }
+                long offset = id.HasValue ? index.FindOffset(id.Value) : 0;
+                if (offset < 0) continue;
+
+                using var pack = TryOpen(Path.ChangeExtension(path, ".pack"));
+                if (pack == null)
+                {
+                    missing = true;
+                    continue;
+                }
+                try
+                {
+                    index.ValidatePack(pack);
+                }
+                catch (EndOfStreamException error)
+                {
+                    throw new InvalidDataException("Truncated pack.", error);
+                }
+                yield return (index, pack, offset);
+            }
+            if (!missing) yield break;
+        }
+    }
+
+    private static FileStream? TryOpen(string path)
+    {
+        try
+        {
+            return new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+        }
+        catch (FileNotFoundException) { return null; }
+        catch (DirectoryNotFoundException) { return null; }
+    }
+
+    private PackIndex? GetIndex(string path, CancellationToken token)
+    {
+        using var file = TryOpen(path);
+        if (file == null) return null;
+        lock (_gate)
+        {
+            token.ThrowIfCancellationRequested();
+            if (_indexes.TryGetValue(path, out var cached) && cached.IndexLength == file.Length &&
+                cached.LastWriteTimeUtc == File.GetLastWriteTimeUtc(file.SafeFileHandle))
+                return cached;
+
+            PackIndex index;
+            try
+            {
+                index = new PackIndex(file, format, CacheLimit, token);
+            }
+            catch (EndOfStreamException error)
+            {
+                throw new InvalidDataException("Truncated pack index.", error);
+            }
+            if (_cachedBytes + index.Size > CacheLimit)
+            {
+                _indexes.Clear();
+                _cachedBytes = 0;
+            }
+            else if (cached != null) _cachedBytes -= cached.Size;
+            _indexes[path] = index;
+            _cachedBytes += index.Size;
+            return index;
+        }
+    }
+
+    private readonly record struct Entry(ObjectId Id, long Start, long End, long Length);
+
+    private GitObject Read(PackIndex index, FileStream pack, long offset, CancellationToken token)
+    {
+        var seen = new HashSet<long>();
+        var entries = new Stack<Entry>();
+        Span<byte> reference = stackalloc byte[format.ByteLength()];
+        int type;
+        do
+        {
+            token.ThrowIfCancellationRequested();
+            if (!seen.Add(offset)) throw new InvalidDataException("Cyclic pack delta.");
+            if (entries.Count >= MaxChainLength)
+                throw new NotSupportedException("Pack delta chain exceeds 4096 objects.");
+
+            var (id, end) = index.GetEntry(offset, pack.Length);
+            pack.Position = offset;
+            int first = ReadByte(pack);
+            type = (first >> 4) & 7;
+            long length = ReadLength(pack, first);
+            if (type == 6)
+            {
+                offset -= ReadDistance(pack);
+            }
+            else if (type == 7)
+            {
+                pack.ReadExactly(reference);
+                offset = index.FindOffset(new ObjectId(reference));
+            }
+            else if (type is < 1 or > 4)
+                throw new InvalidDataException("Unknown packed object type.");
+
+            if (pack.Position >= end) throw new InvalidDataException("Missing packed object data.");
+            entries.Push(new Entry(id, pack.Position, end, length));
+        } while (type > 4);
+
+        // Only the current base and the next result are live, regardless of chain depth.
+        GitObject? current = null;
+        try
+        {
+            while (entries.TryPop(out var entry))
+            {
+                token.ThrowIfCancellationRequested();
+                pack.Position = entry.Start;
+                using var source = new ZlibSource(pack, entry.End - entry.Start);
+                using var inflated = new ZLibStream(source, CompressionMode.Decompress);
+                if (current == null)
+                {
+                    current = GitObject.ReadVerified(entry.Id, (GitObjectKind)type, entry.Length, inflated, token);
+                }
+                else
+                {
+                    using var basis = current;
+                    using var delta = new PackDeltaStream(basis.Content, inflated, entry.Length, token);
+                    current = GitObject.ReadVerified(entry.Id, basis.Kind, delta.Length, delta, token);
+                }
+                source.EnsureConsumed();
+            }
+            return current!;
+        }
+        catch
+        {
+            current?.Dispose();
+            throw;
+        }
+    }
+
+    private static int ReadByte(Stream input)
+    {
+        int value = input.ReadByte();
+        return value < 0 ? throw new InvalidDataException("Truncated pack entry header.") : value;
+    }
+
+    private static long ReadLength(Stream pack, int value)
+    {
+        long size = value & 15;
+        for (int shift = 4; value >= 128; shift += 7)
+        {
+            value = ReadByte(pack);
+            if (shift >= 63 || (value & 127) > (long.MaxValue >> shift))
+                throw new InvalidDataException("Packed object size overflow.");
+            size |= (long)(value & 127) << shift;
+        }
+        return size;
+    }
+
+    // Each continuation adds one before shifting, unlike the little-endian sizes.
+    private static long ReadDistance(Stream pack)
+    {
+        int value = ReadByte(pack);
+        long distance = value & 127;
+        while (value >= 128)
+        {
+            value = ReadByte(pack);
+            if (distance >= long.MaxValue >> 7)
+                throw new InvalidDataException("Delta offset overflow.");
+            distance = ((distance + 1) << 7) | (uint)(value & 127);
+        }
+        return distance;
+    }
+}

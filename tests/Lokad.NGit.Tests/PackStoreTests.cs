@@ -1,0 +1,255 @@
+using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
+using Lokad.NGit.Fixtures;
+
+namespace Lokad.NGit.Tests;
+
+public sealed class PackStoreTests : IDisposable
+{
+    private readonly DirectoryInfo _objects = Directory.CreateTempSubdirectory();
+    private string Packs => Path.Combine(_objects.FullName, "pack");
+
+    public void Dispose() => _objects.Delete(recursive: true);
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ResolvesAMixedChainWithLargeOffsetsAndSparseCopyFields(bool sha256)
+    {
+        byte[] basis = new byte[131072];
+        for (int i = 0; i < basis.Length; i++) basis[i] = (byte)(i ^ (i >> 9) ^ (i >> 15));
+        var middle = basis[65536..];
+        byte[] tip = [.. middle.AsSpan(256), (byte)'!'];
+        var rows = new[] { Blob(tip, sha256), Blob(basis, sha256), Blob(middle, sha256) };
+        var store = new PackStore(_objects.FullName, sha256 ? GitObjectFormat.Sha256 : GitObjectFormat.Sha1);
+        Assert.Null(store.TryRead(ObjectId.Parse(rows[0].Id), default));
+
+        long start = 0;
+        PackFixture.Write(Packs, sha256, rows, (file, i) =>
+        {
+            switch (i)
+            {
+                case 0:
+                    // Forward REF_DELTA. Copy 0xff00 bytes from offset 0x100, then add '!'.
+                    PackFixture.WriteEntry(file, 7, [128, 128, 4, 129, 254, 3, 0xa2, 1, 255, 1, 33],
+                        Convert.FromHexString(rows[2].Id));
+                    break;
+                case 1:
+                    start = file.Position;
+                    PackFixture.WriteEntry(file, 3, basis);
+                    break;
+                case 2:
+                    // OFS_DELTA. Implicit 64 KiB copy from 0x10000.
+                    long distance = file.Position - start;
+                    var offset = new Stack<byte>();
+                    offset.Push((byte)(distance & 127));
+                    while ((distance >>= 7) != 0)
+                        offset.Push((byte)(128 | (--distance & 127)));
+                    PackFixture.WriteEntry(file, 6, [128, 128, 8, 128, 128, 4, 0x84, 1], offset.ToArray());
+                    break;
+            }
+        }, largeOffsets: true);
+
+        foreach (var row in rows)
+        {
+            var id = ObjectId.Parse(row.Id);
+            Assert.Equal(id, Assert.Single(store.Find(row.Id[..7], default)));
+            Verify(store, id, row.Data);
+        }
+    }
+
+    [Theory]
+    [InlineData("020490030164")] // wrong base size
+    [InlineData("030390030164")] // overrun
+    [InlineData("030590030164")] // underrun
+    [InlineData("03049003016400")] // extra instruction
+    [InlineData("030400")] // reserved opcode
+    [InlineData("03049101030164")] // copy past base end
+    [InlineData("03040461626364", true)] // valid output, corrupt intermediate object
+    [InlineData("0304900301")] // short insert
+    [InlineData("0304ff")] // short copy operands
+    [InlineData("80808080808080808000")] // overflow
+    public void RejectsBadDeltaProgramsAndBases(string hex, bool corruptBase = false)
+    {
+        var rows = new[] { Blob("abc"u8.ToArray()), Blob("abcd"u8.ToArray()) };
+        PackFixture.Write(Packs, false, rows, (file, i) =>
+        {
+            if (i == 0) PackFixture.WriteEntry(file, 3, corruptBase ? "xyz"u8.ToArray() : rows[0].Data);
+            else PackFixture.WriteEntry(file, 7, Convert.FromHexString(hex), Convert.FromHexString(rows[0].Id));
+        });
+        AssertCorrupt(rows[1].Id);
+    }
+
+    [Theory]
+    [InlineData("cycle")]
+    [InlineData("missing")]
+    [InlineData("outside")]
+    [InlineData("interior")]
+    [InlineData("distance overflow")]
+    public void RejectsInvalidReferences(string corruption)
+    {
+        var rows = new[] { Blob([0]), Blob([1]) };
+        PackFixture.Write(Packs, false, rows, (file, i) =>
+        {
+            byte[] delta = [1, 1, 1, (byte)i];
+            if (i == 0 || corruption == "cycle")
+                PackFixture.WriteEntry(file, 7, delta, Convert.FromHexString(rows[1 - i].Id));
+            else if (corruption == "missing")
+                PackFixture.WriteEntry(file, 7, delta, new byte[20]);
+            else
+                PackFixture.WriteEntry(file, 6, delta, corruption switch
+                {
+                    "outside" => [127],
+                    "interior" => [1],
+                    _ => Enumerable.Repeat((byte)255, 12).ToArray()
+                });
+        });
+        AssertCorrupt(rows[0].Id);
+    }
+
+    [Theory]
+    [InlineData("reserved type")]
+    [InlineData("size overflow")]
+    [InlineData("truncated")]
+    [InlineData("trailing")]
+    [InlineData("short")]
+    [InlineData("long")]
+    [InlineData("wrong hash")]
+    public void RejectsBadPackedBytesEvenWithMatchingPackTrailer(string corruption)
+    {
+        var row = Blob([0]);
+        PackFixture.Write(Packs, false, [row], (file, _) =>
+        {
+            PackFixture.WriteEntry(file, corruption == "reserved type" ? 5 : 3,
+                corruption == "wrong hash" ? [1] : row.Data);
+            switch (corruption)
+            {
+                case "truncated":
+                    file.SetLength(file.Length - 1);
+                    break;
+                case "trailing":
+                    file.WriteByte(0);
+                    break;
+                case "short" or "long":
+                    file.Position = 12;
+                    file.WriteByte(corruption == "short" ? (byte)0x32 : (byte)0x30);
+                    file.Position = file.Length;
+                    break;
+                case "size overflow":
+                    file.Position = 12;
+                    file.Write([0xb0, 255, 255, 255, 255, 255, 255, 255, 255, 8]);
+                    file.Position = file.Length;
+                    break;
+            }
+        });
+        AssertCorrupt(row.Id);
+    }
+
+    [Theory]
+    [InlineData("pack count")]
+    [InlineData("pack trailer")]
+    [InlineData("pack signature")]
+    [InlineData("index checksum")]
+    [InlineData("fan-out")]
+    [InlineData("large offset")]
+    [InlineData("index truncation")]
+    public void RejectsBadIndexOrMismatchedPack(string corruption)
+    {
+        var row = Blob([]);
+        string path = PackFixture.Write(Packs, false, [row]);
+        bool pack = corruption.StartsWith("pack", StringComparison.Ordinal);
+        if (!pack) path = Path.ChangeExtension(path, ".idx");
+        var bytes = File.ReadAllBytes(path);
+        switch (corruption)
+        {
+            case "pack count": bytes[11]++; break;
+            case "pack trailer" or "index checksum": bytes[^1]++; break;
+            case "pack signature": bytes[0]++; break;
+            case "fan-out": bytes[11] = 1; break;
+            case "large offset": bytes[8 + 1024 + 20 + 4] = 128; break;
+            case "index truncation": bytes = bytes[..32]; break;
+        }
+        if (!pack && corruption != "index checksum")
+            SHA1.HashData(bytes.AsSpan(..^20), bytes.AsSpan(^20));
+        File.WriteAllBytes(path, bytes);
+        AssertCorrupt(row.Id);
+    }
+
+    [Fact]
+    public void LongChainIsIterativeAndCancellable()
+    {
+        var rows = Enumerable.Range(0, 1000).Select(i => Blob([(byte)(i >> 8), (byte)i])).ToArray();
+        PackFixture.Write(Packs, false, rows, (file, i) =>
+        {
+            if (i == 0) PackFixture.WriteEntry(file, 3, rows[0].Data);
+            else PackFixture.WriteEntry(file, 7, [2, 2, 2, .. rows[i].Data], Convert.FromHexString(rows[i - 1].Id));
+        });
+        var store = new PackStore(_objects.FullName, GitObjectFormat.Sha1);
+        var id = ObjectId.Parse(rows[^1].Id);
+        Assert.Throws<OperationCanceledException>(() => store.TryRead(id, new CancellationToken(true)));
+        Verify(store, id, rows[^1].Data);
+    }
+
+    [GitTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ReopensPacksReplacedByGitWithEachDeltaEncoding(bool sha256)
+    {
+        using var repo = new ReaderFixture(sha256, packed: false, empty: true);
+        var objects = Path.Combine(repo.DirectoryPath, "objects");
+        var packs = Path.Combine(objects, "pack");
+        var rows = Enumerable.Range(0, 12).Select(i =>
+        {
+            byte[] bytes = new byte[16384];
+            bytes[i * 1000] = 1;
+            return Blob(bytes, sha256);
+        }).ToArray();
+        PackFixture.Write(packs, sha256, rows);
+        foreach (var row in rows)
+            File.WriteAllText(Path.Combine(repo.DirectoryPath, "refs", "tags", row.Id[..8]), row.Id + "\n");
+
+        var store = new PackStore(objects, sha256 ? GitObjectFormat.Sha256 : GitObjectFormat.Sha1);
+        using var held = store.TryRead(ObjectId.Parse(rows[0].Id), default);
+        Assert.NotNull(held);
+        foreach (string mode in new[] { "false", "true" })
+        {
+            await Git.RunAsync(repo.DirectoryPath, "-c", $"repack.useDeltaBaseOffset={mode}", "repack", "-adf");
+            var index = Assert.Single(Directory.GetFiles(packs, "*.idx"));
+            var report = await Git.RunAsync(repo.DirectoryPath, "verify-pack", "-v", index);
+            var delta = Encoding.ASCII.GetString(report).Split('\n')
+                .Select(line => line.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+                .First(fields => fields.Length == 7 && fields[1] == "blob");
+            using var pack = File.OpenRead(Path.ChangeExtension(index, ".pack"));
+            pack.Position = long.Parse(delta[4], CultureInfo.InvariantCulture);
+            Assert.Equal(mode == "true" ? 6 : 7, (pack.ReadByte() >> 4) & 7);
+            foreach (var row in rows)
+                Verify(store, ObjectId.Parse(row.Id), row.Data);
+        }
+        Assert.Equal(1, held.Content.ReadByte());
+    }
+
+    private static (string Id, string Type, byte[] Data) Blob(byte[] data, bool sha256 = false)
+    {
+        byte[] bytes = [.. Encoding.ASCII.GetBytes(FormattableString.Invariant($"blob {data.Length}\0")), .. data];
+        return (Convert.ToHexStringLower(sha256 ? SHA256.HashData(bytes) : SHA1.HashData(bytes)), "blob", data);
+    }
+
+    private void AssertCorrupt(string id)
+    {
+        var store = new PackStore(_objects.FullName, GitObjectFormat.Sha1);
+        Assert.Throws<InvalidDataException>(() => store.TryRead(ObjectId.Parse(id), default));
+    }
+
+    private static void Verify(PackStore store, ObjectId id, byte[] data)
+    {
+        using var result = store.TryRead(id, default);
+        Assert.NotNull(result);
+        Assert.Equal(GitObjectKind.Blob, result.Kind);
+        Assert.Equal(id, result.Id);
+        Assert.Equal(data.Length, result.Length);
+        var bytes = new byte[data.Length];
+        result.Content.ReadExactly(bytes);
+        Assert.Equal(data, bytes);
+    }
+}
