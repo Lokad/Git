@@ -10,6 +10,8 @@ public sealed class SmallObjectTests
     [InlineData(8191)]
     [InlineData(8192)]
     [InlineData(8193)]
+    [InlineData(65537)]
+    [InlineData(1048576)]
     public void ShortReadsStillCheckLengthAndPayloadAcrossBufferLimit(int size)
     {
         var bytes = new byte[size];

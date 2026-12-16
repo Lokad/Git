@@ -3,12 +3,10 @@ namespace Lokad.NGit;
 internal static class Scratch
 {
     // Do not allocate a buffer in proportion to an untrusted, possibly delta-expanded length.
-    internal static Stream Create(long length)
-    {
-        ArgumentOutOfRangeException.ThrowIfNegative(length);
-        if (length <= 1024 * 1024)
-            return new MemoryStream((int)length);
+    internal const int MemoryLimit = 1024 * 1024;
 
+    internal static FileStream CreateFile()
+    {
         var options = new FileStreamOptions
         {
             Mode = FileMode.CreateNew,

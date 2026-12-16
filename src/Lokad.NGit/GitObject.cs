@@ -140,27 +140,24 @@ public sealed class GitObject : IDisposable
         cancellationToken.ThrowIfCancellationRequested();
         if (length < 0) throw new InvalidDataException("Negative object length.");
         if (length <= BufferedLimit)
-        {
-            // Read directly into the snapshot. The final read also forces zlib
-            // to validate the trailer when the payload filled the buffer.
-            var bytes = GC.AllocateUninitializedArray<byte>((int)length);
-            for (int position = 0; position < bytes.Length;)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                int count = uncompressedContent.Read(bytes.AsSpan(position));
-                if (count == 0) throw new InvalidDataException("Git object shorter than declared.");
-                position += count;
-            }
-            if (uncompressedContent.ReadByte() != -1)
-                throw new InvalidDataException("Git object longer than declared.");
-            return VerifyBuffer(id, kind, bytes);
-        }
+            return VerifyBuffer(id, kind, ReadPayload(uncompressedContent, (int)length, cancellationToken));
+
         using var hash = IncrementalHash.CreateHash(id.Format.HashAlgorithm());
         Span<byte> header = stackalloc byte[32];
         int size = WriteHeader(header, kind, length);
         hash.AppendData(header[..size]);
 
-        Stream snapshot = Scratch.Create(length);
+        if (length <= Scratch.MemoryLimit)
+        {
+            // Inflate directly into a private snapshot. Hash only after the
+            // length and final read have established that all bytes are set.
+            var bytes = ReadPayload(uncompressedContent, (int)length, cancellationToken);
+            hash.AppendData(bytes);
+            Span<byte> digest = stackalloc byte[32];
+            return Verified(id, kind, bytes, digest[..hash.GetHashAndReset(digest)]);
+        }
+
+        Stream snapshot = Scratch.CreateFile();
         try
         {
             CopyAndHash(uncompressedContent, snapshot, length, hash, cancellationToken);
@@ -175,6 +172,21 @@ public sealed class GitObject : IDisposable
             snapshot.Dispose();
             throw;
         }
+    }
+
+    private static byte[] ReadPayload(Stream source, int length, CancellationToken token)
+    {
+        var bytes = GC.AllocateUninitializedArray<byte>(length);
+        for (int position = 0; position < length;)
+        {
+            token.ThrowIfCancellationRequested();
+            int count = source.Read(bytes.AsSpan(position, Math.Min(65536, length - position)));
+            if (count == 0) throw new InvalidDataException("Git object shorter than declared.");
+            position += count;
+        }
+        // Force zlib to validate the trailer when the payload filled the buffer.
+        if (source.ReadByte() != -1) throw new InvalidDataException("Git object longer than declared.");
+        return bytes;
     }
 
     private static void CopyAndHash(Stream source, Stream destination, long remaining,
