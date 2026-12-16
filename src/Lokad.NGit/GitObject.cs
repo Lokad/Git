@@ -51,11 +51,8 @@ public sealed class GitObject : IDisposable
         throw new InvalidDataException("Unknown Git object type.");
     }
 
-    internal static GitObject ReadVerified(ObjectId id, GitObjectKind kind, long length,
-        Stream uncompressedContent, CancellationToken cancellationToken)
+    private static int WriteHeader(Span<byte> header, GitObjectKind kind, long length)
     {
-        cancellationToken.ThrowIfCancellationRequested();
-        if (length < 0) throw new InvalidDataException("Negative object length.");
         ReadOnlySpan<byte> type = kind switch
         {
             GitObjectKind.Commit => "commit "u8,
@@ -65,12 +62,38 @@ public sealed class GitObject : IDisposable
             _ => throw new InvalidDataException("Invalid Git object type.")
         };
 
-        using var hash = IncrementalHash.CreateHash(id.Format.HashAlgorithm());
-        Span<byte> header = stackalloc byte[32];
         type.CopyTo(header);
         System.Buffers.Text.Utf8Formatter.TryFormat(length, header[type.Length..], out int written);
         header[type.Length + written] = 0;
-        hash.AppendData(header[..(type.Length + written + 1)]);
+        return type.Length + written + 1;
+    }
+
+    internal const int BufferedLimit = 8192;
+
+    internal static GitObject VerifyBuffer(ObjectId id, GitObjectKind kind, byte[] bytes)
+    {
+        if (bytes.Length > BufferedLimit) throw new ArgumentOutOfRangeException(nameof(bytes));
+        Span<byte> canonical = stackalloc byte[32 + bytes.Length];
+        int header = WriteHeader(canonical, kind, bytes.Length);
+        bytes.CopyTo(canonical[header..]);
+        canonical = canonical[..(header + bytes.Length)];
+        Span<byte> digest = stackalloc byte[32];
+        int size = id.Format == GitObjectFormat.Sha1
+            ? SHA1.HashData(canonical, digest) : SHA256.HashData(canonical, digest);
+        if (id != new ObjectId(digest[..size]))
+            throw new InvalidDataException("Git object hash mismatch.");
+        return new GitObject(id, kind, new MemoryStream(bytes, 0, bytes.Length, writable: true, publiclyVisible: true));
+    }
+
+    internal static GitObject ReadVerified(ObjectId id, GitObjectKind kind, long length,
+        Stream uncompressedContent, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (length < 0) throw new InvalidDataException("Negative object length.");
+        using var hash = IncrementalHash.CreateHash(id.Format.HashAlgorithm());
+        Span<byte> header = stackalloc byte[32];
+        int size = WriteHeader(header, kind, length);
+        hash.AppendData(header[..size]);
 
         Stream snapshot = Scratch.Create(length);
         try

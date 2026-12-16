@@ -1,0 +1,119 @@
+using System.Buffers.Binary;
+
+namespace Lokad.NGit;
+
+// Small Git objects and delta programs often use one fixed-Huffman DEFLATE
+// block. Avoid creating a stream and inflater per entry in this case. Any
+// unsupported encoding or failed check goes through the normal zlib reader.
+internal static class FixedInflater
+{
+    private static readonly ushort[] Symbols = CreateTable();
+    private static ReadOnlySpan<ushort> Lengths =>
+        [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258];
+    private static ReadOnlySpan<byte> DistanceCodes =>
+        [0, 16, 8, 24, 4, 20, 12, 28, 2, 18, 10, 26, 6, 22, 14, 30, 1, 17, 9, 25, 5, 21, 13, 29, 3, 19, 11, 27, 7, 23, 15, 31];
+
+    // RFC 1951 section 3.2.6. Index by the next nine bits in wire order.
+    private static ushort[] CreateTable()
+    {
+        var table = new ushort[512];
+        Add(0, 143, 8, 48);
+        Add(144, 255, 9, 400);
+        Add(256, 279, 7, 0);
+        Add(280, 287, 8, 192);
+        return table;
+
+        void Add(int first, int last, int bits, int code)
+        {
+            for (int symbol = first; symbol <= last; symbol++, code++)
+            {
+                int reverse = 0;
+                for (int i = 0; i < bits; i++)
+                    reverse = (reverse << 1) | ((code >> i) & 1);
+                for (int i = reverse; i < table.Length; i += 1 << bits)
+                    table[i] = (ushort)((bits << 9) | symbol);
+            }
+        }
+    }
+
+    internal static bool CanDecode(ReadOnlySpan<byte> data) =>
+        data.Length >= 8 && data[0] == 0x78 && (data[1] & 32) == 0 &&
+        (0x7800 + data[1]) % 31 == 0 && (data[2] & 7) == 3;
+
+    internal static bool TryDecode(ReadOnlySpan<byte> data, Span<byte> output)
+    {
+        if (!CanDecode(data) || data.Length > 65536) return false;
+        int bit = 19; // zlib header, BFINAL, BTYPE
+        int end = (data.Length - 4) * 8;
+        int written = 0;
+        while (bit < end)
+        {
+            int code = Symbols[Peek(data, bit) & 511];
+            bit += code >> 9;
+            int symbol = code & 511;
+            if (symbol < 256)
+            {
+                if (written == output.Length) return false;
+                output[written++] = (byte)symbol;
+                continue;
+            }
+
+            if (symbol == 256)
+                return (bit + 7) / 8 == data.Length - 4 && written == output.Length &&
+                    Adler32(output) == BinaryPrimitives.ReadUInt32BigEndian(data[^4..]);
+
+            if (symbol > 285 || bit >= end) return false;
+            int index = symbol - 257;
+            int extra = index is < 8 or 28 ? 0 : (index >> 2) - 1;
+            int length = Lengths[index] + (Peek(data, bit) & ((1 << extra) - 1));
+            bit += extra;
+            if (length > output.Length - written || bit >= end) return false;
+
+            int distanceCode = DistanceCodes[Peek(data, bit) & 31];
+            bit += 5;
+            if (distanceCode >= 30 || bit >= end) return false;
+            int distance = distanceCode + 1;
+            if (distanceCode >= 4)
+            {
+                extra = (distanceCode >> 1) - 1;
+                distance = 1 + ((2 + (distanceCode & 1)) << extra) + (Peek(data, bit) & ((1 << extra) - 1));
+                bit += extra;
+            }
+            if (distance > written) return false;
+            // Copies can overlap. Double the available prefix on each step.
+            int start = written - distance;
+            while (length > 0)
+            {
+                int n = Math.Min(written - start, length);
+                output.Slice(start, n).CopyTo(output[written..]);
+                written += n;
+                length -= n;
+            }
+        }
+        return false;
+    }
+
+    // Only called before the four-byte checksum. Speculative bits in the
+    // checksum cannot be consumed by a valid end-of-block marker.
+    private static int Peek(ReadOnlySpan<byte> data, int bit) =>
+        (int)(BinaryPrimitives.ReadUInt32LittleEndian(data[(bit >> 3)..]) >> (bit & 7));
+
+    private static uint Adler32(ReadOnlySpan<byte> bytes)
+    {
+        uint a = 1, b = 0;
+        while (!bytes.IsEmpty)
+        {
+            // At most 5552 bytes can be accumulated without overflowing b.
+            int count = Math.Min(bytes.Length, 5552);
+            foreach (byte value in bytes[..count])
+            {
+                a += value;
+                b += a;
+            }
+            a %= 65521;
+            b %= 65521;
+            bytes = bytes[count..];
+        }
+        return b << 16 | a;
+    }
+}

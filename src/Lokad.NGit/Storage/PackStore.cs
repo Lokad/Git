@@ -192,65 +192,85 @@ internal sealed class PackStore(string objectsDirectory, GitObjectFormat format)
 
     private GitObject Read(PackIndex index, PackReader pack, long offset, CancellationToken token)
     {
-        var seen = new HashSet<long>();
-        var entries = new Stack<Entry>();
+        HashSet<long>? seen = null;
+        Stack<Entry>? deltas = null;
         Span<byte> reference = stackalloc byte[format.ByteLength()];
-        int type;
-        do
+        GitObject current;
+        while (true)
         {
             token.ThrowIfCancellationRequested();
-            if (!seen.Add(offset)) throw new InvalidDataException("Cyclic pack delta.");
-            if (entries.Count >= MaxChainLength)
-                throw new NotSupportedException("Pack delta chain exceeds 4096 objects.");
-
             var (id, end) = index.GetEntry(offset, pack.Length);
             pack.Position = offset;
             int first = ReadByte(pack);
-            type = (first >> 4) & 7;
+            int type = (first >> 4) & 7;
             long length = ReadLength(pack, first);
-            if (type == 6)
+            if (type is >= 1 and <= 4)
             {
-                offset -= ReadDistance(pack);
+                current = Extract(pack, new Entry(id, pack.Position, end, length), (GitObjectKind)type, null, token);
+                if (deltas is null) return current;
+                break;
             }
+
+            if (!(seen ??= []).Add(offset)) throw new InvalidDataException("Cyclic pack delta.");
+            if (seen.Count >= MaxChainLength)
+                throw new NotSupportedException("Pack delta chain exceeds 4096 objects.");
+            if (type == 6)
+                offset -= ReadDistance(pack);
             else if (type == 7)
             {
                 pack.ReadExactly(reference);
                 offset = index.FindOffset(new ObjectId(reference));
             }
-            else if (type is < 1 or > 4)
-                throw new InvalidDataException("Unknown packed object type.");
+            else throw new InvalidDataException("Unknown packed object type.");
 
-            if (pack.Position >= end) throw new InvalidDataException("Missing packed object data.");
-            entries.Push(new Entry(id, pack.Position, end, length));
-        } while (type > 4);
+            (deltas ??= new Stack<Entry>()).Push(new Entry(id, pack.Position, end, length));
+        }
 
         // Only the current base and the next result are live, regardless of chain depth.
-        GitObject? current = null;
+        while (deltas.TryPop(out var entry))
+        {
+            using var basis = current;
+            token.ThrowIfCancellationRequested();
+            current = Extract(pack, entry, basis.Kind, basis.Content, token);
+        }
+        return current;
+    }
+
+    private static GitObject Extract(PackReader pack, Entry entry, GitObjectKind kind, Stream? basis,
+        CancellationToken token)
+    {
+        long size = entry.End - entry.Start;
+        if (size <= 0) throw new InvalidDataException("Missing packed object data.");
+        pack.Position = entry.Start;
+        if (size <= 16384 && entry.Length <= GitObject.BufferedLimit)
+        {
+            var compressed = pack.Peek((int)size);
+            if (FixedInflater.CanDecode(compressed))
+            {
+                var bytes = GC.AllocateUninitializedArray<byte>((int)entry.Length);
+                if (FixedInflater.TryDecode(compressed, bytes))
+                {
+                    if (basis is null) return GitObject.VerifyBuffer(entry.Id, kind, bytes);
+                    using var instructions = new MemoryStream(bytes, writable: false);
+                    using var delta = new PackDeltaStream(basis, instructions, entry.Length, token);
+                    return GitObject.ReadVerified(entry.Id, kind, delta.Length, delta, token);
+                }
+            }
+        }
+
+        using var source = new ZlibSource(pack, size);
+        using var inflated = new ZLibStream(source, CompressionMode.Decompress);
+        using var program = basis is null ? null : new PackDeltaStream(basis, inflated, entry.Length, token);
+        var result = GitObject.ReadVerified(entry.Id, kind, program?.Length ?? entry.Length,
+            (Stream?)program ?? inflated, token);
         try
         {
-            while (entries.TryPop(out var entry))
-            {
-                token.ThrowIfCancellationRequested();
-                pack.Position = entry.Start;
-                using var source = new ZlibSource(pack, entry.End - entry.Start);
-                using var inflated = new ZLibStream(source, CompressionMode.Decompress);
-                if (current == null)
-                {
-                    current = GitObject.ReadVerified(entry.Id, (GitObjectKind)type, entry.Length, inflated, token);
-                }
-                else
-                {
-                    using var basis = current;
-                    using var delta = new PackDeltaStream(basis.Content, inflated, entry.Length, token);
-                    current = GitObject.ReadVerified(entry.Id, basis.Kind, delta.Length, delta, token);
-                }
-                source.EnsureConsumed();
-            }
-            return current!;
+            source.EnsureConsumed();
+            return result;
         }
         catch
         {
-            current?.Dispose();
+            result.Dispose();
             throw;
         }
     }
