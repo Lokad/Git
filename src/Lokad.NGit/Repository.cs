@@ -1,0 +1,246 @@
+using System.Globalization;
+
+namespace Lokad.NGit;
+
+/// <summary>A read-only repository. Configuration is captured at open. Ref lookups see subsequent updates.</summary>
+/// <remarks>Each returned stream owns its snapshot. The repository retains no open file handles.</remarks>
+public sealed partial class Repository
+{
+    private readonly RepositoryLayout _layout;
+    private readonly RefStore _refs;
+    private readonly LooseStore _loose;
+    private readonly PackStore _packs;
+
+    private Repository(RepositoryLayout layout)
+    {
+        _layout = layout;
+        _refs = new RefStore(layout);
+        string objects = Path.Combine(layout.CommonDirectory, "objects");
+        if (File.Exists(Path.Combine(objects, "info", "alternates")))
+            throw new NotSupportedException("Alternate object directories are unsupported.");
+        _loose = new LooseStore(objects, Format);
+        _packs = new PackStore(objects, Format);
+    }
+
+    /// <summary>Discovers a repository from a directory or gitfile.</summary>
+    public static Repository Open(string path, RepositoryOptions? options = null) =>
+        new(RepositoryLayout.Open(path, options));
+
+    /// <summary>The per-worktree Git directory.</summary>
+    public string GitDirectory => _layout.GitDirectory;
+    /// <summary>The shared Git directory containing objects and common refs.</summary>
+    public string CommonDirectory => _layout.CommonDirectory;
+    /// <summary>The working tree when present.</summary>
+    public string? WorkingDirectory => _layout.WorkingDirectory;
+    /// <summary>Whether this is a bare repository.</summary>
+    public bool IsBare => _layout.IsBare;
+    /// <summary>The repository object format.</summary>
+    public GitObjectFormat Format => _layout.Format;
+    /// <summary>Configuration in read order, including repeated values.</summary>
+    public IReadOnlyList<GitConfigEntry> Configuration => _layout.Configuration;
+
+    /// <summary>Finds a ref, including an unborn HEAD. Returns null when absent.</summary>
+    public GitReference? FindReference(string name) => _refs.Resolve(name);
+
+    /// <summary>Enumerates the current refs under refs/.</summary>
+    public IEnumerable<GitReference> EnumerateReferences() => _refs.Enumerate();
+
+    /// <summary>Reports whether a local shallow boundary hides the given commit's ancestry.</summary>
+    public bool IsShallow(ObjectId id)
+    {
+        CheckFormat(id);
+        return _refs.IsShallow(id);
+    }
+
+    private void CheckFormat(ObjectId id)
+    {
+        if (id.Format != Format) throw new ArgumentException("Object ID has the wrong format.", nameof(id));
+    }
+
+    /// <summary>Verifies the object and returns its uncompressed payload. Dispose the result after use.</summary>
+    public GitObject ReadObject(ObjectId id, CancellationToken cancellationToken = default)
+    {
+        CheckFormat(id);
+        return _loose.TryRead(id, cancellationToken) ?? _packs.TryRead(id, cancellationToken) ??
+            throw new GitObjectNotFoundException(id);
+    }
+
+    /// <summary>Decodes a commit by its exact ID.</summary>
+    public GitCommit ReadCommit(ObjectId id, CancellationToken cancellationToken = default)
+    {
+        using var obj = ReadObject(id, cancellationToken);
+        return new GitCommit(id, Metadata(obj, GitObjectKind.Commit, cancellationToken));
+    }
+
+    /// <summary>Decodes one annotated tag without following its target.</summary>
+    public GitTag ReadTag(ObjectId id, CancellationToken cancellationToken = default)
+    {
+        using var obj = ReadObject(id, cancellationToken);
+        return new GitTag(id, Metadata(obj, GitObjectKind.Tag, cancellationToken));
+    }
+
+    private static byte[] Metadata(GitObject obj, GitObjectKind expected, CancellationToken token)
+    {
+        if (obj.Kind != expected)
+            throw new InvalidDataException($"Expected {expected} object, found {obj.Kind}.");
+        if (obj.Length > 64 * 1024 * 1024)
+            throw new NotSupportedException("Non-blob metadata exceeds 64 MiB.");
+        if (obj.Content is MemoryStream memory) return memory.GetBuffer();
+        var bytes = GC.AllocateUninitializedArray<byte>((int)obj.Length);
+        for (int i = 0; i < bytes.Length; i += 65536)
+        {
+            token.ThrowIfCancellationRequested();
+            obj.Content.ReadExactly(bytes.AsSpan(i, Math.Min(bytes.Length - i, 65536)));
+        }
+        return bytes;
+    }
+
+    /// <summary>Resolves a ref or unique hexadecimal ID (at least four digits), with optional ^, ~ or peeling suffixes.</summary>
+    public ObjectId Resolve(string revision, CancellationToken cancellationToken = default) =>
+        ResolveCore(revision, false, cancellationToken);
+
+    /// <summary>Resolves a revision and follows annotated tags to a commit.</summary>
+    public ObjectId ResolveCommit(string revision, CancellationToken cancellationToken = default) =>
+        ResolveCore(revision, true, cancellationToken);
+
+    private ObjectId ResolveCore(string revision, bool requireCommit, CancellationToken token)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(revision);
+        token.ThrowIfCancellationRequested();
+        int end = revision.AsSpan().IndexOfAny('~', '^');
+        if (end < 0) end = revision.Length;
+        var id = ResolveName(revision[..end], token);
+
+        IReadOnlySet<ObjectId>? boundaries = null;
+        bool verified = false;
+        var suffix = revision.AsSpan(end);
+        while (!suffix.IsEmpty)
+        {
+            token.ThrowIfCancellationRequested();
+            char op = suffix[0];
+            suffix = suffix[1..];
+            if (op == '^' && suffix.StartsWith("{", StringComparison.Ordinal))
+            {
+                int close = suffix.IndexOf('}');
+                if (close < 0) throw new FormatException("Unterminated peeling suffix.");
+                GitObjectKind? kind = suffix[1..close] switch
+                {
+                    "" => null,
+                    "commit" => GitObjectKind.Commit,
+                    "tree" => GitObjectKind.Tree,
+                    "tag" => GitObjectKind.Tag,
+                    "blob" => GitObjectKind.Blob,
+                    _ => throw new FormatException("Unknown peeling suffix.")
+                };
+                id = Peel(id, kind, token);
+                verified = true;
+                suffix = suffix[(close + 1)..];
+            }
+            else if (op is '^' or '~')
+            {
+                int digits = 0;
+                while (digits < suffix.Length && char.IsAsciiDigit(suffix[digits])) digits++;
+                int count = 1;
+                if (digits > 0 && !int.TryParse(suffix[..digits], NumberStyles.None, CultureInfo.InvariantCulture, out count))
+                    throw new FormatException("Invalid revision count.");
+                suffix = suffix[digits..];
+                id = Peel(id, GitObjectKind.Commit, token);
+                int parent = op == '~' ? 1 : count;
+                int steps = op == '~' ? count : Math.Min(count, 1);
+                for (int i = 0; i < steps; i++)
+                {
+                    var commit = ReadCommit(id, token);
+                    if ((boundaries ??= _refs.ReadShallow(token)).Contains(id)) throw new ShallowHistoryException(id);
+                    if (parent > commit.Parents.Count) throw new KeyNotFoundException("No such parent.");
+                    id = commit.Parents[parent - 1];
+                }
+                verified = steps == 0;
+            }
+            else
+                throw new FormatException("Invalid revision suffix.");
+        }
+
+        if (requireCommit) return Peel(id, GitObjectKind.Commit, token);
+        if (!verified) ReadObject(id, token).Dispose();
+        return id;
+    }
+
+    private ObjectId ResolveName(string name, CancellationToken token)
+    {
+        var reference = FindReference(name);
+        ObjectId? match = null;
+        if (name.Length >= 4 && name.Length <= Format.ByteLength() * 2 && name.All(char.IsAsciiHexDigit))
+        {
+            if (name.Length == Format.ByteLength() * 2)
+                match = ObjectId.Parse(name);
+            else
+            {
+                string prefix = name.ToLowerInvariant();
+                foreach (var id in _loose.Find(prefix, token).Concat(_packs.Find(prefix, token)))
+                {
+                    if (match.HasValue && match.Value != id) throw new AmbiguousRevisionException(name);
+                    match = id;
+                }
+            }
+        }
+        if (reference != null && match.HasValue) throw new AmbiguousRevisionException(name);
+        return match ?? reference?.Id ?? throw new KeyNotFoundException("Missing revision or unborn branch.");
+    }
+
+    private ObjectId Peel(ObjectId id, GitObjectKind? target, CancellationToken token)
+    {
+        GitObjectKind? declared = null;
+        for (int depth = 0; depth < 128; depth++)
+        {
+            using var obj = ReadObject(id, token);
+            if (declared.HasValue && obj.Kind != declared.Value)
+                throw new InvalidDataException("Object type disagrees with referring object.");
+            if (obj.Kind == target || (target == null && obj.Kind != GitObjectKind.Tag))
+                return id;
+            if (obj.Kind == GitObjectKind.Tag)
+            {
+                var tag = new GitTag(id, Metadata(obj, GitObjectKind.Tag, token));
+                id = tag.TargetId;
+                declared = tag.TargetKind;
+            }
+            else if (obj.Kind == GitObjectKind.Commit && target == GitObjectKind.Tree)
+            {
+                id = new GitCommit(id, Metadata(obj, GitObjectKind.Commit, token)).TreeId;
+                declared = GitObjectKind.Tree;
+            }
+            else
+                throw new InvalidOperationException("Revision cannot be peeled to the requested type.");
+        }
+        throw new InvalidDataException("Tag chain too deep.");
+    }
+
+    /// <summary>Yields at most limit commits starting at tip. Throws when a requested parent is hidden by a shallow boundary.</summary>
+    public IEnumerable<GitCommit> WalkFirstParent(ObjectId tip, int limit, CancellationToken cancellationToken = default)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(limit);
+        var boundaries = _refs.ReadShallow(cancellationToken);
+        while (limit > 0)
+        {
+            var commit = ReadCommit(tip, cancellationToken);
+            yield return commit;
+            if (--limit == 0) yield break;
+            if (boundaries.Contains(tip)) throw new ShallowHistoryException(tip);
+            if (commit.Parents.Count == 0) yield break;
+            tip = commit.Parents[0];
+        }
+    }
+}
+
+/// <summary>An object was named but is absent from local storage.</summary>
+public sealed class GitObjectNotFoundException(ObjectId id) : KeyNotFoundException($"Missing Git object {id}.")
+{
+    /// <summary>The missing object.</summary>
+    public ObjectId Id { get; } = id;
+}
+
+/// <summary>A history query needed a parent beyond a shallow boundary.</summary>
+public sealed class ShallowHistoryException(ObjectId id) : InvalidOperationException($"Incomplete history at {id}.")
+{
+    /// <summary>The boundary commit.</summary>
+    public ObjectId Id { get; } = id;
+}
