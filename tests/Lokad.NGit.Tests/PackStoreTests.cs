@@ -17,6 +17,55 @@ public sealed class PackStoreTests : IDisposable
     [InlineData(true, false)]
     [InlineData(false, true)]
     [InlineData(true, true)]
+    public void ReverseLookupChecksExactBoundariesInDenseAndSparseIndexes(bool sha256, bool sparse)
+    {
+        var random = new Random(774);
+        var rows = Enumerable.Range(0, 257).Select(i =>
+        {
+            var bytes = new byte[sparse ? 300 : 40];
+            random.NextBytes(bytes);
+            return PackFixture.Blob(bytes, sha256);
+        }).ToArray();
+        string path = PackFixture.Write(Packs, sha256, rows);
+        var format = sha256 ? GitObjectFormat.Sha256 : GitObjectFormat.Sha1;
+        using var file = File.OpenRead(Path.ChangeExtension(path, ".idx"));
+        var index = new PackIndex(file, format, 1024 * 1024, default);
+        long length = new FileInfo(path).Length;
+        long offset = 12;
+        foreach (var row in rows)
+        {
+            var id = ObjectId.Parse(row.Id);
+            Assert.Equal(offset, index.FindOffset(id));
+            var (actual, end) = index.GetEntry(offset, length);
+            Assert.Equal(id, actual);
+            Assert.True(end > offset);
+            Assert.Throws<InvalidDataException>(() => index.GetEntry(offset + 1, length));
+            offset = end;
+        }
+        Assert.Equal(length - (sha256 ? 32 : 20), offset);
+        Assert.Throws<InvalidDataException>(() => index.GetEntry(-1, length));
+        Assert.Throws<InvalidDataException>(() => index.GetEntry(length, length));
+    }
+
+    [Fact]
+    public void DuplicateDenseOffsetsFailEvenWithAValidIndexHash()
+    {
+        var rows = Enumerable.Range(0, 150)
+            .Select(i => PackFixture.Blob(Encoding.ASCII.GetBytes($"Content {i:D4}"))).ToArray();
+        var path = Path.ChangeExtension(PackFixture.Write(Packs, false, rows), ".idx");
+        var data = File.ReadAllBytes(path);
+        int start = 8 + 4 * 256 + rows.Length * 24;
+        data.AsSpan(start, 4).CopyTo(data.AsSpan(start + 4));
+        SHA1.HashData(data.AsSpan(..^20), data.AsSpan(^20));
+        File.WriteAllBytes(path, data);
+        AssertCorrupt(rows[0].Id);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
     public void DeltaHashChecksEveryVersionAcrossPrefixAndLengthChanges(bool sha256, bool corrupt)
     {
         byte[] source = new byte[4096];

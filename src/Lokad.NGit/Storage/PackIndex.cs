@@ -9,14 +9,17 @@ internal sealed class PackIndex
 {
     private const int NamesStart = 8 + 256 * 4;
     private readonly byte[] _data;
+    private readonly byte[] _positions;
     private readonly int _hashSize;
-    private readonly int _offsetsStart;
-    private readonly long[] _offsets;
-    private readonly int[] _ordinals;
+    private readonly int _count;
+    private readonly long _last;
+    private readonly ushort[]? _slots;
+    private readonly long[] _offsets = [];
+    private readonly int[] _ordinals = [];
 
-    internal long Size => _data.Length + 12L * _ordinals.Length;
+    internal long Size => _data.Length + _positions.Length + 12L * _ordinals.Length + 2L * (_slots?.Length ?? 0);
     internal DateTime LastWriteTimeUtc { get; }
-    internal int IndexLength => _data.Length;
+    internal int IndexLength { get; }
 
     internal PackIndex(FileStream file, GitObjectFormat format, long byteLimit, CancellationToken token)
     {
@@ -35,47 +38,99 @@ internal sealed class PackIndex
         if (length + count * 12 > byteLimit)
             throw new NotSupportedException("The pack index exceeds the repository index cache limit.");
 
-        _data = GC.AllocateUninitializedArray<byte>((int)length);
+        // Keep names and position data in separate arrays so a modest
+        // index need not require one contiguous large object allocation.
+        IndexLength = (int)length;
+        _count = (int)count;
+        _data = GC.AllocateUninitializedArray<byte>(NamesStart + _count * _hashSize);
+        _positions = GC.AllocateUninitializedArray<byte>(IndexLength - _data.Length);
         header.CopyTo(_data);
         using var checksum = IncrementalHash.CreateHash(format.HashAlgorithm());
         checksum.AppendData(header);
-        for (int i = NamesStart; i < _data.Length - _hashSize;)
-        {
-            token.ThrowIfCancellationRequested();
-            var chunk = _data.AsSpan(i, Math.Min(_data.Length - _hashSize - i, 65536));
-            file.ReadExactly(chunk);
-            checksum.AppendData(chunk);
-            i += chunk.Length;
-        }
-        file.ReadExactly(_data.AsSpan(^_hashSize));
-        if (!_data.AsSpan(^_hashSize).SequenceEqual(checksum.GetHashAndReset()))
+        ReadTable(file, _data.AsSpan(NamesStart), checksum, token);
+        ReadTable(file, _positions, checksum, token, _hashSize);
+        Span<byte> digest = stackalloc byte[32];
+        if (!_positions.AsSpan(^_hashSize).SequenceEqual(digest[..checksum.GetHashAndReset(digest)]))
             throw new InvalidDataException("Invalid pack index checksum.");
 
-        _offsetsStart = NamesStart + (int)count * (_hashSize + 4);
-        _offsets = new long[count];
-        _ordinals = new int[count];
-        int ordinal = 0;
-        for (int prefix = 0; prefix < 256; prefix++)
+        ValidateNames(token);
+        // Map each 16-byte bucket to an ordinal in dense packs. Fall back
+        // to sorted offsets if a collision, sparse pack or size limit makes
+        // this representation unsuitable.
+        if (count is >= 128 and <= ushort.MaxValue && largeBytes == 0 && length + 16 * count <= byteLimit &&
+            TryBuildSlots(out _last) is { } slots)
         {
-            int end = Fanout(prefix);
-            if (end < ordinal || end > count)
-                throw new InvalidDataException("Invalid pack fan-out table.");
-            for (; ordinal < end; ordinal++)
-            {
-                if ((ordinal & 4095) == 0) token.ThrowIfCancellationRequested();
-                if (Name(ordinal)[0] != prefix ||
-                    (ordinal > 0 && Name(ordinal - 1).SequenceCompareTo(Name(ordinal)) >= 0))
-                    throw new InvalidDataException("Invalid object name table in pack index.");
-                _offsets[ordinal] = Offset(ordinal);
-                _ordinals[ordinal] = ordinal;
-            }
+            _slots = slots;
+            return;
         }
 
+        _offsets = new long[count];
+        _ordinals = new int[count];
+        for (int i = 0; i < count; i++)
+        {
+            _offsets[i] = Offset(i);
+            _ordinals[i] = i;
+        }
         Array.Sort(_offsets, _ordinals);
         token.ThrowIfCancellationRequested();
         for (int i = 0; i < count; i++)
             if (i == 0 ? _offsets[i] != 12 : _offsets[i] == _offsets[i - 1])
                 throw new InvalidDataException("Invalid object offsets in pack index.");
+        _last = count == 0 ? 0 : _offsets[^1];
+    }
+
+    private ushort[]? TryBuildSlots(out long last)
+    {
+        last = 0;
+        var slots = new ushort[_count * 8];
+        var positions = _positions.AsSpan(_count * 4, _count * 4);
+        for (int i = 0; i < _count; i++)
+        {
+            uint offset = BinaryPrimitives.ReadUInt32BigEndian(positions[(4 * i)..]);
+            uint slot = offset >> 4;
+            if (slot >= slots.Length || slots[slot] != 0) return null;
+            slots[slot] = (ushort)(i + 1);
+            last = Math.Max(last, offset);
+        }
+        if (slots[0] == 0 || Offset(slots[0] - 1) != 12)
+            throw new InvalidDataException("Invalid initial pack offset.");
+        return slots;
+    }
+
+    private void ValidateNames(CancellationToken token)
+    {
+        ulong previous = 0;
+        int ordinal = 0;
+        for (int prefix = 0; prefix < 256; prefix++)
+        {
+            int end = Fanout(prefix);
+            if (end < ordinal || end > _count)
+                throw new InvalidDataException("Invalid pack fan-out table.");
+            for (; ordinal < end; ordinal++)
+            {
+                if ((ordinal & 4095) == 0) token.ThrowIfCancellationRequested();
+                ulong key = BinaryPrimitives.ReadUInt64BigEndian(_data.AsSpan(NamesStart + ordinal * _hashSize));
+                if (key >> 56 != (uint)prefix || key < previous ||
+                    (key == previous && ordinal != 0 && Name(ordinal - 1).SequenceCompareTo(Name(ordinal)) >= 0))
+                    throw new InvalidDataException("Invalid object name table in pack index.");
+                previous = key;
+            }
+        }
+    }
+
+    private static void ReadTable(FileStream file, Span<byte> bytes, IncrementalHash hash,
+        CancellationToken token, int trailer = 0)
+    {
+        while (bytes.Length > 65536)
+        {
+            token.ThrowIfCancellationRequested();
+            file.ReadExactly(bytes[..32768]);
+            hash.AppendData(bytes[..32768]);
+            bytes = bytes[32768..];
+        }
+        token.ThrowIfCancellationRequested();
+        file.ReadExactly(bytes);
+        hash.AppendData(bytes[..^trailer]);
     }
 
     private int Fanout(int prefix) => BinaryPrimitives.ReadInt32BigEndian(_data.AsSpan(8 + 4 * prefix));
@@ -83,12 +138,12 @@ internal sealed class PackIndex
 
     private long Offset(int ordinal)
     {
-        uint value = BinaryPrimitives.ReadUInt32BigEndian(_data.AsSpan(_offsetsStart + 4 * ordinal));
+        uint value = BinaryPrimitives.ReadUInt32BigEndian(_positions.AsSpan(4 * (_count + ordinal)));
         if (value < 0x80000000) return value;
-        long largePosition = _offsetsStart + _ordinals.Length * 4 + (value & 0x7fffffff) * 8L;
-        if (largePosition > _data.Length - 2 * _hashSize - 8)
+        long largePosition = _count * 8 + (value & 0x7fffffff) * 8L;
+        if (largePosition > _positions.Length - 2 * _hashSize - 8)
             throw new InvalidDataException("Invalid large-offset reference in pack index.");
-        return BinaryPrimitives.ReadInt64BigEndian(_data.AsSpan((int)largePosition));
+        return BinaryPrimitives.ReadInt64BigEndian(_positions.AsSpan((int)largePosition));
     }
 
     private int LowerBound(ReadOnlySpan<byte> target)
@@ -109,13 +164,13 @@ internal sealed class PackIndex
         Span<byte> bytes = stackalloc byte[_hashSize];
         id.CopyTo(bytes);
         int ordinal = LowerBound(bytes);
-        return ordinal < _ordinals.Length && Name(ordinal).SequenceEqual(bytes) ? Offset(ordinal) : -1;
+        return ordinal < _count && Name(ordinal).SequenceEqual(bytes) ? Offset(ordinal) : -1;
     }
 
     internal IEnumerable<ObjectId> Find(string prefix, CancellationToken token)
     {
         var target = Convert.FromHexString(prefix.PadRight(_hashSize * 2, '0'));
-        for (int i = LowerBound(target); i < _ordinals.Length; i++)
+        for (int i = LowerBound(target); i < _count; i++)
         {
             token.ThrowIfCancellationRequested();
             var id = new ObjectId(Name(i));
@@ -126,6 +181,18 @@ internal sealed class PackIndex
 
     internal (ObjectId Id, long End) GetEntry(long start, long packLength)
     {
+        if (_slots is { } slots)
+        {
+            long bucket = start >> 4;
+            if ((ulong)bucket >= (uint)slots.Length)
+                throw new InvalidDataException("Delta base is not an indexed object.");
+            int ordinal = slots[bucket] - 1;
+            if (ordinal < 0 || Offset(ordinal) != start)
+                throw new InvalidDataException("Delta base is not an indexed object.");
+            var rest = slots.AsSpan((int)bucket + 1);
+            int next = rest.IndexOfAnyExcept((ushort)0);
+            return (new ObjectId(Name(ordinal)), next < 0 ? packLength - _hashSize : Offset(rest[next] - 1));
+        }
         int index = Array.BinarySearch(_offsets, start);
         if (index < 0) throw new InvalidDataException("Delta base is not an indexed object.");
         long end = index + 1 < _offsets.Length ? _offsets[index + 1] : packLength - _hashSize;
@@ -149,14 +216,14 @@ internal sealed class PackIndex
         long end = pack.Length - _hashSize;
         if (!header[..4].SequenceEqual("PACK"u8) ||
             BinaryPrimitives.ReadUInt32BigEndian(header[4..]) is not (2 or 3) ||
-            BinaryPrimitives.ReadUInt32BigEndian(header[8..]) != _ordinals.Length ||
-            (_offsets.Length == 0 ? end != 12 : end <= _offsets[^1]))
+            BinaryPrimitives.ReadUInt32BigEndian(header[8..]) != _count ||
+            (_count == 0 ? end != 12 : end <= _last))
             throw new InvalidDataException("Pack header or length disagrees with index.");
 
         Span<byte> trailer = stackalloc byte[_hashSize];
         pack.Position = end;
         pack.ReadExactly(trailer);
-        if (!trailer.SequenceEqual(_data.AsSpan(_data.Length - 2 * _hashSize, _hashSize)))
+        if (!trailer.SequenceEqual(_positions.AsSpan(_positions.Length - 2 * _hashSize, _hashSize)))
             throw new InvalidDataException("Pack checksum disagrees with index.");
     }
 }
