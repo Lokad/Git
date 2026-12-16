@@ -1,11 +1,63 @@
 # Lokad.NGit
 
-Lokad.NGit is a fully managed Git client in development for .NET 10 and .NET 11.
-The goal is fast repository access and synchronization from C# with no NuGet
-dependencies, native Git libraries or Git executable required by the client.
+Lokad.NGit reads local Git repositories from C# on .NET 10 and .NET 11.
+It uses only framework APIs and requires no Git installation or NuGet
+dependencies. The read-only API is under development.
 
-This repository currently contains the build, test, benchmark and packaging
-infrastructure. There is no public Git API yet.
+## Inspect a release without a checkout
+
+Open a bare clone or a working tree. Resolve each moving name once, then
+use the commit IDs for all file and history queries.
+
+```csharp
+using Lokad.NGit;
+
+var repo = Repository.Open("/srv/project.git");
+var release = repo.ReadCommit(repo.ResolveCommit("refs/tags/v1"));
+var tip = repo.ReadCommit(repo.ResolveCommit("main"));
+
+Console.WriteLine($"{release.Id} {release.Subject}");
+Console.WriteLine($"{tip.Id} {tip.Author.Name} {tip.Author.When:o}");
+var path = new GitPath("docs/read me.txt");
+using var file = repo.OpenFile(tip.Id, path);
+Console.WriteLine($"File length in bytes = {file.Length}");
+
+foreach (var change in repo.Compare(release.Id, tip.Id))
+    Console.WriteLine($"{change.Kind} {change.Path}");
+```
+
+`Resolve("v1")` returns the tag object's ID for an annotated tag.
+`ResolveCommit("v1")` follows the tag chain. `FindReference("HEAD")`
+reports an unborn branch with a null ID. `FindEntry` returns null for an
+absent path. Keep the entry's blob ID to reuse file content across commits.
+Paths use slash-separated raw bytes. `GitPath.ToString()`, commit subjects
+and bodies use UTF-8 for display. Use `GitPath.Bytes`, `RawMessage` and
+`EncodingName` when exact bytes or a different encoding matter.
+
+`Repository` keeps a bounded pack index cache and holds no open handles
+between operations. Dispose every `GitObject` and every stream returned by
+`OpenFile` or `OpenBlob`. Each stream is a seekable snapshot verified before
+return, so seeking to a range still incurs a full initial read. Objects over
+1 MiB use temporary files deleted on disposal. A delta may need space for
+both the base and result. Pass a cancellation token to interrupt long reads.
+
+## Reader support
+
+| Area | Available | Boundaries |
+| --- | --- | --- |
+| Storage | SHA-1 and SHA-256, loose objects, v2 pack indexes, offset and reference deltas | Individual indexes with reverse maps must fit the 256 MiB cache. Chains are limited to 4,096 entries. Reads check index checksums, pack headers and trailers, zlib streams and object hashes for the requested chain. They do not audit unrelated pack entries. |
+| Discovery | Bare and working repositories, gitfiles, linked worktrees, common directories, UTF-8 config and multivalued settings | Configuration is read at open. User config and unconditional includes require explicit `RepositoryOptions`. Enable includes only for trusted input. Conditional includes are unsupported. Config is limited to 4 MiB. |
+| Revisions | Files and packed refs, detached and symbolic HEAD, branch and remote names, lightweight and annotated tags, unique hex prefixes of at least four digits, `^`, `~`, `^{}` and typed peeling | Reftable, alternates, promisor remotes, replacement objects and grafts are unsupported. Packed refs and shallow metadata are limited to 32 MiB each. |
+| History | Bounded first-parent walks, full ancestry in time or topological order, ancestor tests, merge bases, two-dot and symmetric ranges, tag globs, merged tags and nearest tag | Topological walks and ranges retain the reachable graph. Description considers ten candidates. Renamed annotations requiring a long description are unsupported. |
+| Trees | Point lookup, recursive file enumeration, executable bits, symlinks, gitlinks, raw blobs, text and path-only diffs in Git order | Symlinks and submodules are never followed. Renames appear as delete/add. No text hunks or diffstat yet. Limits are 64 MiB per metadata object or text read, 128 MiB of active tree data, 1,024 directory levels and 1 MiB per path. |
+| Platform | Both targets run in the Windows and Linux CI matrix | Development measurements use Linux x64. Writes, checkout, fetch, push and SSH remain future work. |
+
+Missing revisions raise `KeyNotFoundException`. A missing named object raises
+`GitObjectNotFoundException`. Ambiguous references and prefixes raise
+`AmbiguousRevisionException`. Walks can yield visible commits before raising
+`ShallowHistoryException` when the query needs unavailable ancestry.
+Unsupported formats raise `NotSupportedException`. Corrupt objects and
+malformed metadata raise `InvalidDataException`.
 
 ## Build and test
 
@@ -18,20 +70,28 @@ dotnet build Lokad.NGit.slnx -c Release --no-restore
 dotnet test Lokad.NGit.slnx -c Release --no-build
 ```
 
-The solution builds both library targets and runs xUnit on both runtimes.
-CI repeats these steps on Windows and Linux.
+The ordinary xUnit suite uses disposable, deterministic repositories on
+both runtimes. To also compare against an independently installed Git
+with SHA-256 support, set `LOKAD_NGIT_TEST_GIT=1` for the test command.
+These checks run Git only in isolated temporary repositories, without
+network access or user configuration.
 
 ## Benchmarks
 
-The .NET 11 BenchmarkDotNet harness currently measures the framework's SHA-1
-and SHA-256 baselines for a 4 KiB Git blob. The smoke check verifies both
-object IDs against fixed values from Git. Client performance measurements
-will follow once repository operations are available.
+The .NET 11 BenchmarkDotNet harness validates results outside timed regions.
+It measures hashing, opening a repository, reading a commit, comparing and
+inspecting releases, streaming blobs and resolving a chain of 32 deltas.
+The generated history has 1,000 commits, a directory with 1,000 files,
+a path 32 directories deep and a one-file change.
 
 ```sh
 dotnet run -c Release --project benchmarks/Lokad.NGit.Benchmarks -- --smoke
 dotnet run -c Release --project benchmarks/Lokad.NGit.Benchmarks -- --filter '*'
 ```
+
+Use `--filter '*HistoryBenchmarks*' --job short` for a quick local sample
+of the larger fixture. The harness reports elapsed time and managed bytes
+per operation. Benchmark reports and generated projects are ignored.
 
 ## Packaging
 
@@ -41,5 +101,7 @@ pwsh -File tools/VerifyPackage.ps1
 ```
 
 Only the library packs. The package and portable symbols go to
-`artifacts/nuget/<version>/`. CI verifies the contents and uploads both
-files for review. Tagging and publication to NuGet are separate release steps.
+`artifacts/nuget/<version>/`. Verification checks both archives, then
+restores the local package into a clean consumer and runs the reader on
+both runtimes. CI uploads both archives for review. Tagging and publication
+to NuGet are separate release steps.
