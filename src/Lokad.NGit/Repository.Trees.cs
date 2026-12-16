@@ -26,6 +26,10 @@ public sealed record GitChange(GitChangeKind Kind, GitTreeEntry? Before, GitTree
 
 public sealed partial class Repository
 {
+    private readonly record struct PathKey(ObjectId Tree, GitPath Path);
+    private sealed record PathValue(GitFileMode Mode, ObjectId Id);
+    private readonly MetadataCache<PathKey, PathValue> _paths = new(1024 * 1024);
+
     /// <summary>Reads one directory by tree ID, with entry names relative to that directory.</summary>
     public IReadOnlyList<GitTreeEntry> ReadTree(ObjectId treeId, CancellationToken cancellationToken = default)
     {
@@ -51,7 +55,11 @@ public sealed partial class Repository
     {
         if (path.Bytes.IsEmpty) throw new ArgumentException("Expected a Git path.", nameof(path));
         using var cursor = new PackStore.Cursor(_packs);
-        var tree = ReadCommit(commitId, cancellationToken, cursor).TreeId;
+        var root = ReadCommit(commitId, cancellationToken, cursor).TreeId;
+        if (_paths.Find(new PathKey(root, path)) is { } cached)
+            return new GitTreeEntry(path, cached.Mode, cached.Id);
+
+        var tree = root;
         foreach (var range in path.Bytes.Split((byte)'/'))
         {
             var name = path.Bytes[range];
@@ -60,7 +68,15 @@ public sealed partial class Repository
             while (directory.Next(cancellationToken) is { } candidate)
                 if (candidate.Path.Bytes.SequenceEqual(name)) match = candidate;
             if (match is not { } entry) return null;
-            if (range.End.Value == path.Bytes.Length) return entry with { Path = path };
+            if (range.End.Value == path.Bytes.Length)
+            {
+                // A caller can pass a slice of a large tree. Retain only the exact
+                // path bytes and only after all directories have been validated.
+                if (path.Bytes.Length <= 4096)
+                    _paths.Remember(new PathKey(root, new GitPath(path.Bytes)), new PathValue(entry.Mode, entry.Id),
+                        path.Bytes.Length + 256);
+                return entry with { Path = path };
+            }
             if (entry.Mode != GitFileMode.Directory) return null;
             tree = entry.Id;
         }

@@ -45,6 +45,14 @@ public sealed class GitCommit
     public ObjectId TreeId { get; }
     /// <summary>The ordered parent IDs.</summary>
     public IReadOnlyList<ObjectId> Parents { get; }
+    private readonly ObjectId[] _parents;
+
+    internal bool TryGetFirstParent(out ObjectId id)
+    {
+        id = _parents.Length == 0 ? default : _parents[0];
+        return _parents.Length > 0;
+    }
+
     /// <summary>The original author.</summary>
     public GitIdentity Author { get; }
     /// <summary>The committer.</summary>
@@ -92,12 +100,26 @@ public sealed class GitCommit
         Id = id;
         var header = new GitHeaders(bytes);
         TreeId = ObjectId.FromHeader(header.Require("tree "u8), id.Format);
-        var parents = new List<ObjectId>();
-        while (header.Take("parent "u8, out var parent))
-            parents.Add(ObjectId.FromHeader(parent, id.Format));
-        Parents = parents.AsReadOnly();
-        Author = GitIdentity.Parse(header.Require("author "u8));
-        Committer = GitIdentity.Parse(header.Require("committer "u8));
+        if (!header.Take("parent "u8, out var parent))
+            _parents = [];
+        else
+        {
+            var first = ObjectId.FromHeader(parent, id.Format);
+            if (!header.Take("parent "u8, out parent))
+                _parents = [first];
+            else
+            {
+                var parents = new List<ObjectId> { first };
+                do parents.Add(ObjectId.FromHeader(parent, id.Format));
+                while (header.Take("parent "u8, out parent));
+                _parents = parents.ToArray();
+            }
+        }
+        Parents = Array.AsReadOnly(_parents);
+        var author = header.Require("author "u8);
+        var committer = header.Require("committer "u8);
+        Author = GitIdentity.Parse(author);
+        Committer = committer.SequenceEqual(author) ? Author : GitIdentity.Parse(committer);
         while (!header.AtMessage)
         {
             if (header.Take("encoding "u8, out var encoding))

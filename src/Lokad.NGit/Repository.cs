@@ -10,10 +10,10 @@ public sealed partial class Repository
     private readonly RefStore _refs;
     private readonly LooseStore _loose;
     private readonly PackStore _packs;
-    private readonly MetadataCache<GitCommit> _commits = new(4 * 1024 * 1024);
-    private readonly MetadataCache<GitTag> _tags = new(1024 * 1024);
-    private readonly MetadataCache<byte[]> _trees = new(4 * 1024 * 1024);
-    private readonly MetadataCache<byte[]> _blobs = new(4 * 1024 * 1024);
+    private readonly MetadataCache<ObjectId, GitCommit> _commits = new(4 * 1024 * 1024, ObjectId.DigestComparer.Instance);
+    private readonly MetadataCache<ObjectId, GitTag> _tags = new(1024 * 1024, ObjectId.DigestComparer.Instance);
+    private readonly MetadataCache<ObjectId, byte[]> _trees = new(4 * 1024 * 1024, ObjectId.DigestComparer.Instance);
+    private readonly MetadataCache<ObjectId, byte[]> _blobs = new(4 * 1024 * 1024, ObjectId.DigestComparer.Instance);
 
     private Repository(RepositoryLayout layout)
     {
@@ -275,8 +275,7 @@ public sealed partial class Repository
             yield return commit;
             if (--limit == 0) yield break;
             if (shallow && boundaries.Contains(tip)) throw new ShallowHistoryException(tip);
-            if (commit.Parents.Count == 0) yield break;
-            tip = commit.Parents[0];
+            if (!commit.TryGetFirstParent(out tip)) yield break;
         }
     }
 }

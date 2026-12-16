@@ -1,22 +1,21 @@
+using System.Collections.Concurrent;
+
 namespace Lokad.NGit;
 
 // FIFO cache of immutable values, keyed only by verified IDs. Callers account
 // for the retained payload and decoded data. Never hold the lock over I/O.
-internal sealed class MetadataCache<T>(int budget) where T : class
+internal sealed class MetadataCache<TKey, T>(int budget, IEqualityComparer<TKey>? comparer = null) where TKey : struct where T : class
 {
-    private readonly Dictionary<ObjectId, T> _entries = [];
-    private readonly Queue<(ObjectId Id, int Cost)> _insertionOrder = [];
+    // Readers need no lock. Only writers serialize insertion and eviction.
+    private readonly ConcurrentDictionary<TKey, T> _entries = new(concurrencyLevel: 1, capacity: 7, comparer);
+    private readonly Queue<(TKey Id, int Cost)> _insertionOrder = [];
     private readonly Lock _gate = new();
     private readonly int _maxEntryCost = budget / 4;
     private int _remaining = budget;
 
-    internal T? Find(ObjectId id)
-    {
-        lock (_gate)
-            return _entries.GetValueOrDefault(id);
-    }
+    internal T? Find(TKey id) => _entries.TryGetValue(id, out var value) ? value : null;
 
-    internal void Remember(ObjectId id, T value, int cost)
+    internal void Remember(TKey id, T value, int cost)
     {
         // Bound the entry count even for empty trees, and keep a single large
         // object from evicting the entire working set.
@@ -29,10 +28,10 @@ internal sealed class MetadataCache<T>(int budget) where T : class
             while (_remaining < cost)
             {
                 var oldest = _insertionOrder.Dequeue();
-                _entries.Remove(oldest.Id);
+                _entries.TryRemove(oldest.Id, out _);
                 _remaining += oldest.Cost;
             }
-            _entries.Add(id, value);
+            _entries.TryAdd(id, value);
             _insertionOrder.Enqueue((id, cost));
             _remaining -= cost;
         }

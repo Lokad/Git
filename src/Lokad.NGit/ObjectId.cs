@@ -122,6 +122,15 @@ public readonly struct ObjectId : IEquatable<ObjectId>
     /// <inheritdoc />
     public override int GetHashCode() => HashCode.Combine(Format, _a, _b, _c, _d);
 
+    // Verified objects already have uniformly distributed digests. The cache
+    // needs just a bucket number here and still checks the full ID on a hit.
+    internal sealed class DigestComparer : IEqualityComparer<ObjectId>
+    {
+        internal static readonly DigestComparer Instance = new();
+        public bool Equals(ObjectId x, ObjectId y) => x == y;
+        public int GetHashCode(ObjectId id) => (int)(id._a ^ id._c);
+    }
+
     /// <summary>Compares both algorithm and bytes.</summary>
     public static bool operator ==(ObjectId left, ObjectId right) => left.Equals(right);
 

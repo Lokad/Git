@@ -7,7 +7,7 @@ public sealed class MetadataCacheTests
     [Fact]
     public void ChargesBySizeAndBoundsCountWithoutChargingDuplicates()
     {
-        var cache = new MetadataCache<string>(4096);
+        var cache = new MetadataCache<ObjectId, string>(4096);
         var keys = Enumerable.Range(1, 10).Select(n => ObjectId.Parse(n.ToString("x40"))).ToArray();
         foreach (var id in keys.Take(8))
         {
@@ -22,6 +22,40 @@ public sealed class MetadataCacheTests
         Assert.Null(cache.Find(keys[1]));
         Assert.All(keys.Skip(2).Take(6), id => Assert.Equal("small", cache.Find(id)));
         Assert.Equal("large", cache.Find(keys[9]));
+    }
+
+    [Fact]
+    public void DigestBucketsDoNotConfuseDifferentObjects()
+    {
+        var comparer = ObjectId.DigestComparer.Instance;
+        var cache = new MetadataCache<ObjectId, string>(4096, comparer);
+        var a = ObjectId.Parse("1111111111111111000000000000000000000000");
+        var b = ObjectId.Parse("1111111111111111000000000000000100000000");
+        Assert.Equal(comparer.GetHashCode(a), comparer.GetHashCode(b));
+        cache.Remember(a, "first", 10);
+        cache.Remember(b, "second", 10);
+        Assert.Equal("first", cache.Find(a));
+        Assert.Equal("second", cache.Find(b));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void CachedPathsCheckBothRootAndRawPathAndObserveCancellation(bool sha256)
+    {
+        using var fixture = new ReaderFixture(sha256, packed: true);
+        var reader = Repository.Open(fixture.DirectoryPath);
+        var tip = ObjectId.Parse(fixture.TipId);
+        var tagged = ObjectId.Parse(fixture.TaggedCommitId);
+        var path = new GitPath(ReaderFixture.FilePath);
+        for (int i = 0; i < 2; i++)
+        {
+            Assert.Equal(fixture.BlobId, reader.FindEntry(tip, path)!.Value.Id.ToString());
+            Assert.Equal(fixture.TaggedBlobId, reader.FindEntry(tagged, path)!.Value.Id.ToString());
+            Assert.Equal(GitFileMode.Directory, reader.FindEntry(tip, new GitPath("docs"))!.Value.Mode);
+            Assert.Null(reader.FindEntry(tip, new GitPath("docs/READ ME.txt")));
+        }
+        Assert.Throws<OperationCanceledException>(() => reader.FindEntry(tip, path, new CancellationToken(true)));
     }
 
     [Fact]
