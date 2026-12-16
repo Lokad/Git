@@ -1,0 +1,170 @@
+using System.Text;
+
+namespace Lokad.NGit;
+
+/// <summary>The change to a non-directory tree entry.</summary>
+public enum GitChangeKind
+{
+    /// <summary>A new path.</summary>
+    Added,
+    /// <summary>A removed path.</summary>
+    Deleted,
+    /// <summary>The content ID changed, possibly together with the executable bit.</summary>
+    Modified,
+    /// <summary>Only the executable bit changed.</summary>
+    ModeChanged,
+    /// <summary>A switch between a file, symbolic link and gitlink.</summary>
+    TypeChanged
+}
+
+/// <summary>A change between snapshots. An absent side indicates an addition or deletion.</summary>
+public sealed record GitChange(GitChangeKind Kind, GitTreeEntry? Before, GitTreeEntry? After)
+{
+    /// <summary>The full relative path in the repository.</summary>
+    public GitPath Path => (After ?? Before)!.Value.Path;
+}
+
+public sealed partial class Repository
+{
+    /// <summary>Reads one directory by tree ID, with entry names relative to that directory.</summary>
+    public IReadOnlyList<GitTreeEntry> ReadTree(ObjectId treeId, CancellationToken cancellationToken = default)
+    {
+        using var tree = ReadObject(treeId, cancellationToken);
+        var data = Metadata(tree, GitObjectKind.Tree, cancellationToken);
+        return GitTree.Parse(data, Format, cancellationToken);
+    }
+
+    /// <summary>Looks up a path at a commit. Does not follow symlinks or enter submodules.</summary>
+    public GitTreeEntry? FindEntry(ObjectId commitId, GitPath path, CancellationToken cancellationToken = default)
+    {
+        if (path.Bytes.IsEmpty) throw new ArgumentException("Expected a Git path.", nameof(path));
+        var tree = ReadCommit(commitId, cancellationToken).TreeId;
+        foreach (var range in path.Bytes.Split((byte)'/'))
+        {
+            var name = path.Bytes[range];
+            var entries = ReadTree(tree, cancellationToken);
+            int i = 0;
+            while (i < entries.Count && !entries[i].Path.Bytes.SequenceEqual(name)) i++;
+            if (i == entries.Count) return null;
+            var entry = entries[i];
+            if (range.End.Value == path.Bytes.Length) return entry with { Path = path };
+            if (entry.Mode != GitFileMode.Directory) return null;
+            tree = entry.Id;
+        }
+        return null;
+    }
+
+    /// <summary>Returns a verified, seekable snapshot of a blob. The caller must dispose the stream.</summary>
+    public Stream OpenBlob(ObjectId id, CancellationToken cancellationToken = default)
+    {
+        var obj = ReadObject(id, cancellationToken);
+        if (obj.Kind == GitObjectKind.Blob) return obj.Content;
+        obj.Dispose();
+        throw new InvalidOperationException("The requested object is not a blob.");
+    }
+
+    /// <summary>Opens a file or raw symbolic link target by commit. The caller must dispose the stream.</summary>
+    public Stream OpenFile(ObjectId commitId, GitPath path, CancellationToken cancellationToken = default)
+    {
+        var entry = FindEntry(commitId, path, cancellationToken) ?? throw new FileNotFoundException("No such Git path.");
+        if (entry.Kind != GitObjectKind.Blob) throw new InvalidOperationException("Expected a file or symbolic link.");
+        return OpenBlob(entry.Id, cancellationToken);
+    }
+
+    /// <summary>Decodes a whole file using the specified encoding (UTF-8 by default). For large files use OpenFile.</summary>
+    public string ReadText(ObjectId commitId, GitPath path, Encoding? encoding = null, CancellationToken cancellationToken = default)
+    {
+        using var file = OpenFile(commitId, path, cancellationToken);
+        if (file.Length > 64 * 1024 * 1024)
+            throw new NotSupportedException("File exceeds the 64 MiB text limit. Use OpenFile instead.");
+        using var reader = new StreamReader(file, encoding ?? Encoding.UTF8, detectEncodingFromByteOrderMarks: false);
+        var builder = new StringBuilder();
+        Span<char> buffer = stackalloc char[2048];
+        while (reader.Read(buffer) is > 0 and var count)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            builder.Append(buffer[..count]);
+        }
+        return builder.ToString();
+    }
+
+    /// <summary>Recursively enumerates all non-directory paths in Git order, without opening blobs.</summary>
+    public IEnumerable<GitTreeEntry> EnumerateFiles(ObjectId commitId, CancellationToken cancellationToken = default)
+    {
+        var tree = ReadCommit(commitId, cancellationToken).TreeId;
+        foreach (var change in WalkTrees(null, tree, cancellationToken))
+            yield return change.After!.Value;
+    }
+
+    /// <summary>Compares two commits in Git path order. Skips equal subtrees, with no blob reads or rename detection.</summary>
+    public IEnumerable<GitChange> Compare(ObjectId oldCommitId, ObjectId newCommitId, CancellationToken cancellationToken = default)
+    {
+        var before = ReadCommit(oldCommitId, cancellationToken).TreeId;
+        var after = ReadCommit(newCommitId, cancellationToken).TreeId;
+        return WalkTrees(before, after, cancellationToken);
+    }
+
+    private IEnumerable<GitChange> WalkTrees(ObjectId? before, ObjectId after, CancellationToken token)
+    {
+        if (before == after) yield break;
+        var stack = new Stack<DirectoryPair>();
+        stack.Push(OpenPair(default, before, after));
+        while (stack.TryPeek(out var pair))
+        {
+            token.ThrowIfCancellationRequested();
+            if (!pair.Next(out var left, out var right))
+            {
+                stack.Pop();
+                continue;
+            }
+
+            if (left?.Id == right?.Id && left?.Mode == right?.Mode) continue;
+            var entry = (left ?? right)!.Value;
+            var path = pair.Prefix.Join(entry.Path);
+            if (entry.Mode == GitFileMode.Directory)
+            {
+                if (stack.Count >= 1024) throw new NotSupportedException("Git tree nesting exceeds 1024 levels.");
+                stack.Push(OpenPair(path, left?.Id, right?.Id));
+            }
+            else
+            {
+                yield return new GitChange(Classify(left, right),
+                    left is { } a ? a with { Path = path } : null,
+                    right is { } b ? b with { Path = path } : null);
+            }
+        }
+
+        DirectoryPair OpenPair(GitPath prefix, ObjectId? a, ObjectId? b) =>
+            new(prefix, a.HasValue ? ReadTree(a.Value, token) : [], b.HasValue ? ReadTree(b.Value, token) : []);
+    }
+
+    private static GitChangeKind Classify(GitTreeEntry? left, GitTreeEntry? right)
+    {
+        if (left is not { } a) return GitChangeKind.Added;
+        if (right is not { } b) return GitChangeKind.Deleted;
+        if (((int)a.Mode & 0xF000) != ((int)b.Mode & 0xF000)) return GitChangeKind.TypeChanged;
+        return a.Id != b.Id ? GitChangeKind.Modified : GitChangeKind.ModeChanged;
+    }
+
+    // Merge the already ordered directory entries, descending only when their IDs differ.
+    private sealed class DirectoryPair(GitPath prefix, IReadOnlyList<GitTreeEntry> before, IReadOnlyList<GitTreeEntry> after)
+    {
+        internal GitPath Prefix { get; } = prefix;
+        private int _i, _j;
+
+        internal bool Next(out GitTreeEntry? left, out GitTreeEntry? right)
+        {
+            left = _i < before.Count ? before[_i] : null;
+            right = _j < after.Count ? after[_j] : null;
+            if (left is { } a && right is { } b)
+            {
+                int order = a.CompareName(b);
+                if (order < 0) right = null;
+                if (order > 0) left = null;
+            }
+            if (left.HasValue) _i++;
+            if (right.HasValue) _j++;
+            return left.HasValue || right.HasValue;
+        }
+    }
+}
