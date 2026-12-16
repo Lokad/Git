@@ -24,14 +24,14 @@ internal sealed class MetadataCache<TKey, T>(int budget, IEqualityComparer<TKey>
 
         lock (_gate)
         {
-            if (_entries.ContainsKey(id)) return;
+            if (_remaining < cost && _entries.ContainsKey(id)) return;
             while (_remaining < cost)
             {
                 var oldest = _insertionOrder.Dequeue();
                 _entries.TryRemove(oldest.Id, out _);
                 _remaining += oldest.Cost;
             }
-            _entries.TryAdd(id, value);
+            if (!_entries.TryAdd(id, value)) return;
             _insertionOrder.Enqueue((id, cost));
             _remaining -= cost;
         }

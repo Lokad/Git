@@ -41,8 +41,11 @@ internal sealed class PackReader : Stream
     {
         if (_file is null || Position < 0 || count > Length - Position)
             throw new EndOfStreamException();
-        _start = Math.Max(0, Position - (_buffer.Length - count) / 2);
-        int size = (int)Math.Min(Length - _start, _buffer.Length);
+        // Header and trailer checks always precede a seek. Avoid pulling
+        // in a full window at either edge just to validate the pack.
+        bool edge = Position == 0 || count == Length - Position;
+        _start = edge ? Position : Math.Max(0, Position - (_buffer.Length - count) / 2);
+        int size = edge ? count : (int)Math.Min(Length - _start, _buffer.Length);
         _count = 0;
         while (_count < size)
         {
