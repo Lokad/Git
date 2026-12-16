@@ -62,7 +62,12 @@ filesystem under test. Leave the OS page cache warm. Run alone on the host.
 | Diff | Changed paths in Git order with NUL separators, without rename detection |
 | Walk | First-parent commit IDs in order, loading each commit through the object API |
 | Blob | Entire blob copied to the destination |
-| Release | Commit data for the peeled v1 and main, tip file bytes, changed paths and first-parent IDs |
+| Release, ReleasePair | Commit data for the peeled v1 and main, tip file bytes, changed paths and first-parent IDs |
+
+Both release variants resolve the same two short names on every operation.
+`Release` uses separate `ResolveCommit` and `ReadCommit` calls for each.
+`ReleasePair` uses `ReadCommitPair` to share reference checks within the
+operation. Both call the same C function and require byte-identical output.
 
 The comparison includes each implementation's default verification and
 caching behavior. NGit verifies object hashes and returns seekable snapshots.
@@ -84,8 +89,8 @@ cases = defaultdict(list)
 with open(sys.argv[1]) as source:
     for row in csv.DictReader(line for line in source if not line.startswith("#")):
         cases[row["case"]].append(row)
-if len(cases) != 24:
-    raise SystemExit("Expected 24 cases")
+if len(cases) != 28:
+    raise SystemExit("Expected 28 cases")
 print("case,ngit_us,libgit2_us,ngit_B,median_ratio,low,high")
 for case, rows in cases.items():
     if [int(row["pair"]) for row in rows] != list(range(1, 12)):

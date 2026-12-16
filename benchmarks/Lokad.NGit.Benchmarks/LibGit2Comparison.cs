@@ -9,7 +9,7 @@ namespace Lokad.NGit.Benchmarks;
 internal static class LibGit2Comparison
 {
     // Keep in sync with benchmarks/libgit2/reader.c.
-    private enum Query { Open, Commit, Find, Diff, Walk, Blob, Release }
+    private enum Query { Open, Commit, Find, Diff, Walk, Blob, Release, ReleasePair }
 
     [DllImport("ngitbench")]
     private static extern int ngit_init(out int major, out int minor, out int patch);
@@ -51,6 +51,8 @@ internal static class LibGit2Comparison
                     Check(Query.Diff);
                     Check(Query.Release);
                     Check(Query.Release, fresh: true);
+                    Check(Query.ReleasePair);
+                    Check(Query.ReleasePair, fresh: true);
                 }
                 finally { reader.Cleanup(); }
             }
@@ -108,8 +110,10 @@ internal static class LibGit2Comparison
                 return length;
             }
 
+            // Both managed invocation styles have exactly the same native workload.
+            Query nativeQuery = query == Query.ReleasePair ? Query.Release : query;
             int Native(int count) =>
-                ngit_run(native, directory, query, tipHex, baseHex, file, buffer, buffer.Length, count);
+                ngit_run(native, directory, nativeQuery, tipHex, baseHex, file, buffer, buffer.Length, count);
 
             int size = Managed(1);
             if (size == 0) throw new InvalidOperationException($"Empty result for {label}.");
@@ -189,8 +193,10 @@ internal static class LibGit2Comparison
                 Copy(repo.OpenBlob(tip));
                 break;
             case Query.Release:
-                var release = repo.ReadCommit(repo.ResolveCommit("v1"));
-                var head = repo.ReadCommit(repo.ResolveCommit("main"));
+            case Query.ReleasePair:
+                var (release, head) = query == Query.ReleasePair
+                    ? repo.ReadCommitPair("v1", "main")
+                    : (repo.ReadCommit(repo.ResolveCommit("v1")), repo.ReadCommit(repo.ResolveCommit("main")));
                 Commit(release);
                 Commit(head);
                 Copy(repo.OpenFile(head.Id, path));

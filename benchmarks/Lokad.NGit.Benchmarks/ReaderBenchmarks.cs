@@ -44,12 +44,16 @@ public class ReaderBenchmarks
     public int CountChangedPaths() => _repository.Compare(_tagged, _tip).Count();
 
     [Benchmark]
-    public (GitCommit Release, GitCommit Tip, int Changes, int Commits) InspectRelease() => Inspect(Stream.Null);
+    public (GitCommit Release, GitCommit Tip, int Changes, int Commits) InspectRelease() => Inspect(Stream.Null, false);
 
-    private (GitCommit Release, GitCommit Tip, int Changes, int Commits) Inspect(Stream output)
+    [Benchmark]
+    public (GitCommit Release, GitCommit Tip, int Changes, int Commits) InspectReleasePair() => Inspect(Stream.Null, true);
+
+    private (GitCommit Release, GitCommit Tip, int Changes, int Commits) Inspect(Stream output, bool pair)
     {
-        var release = _repository.ReadCommit(_repository.ResolveCommit("v1"));
-        var tip = _repository.ReadCommit(_repository.ResolveCommit("main"));
+        var (release, tip) = pair
+            ? _repository.ReadCommitPair("v1", "main")
+            : (_repository.ReadCommit(_repository.ResolveCommit("v1")), _repository.ReadCommit(_repository.ResolveCommit("main")));
         using var file = _repository.OpenFile(tip.Id, _path);
         file.CopyTo(output);
         return (release, tip, _repository.Compare(release.Id, tip.Id).Count(),
@@ -58,8 +62,14 @@ public class ReaderBenchmarks
 
     private void Verify()
     {
+        Verify(false);
+        Verify(true);
+    }
+
+    private void Verify(bool pair)
+    {
         using var content = new MemoryStream();
-        var result = Inspect(content);
+        var result = Inspect(content, pair);
         var paths = _repository.Compare(_tagged, _tip).Select(change => change.Path.ToString());
         if (result.Release.Id != _tagged || result.Release.Subject != "Add documentation" ||
             result.Tip.Id != _tip || result.Tip.Subject != "Update documentation" ||
