@@ -36,11 +36,11 @@ public sealed partial class Repository
         return entries.AsReadOnly();
     }
 
-    private GitTree OpenTree(ObjectId id, CancellationToken token)
+    private GitTree OpenTree(ObjectId id, CancellationToken token, PackStore.Cursor? cursor = null)
     {
         token.ThrowIfCancellationRequested();
         if (_trees.Find(id) is { } cached) return new GitTree(cached, Format);
-        using var tree = ReadObject(id, token);
+        using var tree = ReadObject(id, token, cursor);
         var data = Metadata(tree, GitObjectKind.Tree, token);
         _trees.Remember(id, data, data.Length + 128);
         return new GitTree(data, Format);
@@ -50,11 +50,12 @@ public sealed partial class Repository
     public GitTreeEntry? FindEntry(ObjectId commitId, GitPath path, CancellationToken cancellationToken = default)
     {
         if (path.Bytes.IsEmpty) throw new ArgumentException("Expected a Git path.", nameof(path));
-        var tree = ReadCommit(commitId, cancellationToken).TreeId;
+        using var cursor = new PackStore.Cursor(_packs);
+        var tree = ReadCommit(commitId, cancellationToken, cursor).TreeId;
         foreach (var range in path.Bytes.Split((byte)'/'))
         {
             var name = path.Bytes[range];
-            var directory = OpenTree(tree, cancellationToken);
+            var directory = OpenTree(tree, cancellationToken, cursor);
             GitTreeEntry? match = null;
             while (directory.Next(cancellationToken) is { } candidate)
                 if (candidate.Path.Bytes.SequenceEqual(name)) match = candidate;
@@ -119,6 +120,7 @@ public sealed partial class Repository
     private IEnumerable<GitChange> WalkTrees(ObjectId? before, ObjectId after, CancellationToken token)
     {
         if (before == after) yield break;
+        using var cursor = new PackStore.Cursor(_packs);
         var stack = new Stack<DirectoryPair>();
         byte[] prefix = [];
         long activeBytes = 0;
@@ -158,7 +160,7 @@ public sealed partial class Repository
         {
             if (stack.Count >= 1024) throw new NotSupportedException("Git tree nesting exceeds 1024 levels.");
             var pair = new DirectoryPair(prefixLength,
-                a.HasValue ? OpenTree(a.Value, token) : null, b.HasValue ? OpenTree(b.Value, token) : null);
+                a.HasValue ? OpenTree(a.Value, token, cursor) : null, b.HasValue ? OpenTree(b.Value, token, cursor) : null);
             activeBytes += pair.Length;
             if (activeBytes > 128 * 1024 * 1024)
                 throw new NotSupportedException("Open Git tree data exceeds 128 MiB.");

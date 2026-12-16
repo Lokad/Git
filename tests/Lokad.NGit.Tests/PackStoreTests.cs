@@ -15,6 +15,48 @@ public sealed class PackStoreTests : IDisposable
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public void WalkRetainsItsPackAcrossPruningAndDiscoversNewPacks(bool sha256)
+    {
+        using var source = new ReaderFixture(sha256, packed: false);
+        using var repo = new ReaderFixture(sha256, packed: false, empty: true);
+        var directory = Path.Combine(repo.DirectoryPath, "objects", "pack");
+        var pack = PackFixture.Write(directory, sha256, source.Objects
+            .Where(o => o.Id == source.TipId || o.Id == source.TaggedCommitId).ToArray());
+        var reader = Repository.Open(repo.DirectoryPath);
+        var tip = ObjectId.Parse(source.TipId);
+        using var walk = reader.WalkFirstParent(tip, 4).GetEnumerator();
+        Assert.True(walk.MoveNext());
+        Assert.Equal(tip, walk.Current.Id);
+
+        File.Delete(Path.ChangeExtension(pack, ".idx"));
+        File.Delete(pack);
+        Assert.Throws<GitObjectNotFoundException>(() => reader.ReadObject(tip));
+        Assert.True(walk.MoveNext());
+        Assert.Equal(source.TaggedCommitId, walk.Current.Id.ToString());
+
+        PackFixture.Write(directory, sha256, [source.Objects.Single(o => o.Id == source.FirstCommitId)]);
+        Assert.True(walk.MoveNext());
+        Assert.Equal(source.FirstCommitId, walk.Current.Id.ToString());
+        Assert.False(walk.MoveNext());
+    }
+
+    [Fact]
+    public void CancellingAPartialWalkClosesThePack()
+    {
+        using var fixture = new ReaderFixture(false, packed: true);
+        var repo = Repository.Open(fixture.DirectoryPath);
+        using var stop = new CancellationTokenSource();
+        using var walk = repo.WalkFirstParent(ObjectId.Parse(fixture.TipId), 3, stop.Token).GetEnumerator();
+        Assert.True(walk.MoveNext());
+        stop.Cancel();
+        Assert.Throws<OperationCanceledException>(() => walk.MoveNext());
+        var pack = Directory.GetFiles(Path.Combine(fixture.DirectoryPath, "objects", "pack"), "*.pack").Single();
+        using var exclusive = File.Open(pack, FileMode.Open, FileAccess.Read, FileShare.None);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public void ResolvesAMixedChainWithLargeOffsetsAndSparseCopyFields(bool sha256)
     {
         byte[] basis = new byte[131072];

@@ -12,8 +12,11 @@ internal sealed class LooseStore(string objectsDirectory, GitObjectFormat format
         FileStream file;
         try
         {
-            file = new FileStream(Path.Combine(objectsDirectory, hex[..2], hex[2..]),
-                FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+            // Most probes in a packed history miss. Avoid throwing on every
+            // absent file, but still handle a concurrent prune after the probe.
+            var path = Path.Combine(objectsDirectory, hex[..2], hex[2..]);
+            if (new FileInfo(path).Attributes == (FileAttributes)(-1)) return null;
+            file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
         }
         catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
         {

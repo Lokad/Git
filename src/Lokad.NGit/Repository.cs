@@ -61,19 +61,28 @@ public sealed partial class Repository
     }
 
     /// <summary>Verifies the object and returns its uncompressed payload. Dispose the result after use.</summary>
-    public GitObject ReadObject(ObjectId id, CancellationToken cancellationToken = default)
+    public GitObject ReadObject(ObjectId id, CancellationToken cancellationToken = default) =>
+        ReadObject(id, cancellationToken, null);
+
+    private GitObject ReadObject(ObjectId id, CancellationToken token, PackStore.Cursor? cursor)
     {
         CheckFormat(id);
-        return _loose.TryRead(id, cancellationToken) ?? _packs.TryRead(id, cancellationToken) ??
+        // An active, verified pack can answer by exact ID without another
+        // filesystem probe. Independent raw reads always start with loose data.
+        return cursor?.TryReadCurrent(id, token) ?? _loose.TryRead(id, token) ??
+            (cursor is null ? _packs.TryRead(id, token) : cursor.TryRead(id, token)) ??
             throw new GitObjectNotFoundException(id);
     }
 
     /// <summary>Decodes a commit by its exact ID.</summary>
-    public GitCommit ReadCommit(ObjectId id, CancellationToken cancellationToken = default)
+    public GitCommit ReadCommit(ObjectId id, CancellationToken cancellationToken = default) =>
+        ReadCommit(id, cancellationToken, null);
+
+    private GitCommit ReadCommit(ObjectId id, CancellationToken cancellationToken, PackStore.Cursor? cursor)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (_commits.Find(id) is { } cached) return cached;
-        using var obj = ReadObject(id, cancellationToken);
+        using var obj = ReadObject(id, cancellationToken, cursor);
         var data = Metadata(obj, GitObjectKind.Commit, cancellationToken);
         var commit = new GitCommit(id, data);
         // Allow for the original bytes, decoded identities and the parent list.
@@ -234,9 +243,10 @@ public sealed partial class Repository
     {
         ArgumentOutOfRangeException.ThrowIfNegative(limit);
         var boundaries = _refs.ReadShallow(cancellationToken);
+        using var cursor = new PackStore.Cursor(_packs);
         while (limit > 0)
         {
-            var commit = ReadCommit(tip, cancellationToken);
+            var commit = ReadCommit(tip, cancellationToken, cursor);
             yield return commit;
             if (--limit == 0) yield break;
             if (boundaries.Contains(tip)) throw new ShallowHistoryException(tip);

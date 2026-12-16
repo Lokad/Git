@@ -34,7 +34,9 @@ Paths use slash-separated raw bytes. `GitPath.ToString()`, commit subjects
 and bodies use UTF-8 for display. Use `GitPath.Bytes`, `RawMessage` and
 `EncodingName` when exact bytes or a different encoding matter.
 
-`Repository` holds no open handles between operations. It caches pack indexes,
+`Repository` holds no open handles between operations. A first-parent walk
+or tree traversal can hold a pack open until its enumerator is disposed.
+The repository caches pack indexes,
 verified commit metadata and encoded trees by ID. The commit and tree caches
 each have a 4 MiB budget. A cached snapshot may outlive its storage file.
 Use `ReadObject` to check the current stored bytes. Reopen after changing the

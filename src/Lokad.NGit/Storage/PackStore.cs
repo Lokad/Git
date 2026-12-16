@@ -13,18 +13,51 @@ internal sealed class PackStore(string objectsDirectory, GitObjectFormat format)
 
     internal GitObject? TryRead(ObjectId id, CancellationToken cancellationToken)
     {
-        foreach (var (index, pack, offset) in OpenPacks(id, cancellationToken))
+        using var cursor = new Cursor(this);
+        return cursor.TryRead(id, cancellationToken);
+    }
+
+    // One operation owns the enumerator, and thus the open pack, until it
+    // switches packs or finishes. Never share stream positions across readers.
+    internal sealed class Cursor(PackStore store) : IDisposable
+    {
+        private IEnumerator<(PackIndex Index, FileStream Pack, long Offset)>? _active;
+
+        internal GitObject? TryReadCurrent(ObjectId id, CancellationToken token)
         {
+            long offset = _active?.Current.Index.FindOffset(id) ?? -1;
+            return offset < 0 ? null : Read(offset, token);
+        }
+
+        internal GitObject? TryRead(ObjectId id, CancellationToken token)
+        {
+            ClosePack();
+            _active = store.OpenPacks(id, token).GetEnumerator();
+            if (_active.MoveNext()) return Read(_active.Current.Offset, token);
+            ClosePack();
+            return null;
+        }
+
+        private GitObject Read(long offset, CancellationToken token)
+        {
+            var (index, pack, _) = _active!.Current;
             try
             {
-                return Read(index, pack, offset, cancellationToken);
+                return store.Read(index, pack, offset, token);
             }
             catch (EndOfStreamException error)
             {
                 throw new InvalidDataException("Truncated pack entry.", error);
             }
         }
-        return null;
+
+        public void Dispose() => ClosePack();
+
+        private void ClosePack()
+        {
+            _active?.Dispose();
+            _active = null;
+        }
     }
 
     internal IEnumerable<ObjectId> Find(string lowercaseHexPrefix, CancellationToken cancellationToken)
@@ -34,7 +67,7 @@ internal sealed class PackStore(string objectsDirectory, GitObjectFormat format)
                 yield return id;
     }
 
-    // Re-enumerate on each lookup so a new pack is visible immediately. A repack
+    // Re-enumerate on a cursor miss so a new pack is visible immediately. A repack
     // can remove a file between enumeration and open. Retry that race once and
     // retain the pack handle through extraction even if the name disappears.
     private IEnumerable<(PackIndex Index, FileStream Pack, long Offset)> OpenPacks(
