@@ -312,6 +312,11 @@ internal sealed class RefStore(RepositoryLayout layout)
         }
     }
 
+    // SHA-256 names use 24 extra hex digits per object. Give both formats
+    // the same allowance for ref names, with an absolute 11 MiB ceiling.
+    internal static bool CacheableTable(GitObjectFormat format, int bytes, int entries) =>
+        entries <= 131072 && bytes <= 8 * 1024 * 1024 + (format == GitObjectFormat.Sha256 ? 24 * entries : 0);
+
     private sealed class PackedTable
     {
         private sealed record Snapshot(byte[] Bytes, Dictionary<string, GitReference> References);
@@ -360,7 +365,7 @@ internal sealed class RefStore(RepositoryLayout layout)
                     throw new InvalidDataException("Private or duplicate packed reference.");
             }
             // Bound both the UTF-8 data and the number of decoded entries.
-            _last = bytes.Length <= 8 * 1024 * 1024 && result.Count <= 131072 ? new Snapshot(bytes, result) : null;
+            _last = CacheableTable(format, bytes.Length, result.Count) ? new Snapshot(bytes, result) : null;
             return result;
         }
     }

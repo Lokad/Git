@@ -5,6 +5,21 @@ namespace Lokad.NGit.Tests;
 public sealed class RefTests
 {
     [Theory]
+    [InlineData(1)]
+    [InlineData(100000)]
+    [InlineData(131072)]
+    public void PackedTableBudgetAccountsForLongerSha256Ids(int entries)
+    {
+        const int allowance = 8 * 1024 * 1024;
+        int extended = allowance + 24 * entries;
+        Assert.True(RefStore.CacheableTable(GitObjectFormat.Sha1, allowance, entries));
+        Assert.False(RefStore.CacheableTable(GitObjectFormat.Sha1, allowance + 1, entries));
+        Assert.True(RefStore.CacheableTable(GitObjectFormat.Sha256, extended, entries));
+        Assert.False(RefStore.CacheableTable(GitObjectFormat.Sha256, extended + 1, entries));
+        Assert.False(RefStore.CacheableTable(GitObjectFormat.Sha256, extended, 131073));
+    }
+
+    [Theory]
     [InlineData(0)]
     [InlineData(65535)]
     [InlineData(65536)]

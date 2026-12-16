@@ -36,16 +36,18 @@ Paths use slash-separated raw bytes. `GitPath.ToString()`, commit subjects
 and bodies use UTF-8 for display. Use `GitPath.Bytes`, `RawMessage` and
 `EncodingName` when exact bytes or a different encoding matter.
 
-`Repository` holds no open handles between operations. A first-parent walk
-or tree traversal can hold a pack open until its enumerator is disposed.
+`Repository` holds no open handles between operations. A history, tag or
+tree traversal can hold a pack open until its enumerator is disposed.
 The repository caches pack indexes and verified objects by ID. Commits,
-encoded trees (including lookup offsets) and small blobs (up to 64 KiB) each have a 4 MiB cache.
+encoded trees (including lookup offsets) and small blobs (up to 64 KiB)
+each have a 4 MiB cache.
 Annotated tags and resolved paths each have a 1 MiB cache. Path lookups
 use the root tree ID and exact path bytes. A repository can also retain
 one peeled commit up to 64 KiB awaiting decoding and one checksummed
 pack up to 64 KiB with its index up to 256 KiB. It can retain the parsed
-packed refs for one table of up to 8 MiB and 131,072 entries. Each lookup
-that needs the table checks all current bytes before reuse. The reader also
+packed refs for one table of up to 131,072 entries. The table limit is
+8 MiB plus 24 bytes per entry for SHA-256 IDs (11 MiB maximum). Each
+lookup that needs the table checks all current bytes before reuse. The reader also
 keeps one fully traversed range of up to 1,024 commit IDs, reusable only
 without shallow boundaries. A later range can skip the older history if
 every path from both endpoints reaches a previously verified tip.
