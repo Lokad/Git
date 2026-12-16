@@ -78,8 +78,14 @@ public sealed class GitObject : IDisposable
         bytes.CopyTo(canonical[header..]);
         canonical = canonical[..(header + bytes.Length)];
         Span<byte> digest = stackalloc byte[32];
-        int size = id.Format == GitObjectFormat.Sha1
-            ? SHA1.HashData(canonical, digest) : SHA256.HashData(canonical, digest);
+        int size = id.Format switch
+        {
+            GitObjectFormat.Sha1 when canonical.Length <= SingleBlockSha1.MaximumLength =>
+                SingleBlockSha1.Hash(canonical, digest),
+            GitObjectFormat.Sha1 => SHA1.HashData(canonical, digest),
+            GitObjectFormat.Sha256 => SHA256.HashData(canonical, digest),
+            _ => throw new ArgumentException("Expected a complete object ID.", nameof(id))
+        };
         return Verified(id, kind, bytes, digest[..size]);
     }
 
