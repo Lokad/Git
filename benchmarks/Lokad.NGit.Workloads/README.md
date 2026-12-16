@@ -57,9 +57,11 @@ latency distributions. Keep OS page caches warm.
 ## Opt-in local snapshots
 
 `--snapshot /path/to/repository` needs Git and a trusted, complete repository.
-It checks the pinned first-parent walk and recursive tree against Git, including
-raw names, IDs and modes. It also checks up to 4,096 shuffled file lookups.
-The walk and enumeration include open. Path lookups use a warm reader.
+It checks the pinned first-parent order, reachable commit set and recursive
+tree against Git, including raw names, IDs and modes. It also checks up to
+4,096 shuffled file lookups and all bytes of the four largest distinct blobs
+at the tip that fit within 8 MiB each. Both walks and enumeration include
+open. Path lookups and verified raw blob reads use a warm reader.
 The command records local tip and pack IDs, counts, object size distributions
 and delta depth. Keep the entire output local. Compare identical manifests,
 and report only aggregate shapes. Use a separate input or seed for a final

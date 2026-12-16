@@ -95,6 +95,8 @@ if (snapshot != null)
     var tip = oracle.History[0];
     Run("snapshot-history", () => Repository.Open(snapshot).WalkFirstParent(tip, int.MaxValue)
         .Select(c => c.Id).ToArray(), actual => actual.SequenceEqual(oracle.History));
+    Run("snapshot-reachable", () => Repository.Open(snapshot).WalkHistory(tip)
+        .Select(c => c.Id).ToArray(), actual => actual.Length == oracle.Reachable.Count && oracle.Reachable.SetEquals(actual));
     Run("snapshot-tree", () => Repository.Open(snapshot).EnumerateFiles(tip).ToArray(),
         actual => actual.SequenceEqual(oracle.Files));
     var shuffled = oracle.Files.ToArray();
@@ -108,6 +110,20 @@ if (snapshot != null)
             entries[i] = reader.FindEntry(tip, lookups[i].Path);
         return entries;
     }, actual => actual.SequenceEqual(lookups.Cast<GitTreeEntry?>()));
+    if (oracle.Blobs.Length > 0)
+    {
+        var buffers = oracle.Blobs.Select(b => new byte[b.Bytes.Length]).ToArray();
+        Run("snapshot-blobs", () =>
+        {
+            for (int i = 0; i < buffers.Length; i++)
+            {
+                using var obj = reader.ReadObject(oracle.Blobs[i].Id);
+                if (obj.Length != buffers[i].Length) throw new InvalidDataException("Incorrect snapshot blob length.");
+                obj.Content.ReadExactly(buffers[i]);
+            }
+            return buffers;
+        }, actual => actual.Select((bytes, i) => bytes.AsSpan().SequenceEqual(oracle.Blobs[i].Bytes)).All(ok => ok));
+    }
     return;
 }
 
