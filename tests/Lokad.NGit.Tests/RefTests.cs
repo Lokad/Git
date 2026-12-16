@@ -1,0 +1,155 @@
+using Lokad.NGit.Fixtures;
+
+namespace Lokad.NGit.Tests;
+
+public sealed class RefTests
+{
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ReadsUnbornAndDetachedHead(bool sha256)
+    {
+        using var repo = new ReaderFixture(sha256, false, empty: true);
+        var refs = new RefStore(RepositoryLayout.Open(repo.DirectoryPath));
+        Assert.Equal(new GitReference("HEAD", null, "refs/heads/main"), refs.Resolve("HEAD"));
+        Assert.Null(refs.Resolve("main"));
+        Assert.Empty(refs.Enumerate());
+        var id = new string('a', sha256 ? 64 : 40);
+        File.WriteAllText(Path.Combine(repo.DirectoryPath, "HEAD"), id + "\r\n");
+        Assert.Equal(new GitReference("HEAD", ObjectId.Parse(id)), refs.Resolve("@"));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RepackAndSubsequentLooseUpdatesAreVisibleToAnOpenReader(bool sha256)
+    {
+        using var repo = new ReaderFixture(sha256, false);
+        var refs = new RefStore(RepositoryLayout.Open(repo.DirectoryPath));
+        var head = new GitReference("HEAD", ObjectId.Parse(repo.TipId), "refs/heads/main");
+        Assert.Equal(head, refs.Resolve("HEAD"));
+        Assert.Null(refs.Resolve("v1")!.PeeledId);
+
+        repo.Repack();
+        Assert.Equal(head, refs.Resolve("HEAD"));
+        var packed = new GitReference("refs/tags/v1", ObjectId.Parse(repo.TagId), null, ObjectId.Parse(repo.TaggedCommitId));
+        Assert.Equal(packed, refs.Resolve("tags/v1"));
+        Assert.Equal(packed, refs.Resolve("v1"));
+
+        File.WriteAllText(Path.Combine(repo.DirectoryPath, "refs", "tags", "v1"), repo.FirstCommitId + "\n");
+        File.WriteAllText(Path.Combine(repo.DirectoryPath, "refs", "heads", "main.lock"), "unfinished");
+        var moved = new GitReference("refs/tags/v1", ObjectId.Parse(repo.FirstCommitId));
+        Assert.Equal(moved, refs.Resolve("refs/tags/v1"));
+        var all = refs.Enumerate().ToArray();
+        Assert.Equal(["refs/heads/main", "refs/tags/light", "refs/tags/v1"], all.Select(r => r.Name));
+        Assert.Equal(moved, all[^1]);
+    }
+
+    [Fact]
+    public void ResolvesRemoteSymbolicTargetsAndDetectsCycles()
+    {
+        using var repo = new ReaderFixture(false, true);
+        var remote = Directory.CreateDirectory(Path.Combine(repo.DirectoryPath, "refs", "remotes", "origin")).FullName;
+        File.WriteAllText(Path.Combine(remote, "HEAD"), "ref: refs/remotes/origin/main\n");
+        File.WriteAllText(Path.Combine(remote, "main"), "ref: refs/heads/main\n");
+        var refs = new RefStore(RepositoryLayout.Open(repo.DirectoryPath));
+        Assert.Equal(new GitReference("refs/remotes/origin/HEAD", ObjectId.Parse(repo.TipId),
+            "refs/remotes/origin/main"), refs.Resolve("origin"));
+        Assert.Equal(ObjectId.Parse(repo.TipId), refs.Resolve("origin/main")?.Id);
+        File.WriteAllText(Path.Combine(remote, "main"), "ref: refs/remotes/origin/HEAD\n");
+        Assert.Throws<InvalidDataException>(() => refs.Resolve("origin"));
+    }
+
+    [Fact]
+    public void RequiresQualificationWhenBranchAndTagShareAName()
+    {
+        using var repo = new ReaderFixture(false, true);
+        File.WriteAllText(Path.Combine(repo.DirectoryPath, "refs", "heads", "v1"), repo.FirstCommitId + "\n");
+        var refs = new RefStore(RepositoryLayout.Open(repo.DirectoryPath));
+        Assert.Throws<AmbiguousRevisionException>(() => refs.Resolve("v1"));
+        Assert.Equal(ObjectId.Parse(repo.FirstCommitId), refs.Resolve("heads/v1")?.Id);
+        Assert.Equal(ObjectId.Parse(repo.TagId), refs.Resolve("refs/tags/v1")?.Id);
+    }
+
+    [Fact]
+    public void ShallowBoundaryIsReadFromCurrentFile()
+    {
+        using var repo = new ReaderFixture(true, false);
+        var refs = new RefStore(RepositoryLayout.Open(repo.DirectoryPath));
+        var id = ObjectId.Parse(repo.TaggedCommitId);
+        var path = Path.Combine(repo.DirectoryPath, "shallow");
+        Assert.False(refs.IsShallow(id));
+        File.WriteAllText(path, repo.TaggedCommitId + "\n");
+        Assert.True(refs.IsShallow(id));
+        Assert.False(refs.IsShallow(ObjectId.Parse(repo.TipId)));
+        File.WriteAllText(path, new string('1', 40) + "\n");
+        Assert.Throws<InvalidDataException>(() => refs.IsShallow(id));
+    }
+
+    [Theory]
+    [InlineData("../config")]
+    [InlineData("refs/../HEAD")]
+    [InlineData("refs//heads/main")]
+    [InlineData("refs/heads/../bad")]
+    [InlineData("refs/heads/.hidden")]
+    [InlineData("refs/heads/main.lock")]
+    [InlineData("C:\\bad")]
+    [InlineData("/tmp")]
+    [InlineData("refs/heads/topic@{1}")]
+    public void InvalidNamesCannotRedirectLookups(string name)
+    {
+        using var repo = new ReaderFixture(false, false, empty: true);
+        var refs = new RefStore(RepositoryLayout.Open(repo.DirectoryPath));
+        Assert.Throws<ArgumentException>(() => refs.Resolve(name));
+        File.WriteAllText(Path.Combine(repo.DirectoryPath, "HEAD"), "ref: " + name + "\n");
+        Assert.Throws<InvalidDataException>(() => refs.Resolve("HEAD"));
+    }
+
+    [Theory]
+    [InlineData("^{0}")]
+    [InlineData("{0} refs/tags/v1\n^{0}\n^{0}")]
+    [InlineData("{0} refs/heads/main\n{0} refs/heads/main")]
+    [InlineData("0 refs/tags/v1")]
+    [InlineData("{0} ../bad")]
+    [InlineData("0000000000000000000000000000000000000000 refs/heads/main")]
+    public void CorruptPackedReferencesAreReported(string data)
+    {
+        using var repo = new ReaderFixture(false, false, empty: true);
+        var refs = new RefStore(RepositoryLayout.Open(repo.DirectoryPath));
+        File.WriteAllText(Path.Combine(repo.DirectoryPath, "packed-refs"), data.Replace("{0}", new string('1', 40)));
+        Assert.Throws<InvalidDataException>(() => refs.Enumerate().ToArray());
+    }
+
+    [Fact]
+    public void DoesNotFollowDirectoryLinksInRefs()
+    {
+        if (OperatingSystem.IsWindows())
+            return; // Windows symlink creation may require elevated privileges.
+        using var repo = new ReaderFixture(false, false);
+        Directory.CreateSymbolicLink(Path.Combine(repo.DirectoryPath, "refs", "heads", "link"), ".");
+        var refs = new RefStore(RepositoryLayout.Open(repo.DirectoryPath));
+        Assert.Throws<NotSupportedException>(() => refs.Resolve("link/main"));
+        Assert.Throws<NotSupportedException>(() => refs.Enumerate().ToArray());
+    }
+
+    [GitTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DiscoveryAndRefsMatchGitInDetachedLinkedWorktree(bool sha256)
+    {
+        using var repo = new ReaderFixture(sha256, false);
+        await Git.RunAsync(repo.DirectoryPath, "pack-refs", "--all");
+        var path = Path.Combine(repo.DirectoryPath, "checkout");
+        await Git.RunAsync(repo.DirectoryPath, "worktree", "add", "--detach", path, "v1");
+        var layout = RepositoryLayout.Open(path);
+        var refs = new RefStore(layout);
+        Assert.False(layout.IsBare);
+        Assert.Equal(repo.DirectoryPath, layout.CommonDirectory);
+        Assert.Equal(path, layout.WorkingDirectory);
+        Assert.Equal(new GitReference("HEAD", ObjectId.Parse(repo.TaggedCommitId)), refs.Resolve("HEAD"));
+        var expected = await Git.RunAsync(path, "show-ref", "--dereference");
+        var actual = string.Concat(refs.Enumerate().Select(r => $"{r.Id} {r.Name}\n" +
+            (r.PeeledId is { } peeled ? $"{peeled} {r.Name}^{{}}\n" : "")));
+        Assert.Equal(expected, System.Text.Encoding.UTF8.GetBytes(actual));
+    }
+}

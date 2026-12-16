@@ -85,8 +85,9 @@ internal sealed class ReaderFixture : IDisposable
             return;
 
         PackFixture.Write(Path.Combine(DirectoryPath, "objects", "pack"), _sha256, _objects);
-        Write("packed-refs", "# pack-refs with: peeled fully-peeled sorted \n" +
+        Write("packed-refs.tmp", "# pack-refs with: peeled fully-peeled sorted \n" +
             $"{TipId} refs/heads/main\n{FirstCommitId} refs/tags/light\n{TagId} refs/tags/v1\n^{TaggedCommitId}\n");
+        File.Move(Path.Combine(DirectoryPath, "packed-refs.tmp"), Path.Combine(DirectoryPath, "packed-refs"));
         foreach (var name in new[] { "refs/heads/main", "refs/tags/light", "refs/tags/v1" })
             File.Delete(Path.Combine(DirectoryPath, name));
         foreach (var obj in _objects)
@@ -115,10 +116,17 @@ internal sealed class ReaderFixture : IDisposable
 
     private string Add(string type, byte[] data)
     {
+        var id = WriteLoose(type, data);
+        _objects.Add((id, type, data));
+        return id;
+    }
+
+    // Let streaming workloads add an isolated object without retaining the source buffer.
+    internal string WriteLoose(string type, byte[] data)
+    {
         var header = Encoding.ASCII.GetBytes(FormattableString.Invariant($"{type} {data.Length}\0"));
         byte[] raw = [.. header, .. data];
         var id = Convert.ToHexStringLower(_sha256 ? SHA256.HashData(raw) : SHA1.HashData(raw));
-        _objects.Add((id, type, data));
         var path = LoosePath(id);
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         using var file = File.Create(path);

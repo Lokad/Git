@@ -40,8 +40,13 @@ public sealed class FixtureTests
             await Git.RunAsync(fixture.DirectoryPath, "fsck", "--strict");
             var tree = await Git.RunAsync(fixture.DirectoryPath, "ls-tree", "-rz",
                 "--format=%(objectmode) %(objecttype)%x09%(path)", "main");
-            Assert.Equal("100644 blob\tdata.bin\0100644 blob\tdocs/read me.txt\0120000 blob\tlink\0" +
-                         "160000 commit\tmodule\0100755 blob\trun.sh\0", Encoding.UTF8.GetString(tree));
+            Assert.Equal(
+                "100644 blob\tdata.bin\0" +
+                "100644 blob\tdocs/read me.txt\0" +
+                "120000 blob\tlink\0" +
+                "160000 commit\tmodule\0" +
+                "100755 blob\trun.sh\0",
+                Encoding.UTF8.GetString(tree));
 
             var refs = await Git.RunAsync(fixture.DirectoryPath, "show-ref", "--dereference");
             Assert.Equal($"{fixture.TipId} refs/heads/main\n{fixture.FirstCommitId} refs/tags/light\n" +

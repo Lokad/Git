@@ -1,0 +1,156 @@
+using System.Globalization;
+
+namespace Lokad.NGit;
+
+internal sealed class RepositoryLayout
+{
+    internal string GitDirectory { get; }
+    internal string CommonDirectory { get; }
+    internal string? WorkingDirectory { get; }
+    internal bool IsBare { get; }
+    internal GitObjectFormat Format { get; }
+    internal IReadOnlyList<GitConfigEntry> Configuration { get; }
+
+    internal static RepositoryLayout Open(string path, RepositoryOptions? options = null)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(path);
+        path = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+        if (File.Exists(path))
+            return FromGitFile(path, options);
+        if (!Directory.Exists(path))
+            throw new DirectoryNotFoundException("Repository directory does not exist.");
+
+        for (var directory = new DirectoryInfo(path); directory != null; directory = directory.Parent)
+        {
+            var dotGit = Path.Combine(directory.FullName, ".git");
+            if (Directory.Exists(dotGit))
+                return new RepositoryLayout(dotGit, directory.FullName, options);
+            if (File.Exists(dotGit))
+                return FromGitFile(dotGit, options);
+
+            if (File.Exists(Path.Combine(directory.FullName, "HEAD")) &&
+                (Directory.Exists(Path.Combine(directory.FullName, "objects")) ||
+                 File.Exists(Path.Combine(directory.FullName, "commondir"))))
+            {
+                var worktree = directory.Name == ".git" ? directory.Parent?.FullName : null;
+                return new RepositoryLayout(directory.FullName, worktree, options);
+            }
+        }
+        throw new DirectoryNotFoundException("No Git repository found.");
+    }
+
+    private static RepositoryLayout FromGitFile(string file, RepositoryOptions? options)
+    {
+        var directory = MetadataFile.ReadPath(file, "gitdir: ")
+            ?? throw new InvalidDataException("Missing gitfile.");
+        return new RepositoryLayout(directory, Path.GetDirectoryName(file), options);
+    }
+
+    private RepositoryLayout(string gitDirectory, string? worktree, RepositoryOptions? options)
+    {
+        GitDirectory = gitDirectory;
+        var common = MetadataFile.ReadPath(Path.Combine(gitDirectory, "commondir"));
+        CommonDirectory = common ?? gitDirectory;
+        if (!File.Exists(Path.Combine(gitDirectory, "HEAD")))
+            throw new InvalidDataException("Missing repository HEAD.");
+
+        var config = new GitConfigReader(options?.FollowConfigIncludes == true);
+        if (options?.GlobalConfigPath is { } global)
+            config.Read(Path.GetFullPath(global));
+        var local = config.Read(Path.Combine(CommonDirectory, "config"));
+        Format = ReadFormat(local, out var worktreeConfig);
+        if (!Directory.Exists(Path.Combine(CommonDirectory, "objects")) ||
+            !Directory.Exists(Path.Combine(CommonDirectory, "refs")))
+            throw new InvalidDataException("Missing repository storage directory.");
+
+        if (worktreeConfig)
+            local.AddRange(config.Read(Path.Combine(gitDirectory, "config.worktree")));
+        Configuration = config.Entries;
+
+        // A linked worktree may share storage with a bare repository. Its common
+        // core.bare and core.worktree are ignored unless worktreeConfig is enabled.
+        if (common is not null)
+        {
+            if (worktree is null && MetadataFile.ReadPath(Path.Combine(gitDirectory, "gitdir")) is { } gitFile)
+                worktree = Path.GetDirectoryName(gitFile);
+            if (!worktreeConfig)
+            {
+                WorkingDirectory = worktree;
+                return;
+            }
+        }
+        if (Core(local, "worktree") is { } configured)
+        {
+            if (string.IsNullOrEmpty(configured.Value))
+                throw new InvalidDataException("Invalid worktree path.");
+            worktree = Path.TrimEndingDirectorySeparator(Path.GetFullPath(configured.Value, gitDirectory));
+        }
+        IsBare = Core(local, "bare") is { } bare ? Boolean(bare.Value) : worktree is null;
+        WorkingDirectory = IsBare ? null : worktree;
+    }
+
+    private static GitConfigEntry? Core(List<GitConfigEntry> config, string name) =>
+        config.FindLast(e => e.Section == "core" && e.Subsection is null && e.Name == name);
+
+    private static bool Boolean(string? value) => value?.ToLowerInvariant() switch
+    {
+        null or "true" or "yes" or "on" => true,
+        "" or "false" or "no" or "off" => false,
+        _ when int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var n) => n != 0,
+        _ => throw new InvalidDataException("Expected a boolean setting.")
+    };
+
+    private static GitObjectFormat ReadFormat(List<GitConfigEntry> local, out bool worktreeConfig)
+    {
+        var version = 0;
+        if (Core(local, "repositoryformatversion") is { } entry &&
+            !int.TryParse(entry.Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out version))
+            throw new InvalidDataException("Invalid repository format version.");
+        if (version is not (0 or 1))
+            throw new NotSupportedException("Unsupported repository format version.");
+
+        worktreeConfig = false;
+        var format = GitObjectFormat.Sha1;
+        foreach (var e in local)
+        {
+            if (e.Section != "extensions")
+                continue;
+            if (e.Subsection is not null)
+                throw new NotSupportedException("Unsupported repository extension subsection.");
+            switch (e.Name)
+            {
+                case "noop":
+                    break;
+                case "preciousobjects":
+                    _ = Boolean(e.Value);
+                    break;
+                case "worktreeconfig":
+                    worktreeConfig = Boolean(e.Value);
+                    break;
+                case "partialclone":
+                    throw new NotSupportedException("Partial clones are unsupported.");
+                case "objectformat" when version == 1:
+                    format = e.Value switch
+                    {
+                        "sha1" => GitObjectFormat.Sha1,
+                        "sha256" => GitObjectFormat.Sha256,
+                        _ => throw new NotSupportedException("Unsupported object format.")
+                    };
+                    break;
+                case "relativeworktrees" when version == 1:
+                    _ = Boolean(e.Value);
+                    break;
+                case "noop-v1" when version == 1:
+                case "refstorage" or "objectstorage" when version == 1 && e.Value == "files":
+                    break;
+                default:
+                    if (version == 1 || e.Name is "objectformat" or "refstorage" or "objectstorage"
+                        or "compatobjectformat" or "noop-v1" or "relativeworktrees")
+                        throw new NotSupportedException("Unsupported repository extension or value.");
+                    // Unknown extensions have no effect in a format-0 repository.
+                    break;
+            }
+        }
+        return format;
+    }
+}
