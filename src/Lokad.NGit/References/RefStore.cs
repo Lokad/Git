@@ -4,6 +4,18 @@ internal sealed class RefStore(RepositoryLayout layout)
 {
     private const int MaxTableBytes = 32 * 1024 * 1024;
 
+    internal void CheckHistoryOverrides()
+    {
+        if (File.Exists(Path.Combine(layout.CommonDirectory, "info", "grafts")))
+            throw new NotSupportedException("History grafts are unsupported.");
+
+        var replacements = Path.Combine(layout.CommonDirectory, "refs", "replace");
+        if ((Directory.Exists(replacements) && Directory.EnumerateFiles(replacements)
+                .Any(path => ObjectId.TryParse(Path.GetFileName(path), out _))) ||
+            new Files(layout).Packed.Keys.Any(name => name.StartsWith("refs/replace/", StringComparison.Ordinal)))
+            throw new NotSupportedException("Replacement objects are unsupported.");
+    }
+
     internal GitReference? Resolve(string name)
     {
         ArgumentException.ThrowIfNullOrEmpty(name);

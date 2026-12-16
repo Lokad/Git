@@ -73,6 +73,41 @@ public sealed class RepositoryTests
         }
     }
 
+    [Theory]
+    [InlineData("replace")]
+    [InlineData("packed")]
+    [InlineData("grafts")]
+    [InlineData("promisor")]
+    [InlineData("alternates")]
+    public void RefusesHistoryAndObjectOverridesAtOpen(string kind)
+    {
+        using var fixture = new ReaderFixture(false, false);
+        var directory = fixture.DirectoryPath;
+        switch (kind)
+        {
+            case "replace":
+                var refs = Directory.CreateDirectory(Path.Combine(directory, "refs", "replace"));
+                File.WriteAllText(Path.Combine(refs.FullName, fixture.TipId), fixture.FirstCommitId + "\n");
+                break;
+            case "packed":
+                File.WriteAllText(Path.Combine(directory, "packed-refs"),
+                    $"{fixture.FirstCommitId} refs/replace/{fixture.TipId}\n");
+                break;
+            case "grafts":
+                Directory.CreateDirectory(Path.Combine(directory, "info"));
+                File.WriteAllText(Path.Combine(directory, "info", "grafts"), fixture.TipId + "\n");
+                break;
+            case "promisor":
+                File.AppendAllText(Path.Combine(directory, "config"), "[remote \"origin\"]\npromisor = true\n");
+                break;
+            case "alternates":
+                Directory.CreateDirectory(Path.Combine(directory, "objects", "info"));
+                File.WriteAllText(Path.Combine(directory, "objects", "info", "alternates"), "other\n");
+                break;
+        }
+        Assert.Throws<NotSupportedException>(() => Repository.Open(directory));
+    }
+
     [Fact]
     public void TagChainsVerifyTheirTargetsAndObserveMovingRefs()
     {

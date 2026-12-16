@@ -15,6 +15,7 @@ public sealed partial class Repository
     {
         _layout = layout;
         _refs = new RefStore(layout);
+        _refs.CheckHistoryOverrides();
         string objects = Path.Combine(layout.CommonDirectory, "objects");
         if (File.Exists(Path.Combine(objects, "info", "alternates")))
             throw new NotSupportedException("Alternate object directories are unsupported.");

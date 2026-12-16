@@ -66,6 +66,8 @@ internal sealed class RepositoryLayout
         if (worktreeConfig)
             local.AddRange(config.Read(Path.Combine(gitDirectory, "config.worktree")));
         Configuration = config.Entries;
+        if (local.Any(entry => entry is { Section: "remote", Name: "promisor" } && Boolean(entry.Value)))
+            throw new NotSupportedException("Promisor remotes are unsupported.");
 
         // A linked worktree may share storage with a bare repository. Its common
         // core.bare and core.worktree are ignored unless worktreeConfig is enabled.
