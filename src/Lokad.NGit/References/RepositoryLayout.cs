@@ -15,26 +15,28 @@ internal sealed class RepositoryLayout
     {
         ArgumentException.ThrowIfNullOrEmpty(path);
         path = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
-        if (File.Exists(path))
-            return FromGitFile(path, options);
         if (!Directory.Exists(path))
+        {
+            if (File.Exists(path)) return FromGitFile(path, options);
             throw new DirectoryNotFoundException("Repository directory does not exist.");
+        }
 
         for (var directory = new DirectoryInfo(path); directory != null; directory = directory.Parent)
         {
             var dotGit = Path.Combine(directory.FullName, ".git");
-            if (Directory.Exists(dotGit))
-                return new RepositoryLayout(dotGit, directory.FullName, options);
-            if (File.Exists(dotGit))
-                return FromGitFile(dotGit, options);
-
-            if (File.Exists(Path.Combine(directory.FullName, "HEAD")) &&
-                (Directory.Exists(Path.Combine(directory.FullName, "objects")) ||
-                 File.Exists(Path.Combine(directory.FullName, "commondir"))))
+            var attributes = new FileInfo(dotGit).Attributes;
+            if (attributes != (FileAttributes)(-1))
             {
-                var worktree = directory.Name == ".git" ? directory.Parent?.FullName : null;
-                return new RepositoryLayout(directory.FullName, worktree, options);
+                if ((attributes & FileAttributes.Directory) != 0)
+                    return new RepositoryLayout(dotGit, directory.FullName, options);
+                return FromGitFile(dotGit, options);
             }
+
+            if (!File.Exists(Path.Combine(directory.FullName, "HEAD"))) continue;
+            bool objects = Directory.Exists(Path.Combine(directory.FullName, "objects"));
+            if (!objects && !File.Exists(Path.Combine(directory.FullName, "commondir"))) continue;
+            var worktree = directory.Name == ".git" ? directory.Parent?.FullName : null;
+            return new RepositoryLayout(directory.FullName, worktree, options, discovered: objects);
         }
         throw new DirectoryNotFoundException("No Git repository found.");
     }
@@ -46,12 +48,14 @@ internal sealed class RepositoryLayout
         return new RepositoryLayout(directory, Path.GetDirectoryName(file), options);
     }
 
-    private RepositoryLayout(string gitDirectory, string? worktree, RepositoryOptions? options)
+    private RepositoryLayout(string gitDirectory, string? worktree, RepositoryOptions? options, bool discovered = false)
     {
         GitDirectory = gitDirectory;
-        var common = MetadataFile.ReadPath(Path.Combine(gitDirectory, "commondir"));
+        var commonFile = Path.Combine(gitDirectory, "commondir");
+        var common = new FileInfo(commonFile).Attributes == (FileAttributes)(-1)
+            ? null : MetadataFile.ReadPath(commonFile);
         CommonDirectory = common ?? gitDirectory;
-        if (!File.Exists(Path.Combine(gitDirectory, "HEAD")))
+        if (!discovered && !File.Exists(Path.Combine(gitDirectory, "HEAD")))
             throw new InvalidDataException("Missing repository HEAD.");
 
         var config = new GitConfigReader(options?.FollowConfigIncludes == true);
@@ -59,7 +63,8 @@ internal sealed class RepositoryLayout
             config.Read(Path.GetFullPath(global));
         var local = config.Read(Path.Combine(CommonDirectory, "config"));
         Format = ReadFormat(local, out var worktreeConfig);
-        if (!Directory.Exists(Path.Combine(CommonDirectory, "objects")) ||
+        bool checkObjects = !discovered || common is not null;
+        if ((checkObjects && !Directory.Exists(Path.Combine(CommonDirectory, "objects"))) ||
             !Directory.Exists(Path.Combine(CommonDirectory, "refs")))
             throw new InvalidDataException("Missing repository storage directory.");
 

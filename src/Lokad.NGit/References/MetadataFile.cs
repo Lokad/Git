@@ -11,12 +11,17 @@ internal static class MetadataFile
     {
         try
         {
-            using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-            long length = file.Length;
+            using var file = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            long length = RandomAccess.GetLength(file);
             if (length > maxBytes)
                 throw new InvalidDataException("Repository metadata file exceeds the supported size.");
-            var bytes = new byte[(int)length];
-            file.ReadExactly(bytes);
+            Span<byte> bytes = length <= 1024 ? stackalloc byte[(int)length] : new byte[(int)length];
+            for (int offset = 0; offset < bytes.Length;)
+            {
+                int count = RandomAccess.Read(file, bytes[offset..], offset);
+                if (count == 0) throw new EndOfStreamException();
+                offset += count;
+            }
             var text = Utf8.GetString(bytes);
             if (text.Contains('\0'))
                 throw new InvalidDataException("Unexpected null byte in repository metadata.");

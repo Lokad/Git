@@ -67,6 +67,23 @@ public sealed class RefTests
     }
 
     [Fact]
+    public void PackedTableChangesEvenWhenLengthAndTimestampAreRestored()
+    {
+        using var repo = new ReaderFixture(false, true);
+        var reader = Repository.Open(repo.DirectoryPath);
+        Assert.Equal(repo.TipId, reader.FindReference("main")!.Id.ToString());
+        string path = Path.Combine(repo.DirectoryPath, "packed-refs");
+        var timestamp = File.GetLastWriteTimeUtc(path);
+        string previous = File.ReadAllText(path);
+        File.WriteAllText(path, previous.Replace(repo.TipId, repo.FirstCommitId, StringComparison.Ordinal));
+        File.SetLastWriteTimeUtc(path, timestamp);
+        Assert.Equal(repo.FirstCommitId, reader.FindReference("main")!.Id.ToString());
+        File.WriteAllText(path, previous.Replace(repo.TipId, new string('0', 40), StringComparison.Ordinal));
+        File.SetLastWriteTimeUtc(path, timestamp);
+        Assert.Throws<InvalidDataException>(() => reader.FindReference("main"));
+    }
+
+    [Fact]
     public void ResolvesRemoteSymbolicTargetsAndDetectsCycles()
     {
         using var repo = new ReaderFixture(false, true);

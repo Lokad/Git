@@ -3,6 +3,7 @@ namespace Lokad.NGit;
 internal sealed class RefStore(RepositoryLayout layout)
 {
     private const int MaxTableBytes = 32 * 1024 * 1024;
+    private readonly PackedTable _table = new();
 
     internal void CheckHistoryOverrides()
     {
@@ -12,7 +13,7 @@ internal sealed class RefStore(RepositoryLayout layout)
         var replacements = Path.Combine(layout.CommonDirectory, "refs", "replace");
         if ((Directory.Exists(replacements) && Directory.EnumerateFiles(replacements)
                 .Any(path => ObjectId.TryParse(Path.GetFileName(path), out _))) ||
-            new Files(layout).Packed.Keys.Any(name => name.StartsWith("refs/replace/", StringComparison.Ordinal)))
+            new Files(layout, _table).Packed.Keys.Any(name => name.StartsWith("refs/replace/", StringComparison.Ordinal)))
             throw new NotSupportedException("Replacement objects are unsupported.");
     }
 
@@ -24,7 +25,7 @@ internal sealed class RefStore(RepositoryLayout layout)
         if (!RefName.IsValid(name))
             throw new ArgumentException("Invalid reference name.", nameof(name));
 
-        var files = new Files(layout);
+        var files = new Files(layout, _table);
         if (name == "HEAD" || name.StartsWith("refs/", StringComparison.Ordinal))
             return files.Resolve(new RefName(name));
 
@@ -32,7 +33,7 @@ internal sealed class RefStore(RepositoryLayout layout)
         // publishes its new table first and only then removes the loose copies.
         var candidates = new[] { $"refs/{name}", $"refs/tags/{name}", $"refs/heads/{name}",
             $"refs/remotes/{name}", $"refs/remotes/{name}/HEAD" };
-        var loose = Array.ConvertAll(candidates, c => files.ReadLoose(new RefName(c)));
+        var loose = files.ReadCandidates(candidates);
         GitReference? match = null;
         for (int i = 0; i < candidates.Length; i++)
         {
@@ -48,7 +49,7 @@ internal sealed class RefStore(RepositoryLayout layout)
     internal IEnumerable<GitReference> Enumerate(CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var files = new Files(layout, cancellationToken);
+        var files = new Files(layout, _table, cancellationToken);
         var names = new SortedSet<string>(Comparer<string>.Create(CompareNames));
         bool linked = layout.GitDirectory != layout.CommonDirectory;
         files.AddLooseNames(names, layout.CommonDirectory, linked ? false : null);
@@ -113,7 +114,7 @@ internal sealed class RefStore(RepositoryLayout layout)
 
     // One packed-refs snapshot per lookup or enumeration. A subsequent operation
     // sees replacements, even when the file size and modification time are unchanged.
-    private sealed class Files(RepositoryLayout layout, CancellationToken token = default)
+    private sealed class Files(RepositoryLayout layout, PackedTable table, CancellationToken token = default)
     {
         private Dictionary<string, GitReference>? _packed;
         private Dictionary<string, string>? _loose;
@@ -159,20 +160,52 @@ internal sealed class RefStore(RepositoryLayout layout)
             _loose = values;
         }
 
+        internal string?[] ReadCandidates(string[] names)
+        {
+            // Validate the shared prefix once. The last two candidates are
+            // the same remote path with and without a trailing /HEAD.
+            var result = new string?[names.Length];
+            var root = Path.Combine(layout.CommonDirectory, "refs");
+            if (Attributes(root) is null) return result;
+            for (int i = 0; i < names.Length - 1; i++)
+            {
+                var name = new RefName(names[i]);
+                if (name.IsPrivate)
+                    result[i] = ReadLoose(name);
+                else
+                {
+                    result[i] = ReadUnder(root, name.Value.AsSpan("refs/".Length), out var directory);
+                    if (i == names.Length - 2 && directory is not null)
+                        result[^1] = ReadUnder(directory, "HEAD", out _);
+                }
+            }
+            return result;
+        }
+
         internal string? ReadLoose(RefName name)
         {
             if (_loose is not null)
                 return _loose.GetValueOrDefault(name.Value);
-            var path = name.IsPrivate ? layout.GitDirectory : layout.CommonDirectory;
-            // Do not follow links in refs. A linked directory could redirect a
-            // lookup outside the store, or make enumeration recurse indefinitely.
-            foreach (var component in name.Value.Split('/'))
+            return ReadUnder(name.IsPrivate ? layout.GitDirectory : layout.CommonDirectory, name.Value, out _);
+        }
+
+        private static string? ReadUnder(string path, ReadOnlySpan<char> name, out string? directory)
+        {
+            // Reject filesystem links at every component, including the leaf.
+            directory = null;
+            FileAttributes? attributes = null;
+            foreach (var range in name.Split('/'))
             {
-                path = Path.Combine(path, component);
-                if (Attributes(path) is null)
-                    return null;
+                path = Path.Join(path, name[range]);
+                attributes = Attributes(path);
+                if (attributes is null) return null;
             }
-            return File.Exists(path) ? MetadataFile.Read(path)?.TrimEnd('\r', '\n', ' ', '\t') : null;
+            if ((attributes & FileAttributes.Directory) != 0)
+            {
+                directory = path;
+                return null;
+            }
+            return MetadataFile.Read(path)?.TrimEnd('\r', '\n', ' ', '\t');
         }
 
         private static FileAttributes? Attributes(string path)
@@ -226,13 +259,27 @@ internal sealed class RefStore(RepositoryLayout layout)
 
         private Dictionary<string, GitReference> ReadPacked()
         {
-            var result = new Dictionary<string, GitReference>(StringComparer.Ordinal);
             var path = Path.Combine(layout.CommonDirectory, "packed-refs");
-            if (Attributes(path) is null)
-                return result;
+            var text = Attributes(path) is null ? null : MetadataFile.Read(path, MaxTableBytes);
+            return table.Parse(text, layout.Format, token);
+        }
+    }
 
+    private sealed class PackedTable
+    {
+        private sealed record Snapshot(string Text, Dictionary<string, GitReference> References);
+        private volatile Snapshot? _last;
+
+        internal Dictionary<string, GitReference> Parse(string? contents, GitObjectFormat format, CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            // Always read current bytes. Matching size and timestamp alone
+            // cannot distinguish two versions of packed-refs.
+            if (_last is { } cached && cached.Text == contents)
+                return cached.References;
+            var result = new Dictionary<string, GitReference>(StringComparer.Ordinal);
             GitReference? previous = null;
-            var text = MetadataFile.Read(path, MaxTableBytes).AsSpan();
+            var text = contents.AsSpan();
             foreach (var range in text.Split('\n'))
             {
                 token.ThrowIfCancellationRequested();
@@ -246,19 +293,21 @@ internal sealed class RefStore(RepositoryLayout layout)
                 {
                     if (previous is null)
                         throw new InvalidDataException("Unexpected peeled reference.");
-                    result[previous.Name] = previous with { PeeledId = ParseId(line[1..], layout.Format) };
+                    result[previous.Name] = previous with { PeeledId = ParseId(line[1..], format) };
                     previous = null;
                     continue;
                 }
                 var space = line.IndexOf(' ');
                 if (space < 0)
                     throw new InvalidDataException("Malformed packed reference.");
-                var id = ParseId(line[..space], layout.Format);
+                var id = ParseId(line[..space], format);
                 var name = RefName.FromStorage(line[(space + 1)..].ToString());
                 previous = new GitReference(name.Value, id);
                 if (name.IsPrivate || !result.TryAdd(name.Value, previous))
                     throw new InvalidDataException("Private or duplicate packed reference.");
             }
+            if (contents is { Length: <= 65536 })
+                _last = new Snapshot(contents, result);
             return result;
         }
     }
