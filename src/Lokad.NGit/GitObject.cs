@@ -80,9 +80,52 @@ public sealed class GitObject : IDisposable
         Span<byte> digest = stackalloc byte[32];
         int size = id.Format == GitObjectFormat.Sha1
             ? SHA1.HashData(canonical, digest) : SHA256.HashData(canonical, digest);
-        if (id != new ObjectId(digest[..size]))
+        return Verified(id, kind, bytes, digest[..size]);
+    }
+
+    private static GitObject Verified(ObjectId id, GitObjectKind kind, byte[] bytes, ReadOnlySpan<byte> digest)
+    {
+        if (id != new ObjectId(digest))
             throw new InvalidDataException("Git object hash mismatch.");
         return new GitObject(id, kind, new MemoryStream(bytes, 0, bytes.Length, writable: true, publiclyVisible: true));
+    }
+
+    // One delta chain has a single kind and hash algorithm. Equal-length
+    // versions share a canonical header. Reuse a digest state only after
+    // comparing the entire saved prefix with the new reconstructed bytes.
+    internal sealed class DeltaVerifier(GitObjectKind kind, GitObjectFormat format) : IDisposable
+    {
+        private IncrementalHash? _hash;
+        private byte[] _prefix = [];
+        private int _length;
+
+        internal GitObject Read(ObjectId id, MemoryStream basis, PackDeltaStream delta)
+        {
+            var bytes = GC.AllocateUninitializedArray<byte>((int)delta.Length);
+            delta.ReadExactly(bytes);
+            if (delta.ReadByte() != -1) throw new InvalidDataException("Trailing delta data.");
+
+            if (_hash is null || bytes.Length != _length || !bytes.AsSpan().StartsWith(_prefix))
+            {
+                int shared = bytes.Length == basis.Length ? bytes.AsSpan().CommonPrefixLength(basis.GetBuffer()) : 0;
+                if (shared < 1024) return VerifyBuffer(id, kind, bytes);
+                _hash?.Dispose();
+                _hash = IncrementalHash.CreateHash(format.HashAlgorithm());
+                Span<byte> header = stackalloc byte[32];
+                int size = WriteHeader(header, kind, bytes.Length);
+                _hash.AppendData(header[..size]);
+                _prefix = bytes[..shared];
+                _length = bytes.Length;
+                _hash.AppendData(_prefix);
+            }
+
+            using var hash = _hash.Clone();
+            hash.AppendData(bytes.AsSpan(_prefix.Length));
+            Span<byte> digest = stackalloc byte[32];
+            return Verified(id, kind, bytes, digest[..hash.GetHashAndReset(digest)]);
+        }
+
+        public void Dispose() => _hash?.Dispose();
     }
 
     internal static GitObject ReadVerified(ObjectId id, GitObjectKind kind, long length,

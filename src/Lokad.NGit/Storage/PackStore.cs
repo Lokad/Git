@@ -227,17 +227,18 @@ internal sealed class PackStore(string objectsDirectory, GitObjectFormat format)
         }
 
         // Only the current base and the next result are live, regardless of chain depth.
+        using var verifier = deltas.Count > 1 ? new GitObject.DeltaVerifier(current.Kind, format) : null;
         while (deltas.TryPop(out var entry))
         {
             using var basis = current;
             token.ThrowIfCancellationRequested();
-            current = Extract(pack, entry, basis.Kind, basis.Content, token);
+            current = Extract(pack, entry, basis.Kind, basis.Content, token, verifier);
         }
         return current;
     }
 
     private static GitObject Extract(PackReader pack, Entry entry, GitObjectKind kind, Stream? basis,
-        CancellationToken token)
+        CancellationToken token, GitObject.DeltaVerifier? verifier = null)
     {
         long size = entry.End - entry.Start;
         if (size <= 0) throw new InvalidDataException("Missing packed object data.");
@@ -253,6 +254,8 @@ internal sealed class PackStore(string objectsDirectory, GitObjectFormat format)
                     if (basis is null) return GitObject.VerifyBuffer(entry.Id, kind, bytes);
                     using var instructions = new MemoryStream(bytes, writable: false);
                     using var delta = new PackDeltaStream(basis, instructions, entry.Length, token);
+                    if (verifier is not null && basis is MemoryStream memory && delta.Length <= GitObject.BufferedLimit)
+                        return verifier.Read(entry.Id, memory, delta);
                     return GitObject.ReadVerified(entry.Id, kind, delta.Length, delta, token);
                 }
             }

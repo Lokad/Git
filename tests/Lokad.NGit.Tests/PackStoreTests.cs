@@ -13,6 +13,42 @@ public sealed class PackStoreTests : IDisposable
     public void Dispose() => _objects.Delete(recursive: true);
 
     [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void DeltaHashChecksEveryVersionAcrossPrefixAndLengthChanges(bool sha256, bool corrupt)
+    {
+        byte[] source = new byte[4096];
+        byte[][] versions = [source, [.. source[..^1], 1], [.. source[..^1], 2],
+            [3, .. source[1..^1], 2], [3, .. source[1..^1], 2, 4], [3, .. source[1..^1], 5]];
+        var rows = versions.Select(bytes => PackFixture.Blob(bytes, sha256)).ToArray();
+        PackFixture.Write(Packs, sha256, rows, (file, i) =>
+        {
+            if (i == 0)
+            {
+                PackFixture.WriteEntry(file, 3, source);
+                return;
+            }
+            byte[] program = i switch
+            {
+                1 => [0x80, 32, 0x80, 32, 0xb0, 255, 15, 1, (byte)(corrupt ? 9 : 1)],
+                2 => [0x80, 32, 0x80, 32, 0xb0, 255, 15, 1, 2],
+                3 => [0x80, 32, 0x80, 32, 1, 3, 0xb1, 1, 255, 15],
+                4 => [0x80, 32, 0x81, 32, 0xa0, 16, 1, 4],
+                _ => [0x81, 32, 0x80, 32, 0xb0, 255, 15, 1, 5]
+            };
+            PackFixture.WriteEntry(file, 7, program, Convert.FromHexString(rows[i - 1].Id));
+        });
+        var store = new PackStore(_objects.FullName, sha256 ? GitObjectFormat.Sha256 : GitObjectFormat.Sha1);
+        var id = ObjectId.Parse(rows[^1].Id);
+        if (corrupt)
+            Assert.Throws<InvalidDataException>(() => store.TryRead(id, default));
+        else
+            Verify(store, id, versions[^1]);
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void PackWindowsSupportBothDirectionsAndShortFinalWindows(bool sha256)
