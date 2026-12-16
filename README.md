@@ -36,9 +36,9 @@ and bodies use UTF-8 for display. Use `GitPath.Bytes`, `RawMessage` and
 
 `Repository` holds no open handles between operations. A first-parent walk
 or tree traversal can hold a pack open until its enumerator is disposed.
-The repository caches pack indexes, verified commit metadata, encoded
-trees and blobs up to 64 KiB by ID. The commit, tree and small blob caches
-each have a 4 MiB budget. A cached snapshot may outlive its storage file.
+The repository caches pack indexes and verified objects by ID. Commits,
+encoded trees and small blobs (up to 64 KiB) each have a 4 MiB cache.
+Annotated tags have a 1 MiB cache. A snapshot may outlive its storage file.
 Use `ReadObject` to check the current stored bytes. Reopen after changing the
 repository configuration or storage format.
 

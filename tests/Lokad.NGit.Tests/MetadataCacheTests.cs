@@ -45,6 +45,24 @@ public sealed class MetadataCacheTests
         Assert.Throws<OperationCanceledException>(() => repo.ReadTree(commit.TreeId, cancelled));
     }
 
+    [Fact]
+    public void PeelReusesVerifiedMetadataButResolvesTheTagNameAgain()
+    {
+        using var fixture = new ReaderFixture(false, packed: false);
+        var reader = Repository.Open(fixture.DirectoryPath);
+        var release = reader.ReadCommit(reader.ResolveCommit("v1"));
+        foreach (var id in new[] { fixture.TagId, fixture.TaggedCommitId })
+            File.Delete(Path.Combine(fixture.DirectoryPath, "objects", id[..2], id[2..]));
+        Assert.Equal(release.Id, reader.ResolveCommit("v1"));
+        Assert.Equal(release.TreeId, reader.Resolve("v1^{tree}"));
+        var tag = ObjectId.Parse(fixture.TagId);
+        Assert.Equal(release.Id, reader.ReadTag(tag).TargetId);
+        Assert.Throws<GitObjectNotFoundException>(() => reader.ReadObject(tag));
+        Assert.Throws<OperationCanceledException>(() => reader.ReadTag(tag, new CancellationToken(true)));
+        File.WriteAllText(Path.Combine(fixture.DirectoryPath, "refs", "tags", "v1"), fixture.TipId);
+        Assert.Equal(fixture.TipId, reader.ResolveCommit("v1").ToString());
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

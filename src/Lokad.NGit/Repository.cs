@@ -11,6 +11,7 @@ public sealed partial class Repository
     private readonly LooseStore _loose;
     private readonly PackStore _packs;
     private readonly MetadataCache<GitCommit> _commits = new(4 * 1024 * 1024);
+    private readonly MetadataCache<GitTag> _tags = new(1024 * 1024);
     private readonly MetadataCache<byte[]> _trees = new(4 * 1024 * 1024);
     private readonly MetadataCache<byte[]> _blobs = new(4 * 1024 * 1024);
 
@@ -94,8 +95,18 @@ public sealed partial class Repository
     /// <summary>Decodes one annotated tag without following its target.</summary>
     public GitTag ReadTag(ObjectId id, CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (_tags.Find(id) is { } cached) return cached;
         using var obj = ReadObject(id, cancellationToken);
-        return new GitTag(id, Metadata(obj, GitObjectKind.Tag, cancellationToken));
+        return ParseTag(obj, cancellationToken);
+    }
+
+    private GitTag ParseTag(GitObject obj, CancellationToken token)
+    {
+        var data = Metadata(obj, GitObjectKind.Tag, token);
+        var tag = new GitTag(obj.Id, data);
+        _tags.Remember(obj.Id, tag, 512 + 3 * data.Length);
+        return tag;
     }
 
     private static byte[] Metadata(GitObject obj, GitObjectKind expected, CancellationToken token)
@@ -214,23 +225,31 @@ public sealed partial class Repository
     {
         GitObjectKind? declared = null;
         GitTag? outer = null;
+        using var cursor = new PackStore.Cursor(_packs);
         for (int depth = 0; depth < 128; depth++)
         {
-            using var obj = ReadObject(id, token);
-            if (declared.HasValue && obj.Kind != declared.Value)
+            token.ThrowIfCancellationRequested();
+            // The ref was resolved for this query. Only immutable objects
+            // addressed by their full IDs can be reused across queries.
+            var commit = _commits.Find(id);
+            var tag = commit is null ? _tags.Find(id) : null;
+            using var obj = commit is null && tag is null ? ReadObject(id, token, cursor) : null;
+            var kind = obj?.Kind ?? (commit is null ? GitObjectKind.Tag : GitObjectKind.Commit);
+            if (declared.HasValue && kind != declared.Value)
                 throw new InvalidDataException("Object type disagrees with referring object.");
-            if (obj.Kind == target || (target == null && obj.Kind != GitObjectKind.Tag))
-                return (id, obj.Kind, outer);
-            if (obj.Kind == GitObjectKind.Tag)
+            if (kind == target || (target == null && kind != GitObjectKind.Tag))
+                return (id, kind, outer);
+            if (kind == GitObjectKind.Tag)
             {
-                var tag = new GitTag(id, Metadata(obj, GitObjectKind.Tag, token));
+                tag ??= ParseTag(obj!, token);
                 outer ??= tag;
                 id = tag.TargetId;
                 declared = tag.TargetKind;
             }
-            else if (obj.Kind == GitObjectKind.Commit && target == GitObjectKind.Tree)
+            else if (kind == GitObjectKind.Commit && target == GitObjectKind.Tree)
             {
-                id = new GitCommit(id, Metadata(obj, GitObjectKind.Commit, token)).TreeId;
+                commit ??= new GitCommit(id, Metadata(obj!, GitObjectKind.Commit, token));
+                id = commit.TreeId;
                 declared = GitObjectKind.Tree;
             }
             else
