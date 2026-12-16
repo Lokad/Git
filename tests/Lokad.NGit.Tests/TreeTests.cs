@@ -55,6 +55,22 @@ public sealed class TreeTests
     }
 
     [Fact]
+    public void EqualRootsCheckBothCommitsWithoutOpeningTheTree()
+    {
+        using var fixture = new ReaderFixture(false, false);
+        var repo = Repository.Open(fixture.DirectoryPath);
+        var missing = new string('1', 40);
+        var before = Commit(fixture, missing);
+        var after = ObjectId.Parse(fixture.WriteLoose("commit", Encoding.UTF8.GetBytes($"tree {missing}\n" +
+            $"parent {before}\nauthor A <a> 2 +0000\ncommitter B <b> 2 +0000\n\nempty change\n")));
+        Assert.Empty(repo.Compare(before, after));
+        Assert.Empty(repo.Compare(after, before));
+        var absent = ObjectId.Parse(missing);
+        Assert.Throws<GitObjectNotFoundException>(() => repo.Compare(before, absent).ToArray());
+        Assert.Throws<GitObjectNotFoundException>(() => repo.Compare(absent, absent).ToArray());
+    }
+
+    [Fact]
     public void SkipsEqualSubtreesAndDoesNotReadBlobsDuringPathQueries()
     {
         using var fixture = new ReaderFixture(false, false);

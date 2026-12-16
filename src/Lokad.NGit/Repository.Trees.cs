@@ -151,12 +151,13 @@ public sealed partial class Repository
     {
         var before = ReadCommit(oldCommitId, cancellationToken).TreeId;
         var after = ReadCommit(newCommitId, cancellationToken).TreeId;
-        return WalkTrees(before, after, cancellationToken);
+        // An unchanged root needs no traversal state, even for two
+        // different commits. Both commit IDs have already been checked.
+        return before == after ? [] : WalkTrees(before, after, cancellationToken);
     }
 
     private IEnumerable<GitChange> WalkTrees(ObjectId? before, ObjectId after, CancellationToken token)
     {
-        if (before == after) yield break;
         using var cursor = new PackStore.Cursor(_packs);
         var stack = new Stack<DirectoryPair>();
         byte[] prefix = [];
