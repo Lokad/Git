@@ -26,6 +26,7 @@
     <GeneratePackageOnBuild>false</GeneratePackageOnBuild>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="Lokad.NGit.Tests" />
     <None Include="../../LICENSE.txt;../../README.md;../../CHANGELOG.md;../../icon.png" Pack="true" PackagePath="/" Visible="false" />
   </ItemGroup>
 </Project>
