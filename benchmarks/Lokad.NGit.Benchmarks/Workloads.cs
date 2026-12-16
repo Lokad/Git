@@ -1,0 +1,128 @@
+using System.Security.Cryptography;
+using System.Text;
+using Lokad.NGit.Fixtures;
+
+namespace Lokad.NGit.Benchmarks;
+
+// Generate objects and expected results together. The fixture owns the directory
+// so a failed preflight also cleans up all packs.
+internal sealed class Workloads(ReaderFixture fixture, bool sha256 = false, int seed = 1729)
+{
+    private readonly List<(string Id, string Type, byte[] Data)> _rows = [];
+    private readonly Random _random = new(seed);
+    internal string DirectoryPath => fixture.DirectoryPath;
+    private string Packs => Path.Combine(DirectoryPath, "objects", "pack");
+
+    private ObjectId Add(string type, byte[] data)
+    {
+        byte[] raw = [.. Encoding.ASCII.GetBytes(FormattableString.Invariant($"{type} {data.Length}\0")), .. data];
+        var id = new ObjectId(sha256 ? SHA256.HashData(raw) : SHA1.HashData(raw));
+        _rows.Add((id.ToString(), type, data));
+        return id;
+    }
+
+    private ObjectId Tree(IEnumerable<(string Entry, ObjectId Id)> items)
+    {
+        using var buffer = new MemoryStream();
+        foreach (var (entry, id) in items)
+        {
+            buffer.Write(Encoding.UTF8.GetBytes(entry));
+            buffer.WriteByte(0);
+            buffer.Write(Convert.FromHexString(id.ToString()));
+        }
+        return Add("tree", buffer.ToArray());
+    }
+
+    private ObjectId Commit(ObjectId tree, int index, params ObjectId[] parents)
+    {
+        var links = string.Concat(parents.Select(p => $"parent {p}\n"));
+        int author = _random.Next(32);
+        var identity = FormattableString.Invariant($"Contributor {author} <dev{author}@example.org> {1700000000 + index * 30} +0000\n");
+        var message = FormattableString.Invariant($"Update module {index % 17} (#{index})\n");
+        if (index % 12 == 0) message += "\n" + new string('x', _random.Next(200, 2000)) + "\n";
+        return Add("commit", Encoding.UTF8.GetBytes($"tree {tree}\n{links}author {identity}committer {identity}\n{message}"));
+    }
+
+    private void Publish(ObjectId tip)
+    {
+        PackFixture.Write(Packs, sha256, _rows);
+        File.WriteAllText(Path.Combine(DirectoryPath, "refs", "heads", "main"), tip + "\n");
+    }
+
+    internal ObjectId[] Graph(int count, bool merges)
+    {
+        // Every tenth commit merges two branches forked three commits earlier.
+        // Unique increasing dates give a known order for both traversals.
+        var ids = new ObjectId[count];
+        for (int i = 0; i < count; i++)
+        {
+            var blob = Add("blob", Encoding.UTF8.GetBytes(FormattableString.Invariant($"version = {i}\n")));
+            var tree = Tree([("100644 version", blob)]);
+            ids[i] = i == 0 ? Commit(tree, i) :
+                merges && i % 10 == 9 ? Commit(tree, i, ids[i - 1], ids[i - 2]) :
+                Commit(tree, i, ids[i - (merges && i % 10 == 8 ? 2 : 1)]);
+        }
+        Publish(ids[^1]);
+        var repo = Repository.Open(DirectoryPath);
+        var expected = ids.Reverse();
+        if (!repo.WalkHistory(ids[^1]).Select(c => c.Id).SequenceEqual(expected) ||
+            !repo.WalkHistory(ids[^1], GitHistoryOrder.Topological).Select(c => c.Id).SequenceEqual(expected) ||
+            !repo.WalkRange(ids[^11], ids[^1]).Select(c => c.Id).SequenceEqual(expected.Take(10)) ||
+            !repo.MergeBases(ids[^2], ids[^3]).SequenceEqual([ids[merges ? ^4 : ^3]]))
+            throw new InvalidDataException("Unexpected history order, range or merge base.");
+        return ids;
+    }
+
+    internal (ObjectId Tip, ObjectId Previous, GitPath[] Paths) DirectoryTree(int width, int distinct)
+    {
+        var entries = Enumerable.Range(0, width).Select(i =>
+            (Entry: FormattableString.Invariant($"100644 file{i:D5}.txt"),
+             Id: Add("blob", Encoding.UTF8.GetBytes(FormattableString.Invariant($"line {i}\n"))))).ToArray();
+        var previous = Commit(Tree(entries), 0);
+        // Scattered content and executable-bit changes.
+        for (int i = 0; i < width; i += 100)
+            entries[i] = i % 200 == 0 ? (entries[i].Entry, entries[i + 1].Id) :
+                ("100755" + entries[i].Entry[6..], entries[i].Id);
+        var tip = Commit(Tree(entries), 1, previous);
+        Publish(tip);
+        var order = Enumerable.Range(0, width).ToArray();
+        _random.Shuffle(order);
+        var paths = order.Take(distinct).Select(i => new GitPath(entries[i].Entry[7..])).ToArray();
+        var repo = Repository.Open(DirectoryPath);
+        if (!repo.EnumerateFiles(tip).Select(e => e.Id).SequenceEqual(entries.Select(e => e.Id)) ||
+            !repo.Compare(previous, tip).Select(e => e.Path.ToString()).SequenceEqual(
+                entries.Where((_, i) => i % 100 == 0).Select(e => e.Entry[7..])) ||
+            repo.Compare(tip, tip).Any() || repo.FindEntry(tip, new GitPath("file09999.zz")) != null)
+            throw new InvalidDataException("Unexpected tree contents or diff.");
+        for (int i = 0; i < paths.Length; i++)
+            if (repo.FindEntry(tip, paths[i])?.Id != entries[order[i]].Id)
+                throw new InvalidDataException("Unexpected rotating lookup result.");
+        return (tip, previous, paths);
+    }
+
+    internal ObjectId[] Storage(int packCount, int count = 512)
+    {
+        // Identical objects across layouts. Each of the 64 requests selects
+        // a different group of eight entries, shuffled before any timing.
+        var rows = Enumerable.Range(0, count).Select(_ =>
+        {
+            var data = new byte[2048];
+            _random.NextBytes(data);
+            return PackFixture.Blob(data, sha256);
+        }).ToArray();
+        foreach (var chunk in rows.Chunk(count / packCount))
+            PackFixture.Write(Packs, sha256, chunk);
+        var indices = Enumerable.Range(0, count / 8).Select(i => i * 8).ToArray();
+        _random.Shuffle(indices);
+        var repo = Repository.Open(DirectoryPath);
+        foreach (int i in indices)
+        {
+            using var obj = repo.ReadObject(ObjectId.Parse(rows[i].Id));
+            using var buffer = new MemoryStream();
+            obj.Content.CopyTo(buffer);
+            if (!buffer.ToArray().AsSpan().SequenceEqual(rows[i].Data))
+                throw new InvalidDataException("Unexpected object bytes.");
+        }
+        return indices.Select(i => ObjectId.Parse(rows[i].Id)).ToArray();
+    }
+}

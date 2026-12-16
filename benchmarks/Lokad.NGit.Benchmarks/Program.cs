@@ -15,6 +15,15 @@ if (args is ["--smoke"])
 {
     LibGit2Comparison.VerifyReferences();
     foreach (bool sha256 in new[] { false, true })
+    {
+        using (var graph = new Lokad.NGit.Fixtures.ReaderFixture(sha256, false, empty: true))
+            new Workloads(graph, sha256).Graph(100, merges: true);
+        using (var tree = new Lokad.NGit.Fixtures.ReaderFixture(sha256, false, empty: true))
+            new Workloads(tree, sha256).DirectoryTree(200, 80);
+        using (var objects = new Lokad.NGit.Fixtures.ReaderFixture(sha256, false, empty: true))
+            new Workloads(objects, sha256).Storage(8, 64);
+    }
+    foreach (bool sha256 in new[] { false, true })
     foreach (bool packed in new[] { false, true })
     {
         var reader = new ReaderBenchmarks { Sha256 = sha256, Packed = packed };

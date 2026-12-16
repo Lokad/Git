@@ -109,3 +109,27 @@ takes place during setup. Use `--filter 'git-*,history-Walk-fresh'` with
 patterns to `--list` and the timed run. Listing needs neither Git nor the
 adapter. The summary rejects missing, duplicate, unexpected, unverified
 or incomplete cases. It reports medians and the middle nine paired ratios.
+
+## Scaling cases
+
+The generator uses seed 1729. Each series is **one operation** and writes
+the entire ordered sequence into a preallocated destination. The same
+sequence repeats during calibration and measurement. Native failure codes
+and managed exception types must match the requested missing-object and
+missing-path outcomes. A successful empty diff has zero output bytes.
+
+- `graph` compares `WalkHistory` and `WalkRange` with libgit2's revwalk on
+  10,000 commits. There are linear histories and histories with a merge
+  every ten commits. Both use distinct increasing dates, varied messages
+  and a different tree per commit. Compare the first 100, a full walk
+  (200,000 output bytes), the last 100 by two-dot range and a topological
+  walk with time as the tiebreaker. NGit returns decoded commits while
+  revwalk yields IDs. Keep this separate from the object API `Walk`.
+- `trees` checks first, middle and last reads from fresh opens, a warm
+  miss and 3,000 shuffled distinct paths among 10,000 files. This exceeds
+  the reader's 2,048-entry path limit. Compare an equal root with 100
+  scattered changes alternating between content and executable bits.
+- `storage` splits the same 512 high-entropy 2 KiB blobs over 1, 8 or
+  64 packs. Read 64 shuffled objects with `ReadObject` and `git_odb_read`,
+  copying all 128 KiB. A separate query requests an absent ID. The
+  implementations differ in raw object caching and verification.

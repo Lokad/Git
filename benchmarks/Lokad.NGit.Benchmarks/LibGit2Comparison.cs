@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Text;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using Lokad.NGit.Fixtures;
@@ -9,7 +10,8 @@ namespace Lokad.NGit.Benchmarks;
 internal static partial class LibGit2Comparison
 {
     // Keep in sync with benchmarks/libgit2/reader.c.
-    private enum Query { Open, Commit, Find, Diff, Walk, Blob, Release, Reference, Resolve, Endpoints, ReleasePair, EndpointPair }
+    private enum Query { Open, Commit, Find, Diff, Walk, Blob, Release, Reference, Resolve, Endpoints,
+        History, Range, Topological, Paths, MissingPath, Equal, RawSeries, Missing, ReleasePair, EndpointPair }
 
     [DllImport("ngitbench")]
     private static extern int ngit_init(out int major, out int minor, out int patch);
@@ -21,7 +23,7 @@ internal static partial class LibGit2Comparison
     private static extern void ngit_close(nint repo);
     [DllImport("ngitbench")]
     private static extern int ngit_run(nint warm, string directory, Query query, string tip, string previous,
-        string path, [Out] byte[] buffer, int capacity, int count);
+        byte[] input, int limit, [Out] byte[] buffer, int capacity, int count);
 
     internal static int Run(string[] args)
     {
@@ -49,7 +51,8 @@ internal static partial class LibGit2Comparison
         finally { ngit_shutdown(); }
     }
 
-    private static void Compare(Case item, string directory, ObjectId tip, ObjectId previous, bool smoke)
+    private static void Compare(Case item, string directory, ObjectId tip, ObjectId previous, bool smoke,
+        GitPath[]? paths = null, ObjectId[]? ids = null)
     {
         string label = item.Label;
         bool fresh = item.Fresh;
@@ -57,6 +60,18 @@ internal static partial class LibGit2Comparison
         string tipHex = tip.ToString(), baseHex = previous.ToString(), file = item.Argument;
         var path = file.Length == 0 ? default : new GitPath(file);
         if (query == Query.Resolve) file += "^{commit}";
+        var input = query switch
+        {
+            Query.Paths => paths!.SelectMany(p => p.Bytes.ToArray().Append((byte)0)).ToArray(),
+            Query.RawSeries => ids!.SelectMany(id => Convert.FromHexString(id.ToString())).ToArray(),
+            _ => Encoding.UTF8.GetBytes(file + "\0")
+        };
+        int limit = query switch
+        {
+            Query.Paths => paths!.Length,
+            Query.RawSeries => ids!.Length,
+            _ => item.Limit
+        };
         var warm = fresh ? null : Repository.Open(directory);
         var native = fresh ? 0 : ngit_open(directory);
         if (!fresh && native == 0) throw new InvalidOperationException($"libgit2 failed to open {label}.");
@@ -67,7 +82,7 @@ internal static partial class LibGit2Comparison
             {
                 int length = 0;
                 for (int i = 0; i < count; i++)
-                    length = Execute(warm ?? Repository.Open(directory), query, tip, previous, path, item.Argument, buffer);
+                    length = Execute(warm ?? Repository.Open(directory), item, tip, previous, path, buffer, paths, ids);
                 return length;
             }
 
@@ -79,7 +94,7 @@ internal static partial class LibGit2Comparison
                 _ => query
             };
             int Native(int count) =>
-                ngit_run(native, directory, nativeQuery, tipHex, baseHex, file, buffer, buffer.Length, count);
+                ngit_run(native, directory, nativeQuery, tipHex, baseHex, input, limit, buffer, buffer.Length, count);
 
             int size = Managed(1);
             byte[] expected = buffer[..size];
@@ -134,8 +149,11 @@ internal static partial class LibGit2Comparison
 
     private readonly record struct Sample(double Nanoseconds, double Bytes);
 
-    private static int Execute(Repository repo, Query query, ObjectId tip, ObjectId previous, GitPath path, string argument, byte[] buffer)
+    private static int Execute(Repository repo, Case item, ObjectId tip, ObjectId previous, GitPath path,
+        byte[] buffer, GitPath[]? paths, ObjectId[]? ids)
     {
+        var query = item.Query;
+        string argument = item.Argument;
         int position = 0;
         switch (query)
         {
@@ -147,6 +165,41 @@ internal static partial class LibGit2Comparison
                 break;
             case Query.Find:
                 Id(repo.FindEntry(tip, path)!.Value.Id);
+                break;
+            case Query.History:
+            case Query.Topological:
+            case Query.Range:
+                var commits = query == Query.Range ? repo.WalkRange(previous, tip) :
+                    repo.WalkHistory(tip, query == Query.History ? GitHistoryOrder.Time : GitHistoryOrder.Topological);
+                foreach (var value in commits.Take(item.Limit))
+                    Id(value.Id);
+                break;
+            case Query.Paths:
+                foreach (var name in paths!)
+                    Id(repo.FindEntry(tip, name)!.Value.Id);
+                break;
+            case Query.MissingPath:
+                if (repo.FindEntry(tip, path) != null) throw new InvalidDataException("Expected a path miss.");
+                buffer[position++] = 0;
+                break;
+            case Query.Equal:
+                Diff(tip, tip);
+                break;
+            case Query.RawSeries:
+                foreach (var value in ids!)
+                {
+                    using var obj = repo.ReadObject(value);
+                    obj.Content.ReadExactly(buffer.AsSpan(position, checked((int)obj.Length)));
+                    position += (int)obj.Length;
+                }
+                break;
+            case Query.Missing:
+                try
+                {
+                    using var unexpected = repo.ReadObject(tip);
+                    throw new InvalidDataException("Missing object was found.");
+                }
+                catch (GitObjectNotFoundException ex) when (ex.Id == tip) { buffer[position++] = 0; }
                 break;
             case Query.Diff:
                 Diff(previous, tip);

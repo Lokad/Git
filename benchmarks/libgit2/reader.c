@@ -92,7 +92,60 @@ static int file(output *out, git_repository *repo, git_commit *commit, const cha
 }
 
 // Matches LibGit2Comparison.Query. All queries return the same byte layout as the managed reader.
-enum query { OPEN, COMMIT, FIND, DIFF, WALK, BLOB, RELEASE, REFERENCE, RESOLVE, ENDPOINTS };
+enum query { OPEN, COMMIT, FIND, DIFF, WALK, BLOB, RELEASE, REFERENCE, RESOLVE, ENDPOINTS,
+             HISTORY, RANGE, TOPOLOGICAL, PATHS, MISSING_PATH, EQUAL, RAW_SERIES, MISSING };
+
+static int history(output *out, git_repository *repo, enum query query,
+                   const git_oid *tip, const git_oid *base, int limit)
+{
+    git_revwalk *walker = NULL;
+    unsigned order = GIT_SORT_TIME | (query == TOPOLOGICAL ? GIT_SORT_TOPOLOGICAL : 0);
+    int status = git_revwalk_new(&walker, repo) || git_revwalk_sorting(walker, order) ||
+                 git_revwalk_push(walker, tip) || (query == RANGE && git_revwalk_hide(walker, base));
+    while (!status && limit-- > 0) {
+        git_oid id;
+        status = git_revwalk_next(&id, walker);
+        if (!status)
+            status = oid(out, &id);
+    }
+    git_revwalk_free(walker);
+    return status == GIT_ITEROVER ? 0 : status;
+}
+
+static int raw_series(output *out, git_repository *repo, const char *input, int count,
+                      const git_oid *missing)
+{
+    git_odb *db = NULL;
+    if (git_repository_odb(&db, repo))
+        return -1;
+    int status = 0;
+    for (int i = 0; i < count && !status; ++i) {
+        git_oid id;
+        git_odb_object *object = NULL;
+        if (!missing)
+            git_oid_fromraw(&id, (const unsigned char *)input + (size_t)i * GIT_OID_SHA1_SIZE);
+        status = git_odb_read(&object, db, missing ? missing : &id);
+        if (missing)
+            status = status == GIT_ENOTFOUND ? append(out, "\0", 1) : -1;
+        else if (!status)
+            status = append(out, git_odb_object_data(object), git_odb_object_size(object));
+        git_odb_object_free(object);
+    }
+    git_odb_free(db);
+    return status;
+}
+
+static int path_miss(output *out, git_commit *commit, const char *path)
+{
+    git_tree *tree = NULL;
+    git_tree_entry *entry = NULL;
+    if (git_commit_tree(&tree, commit))
+        return -1;
+    int status = git_tree_entry_bypath(&entry, tree, path);
+    git_tree_entry_free(entry);
+    git_tree_free(tree);
+    return status == GIT_ENOTFOUND ? append(out, "\0", 1) : -1;
+}
 
 static int reference(output *out, git_repository *repo, const char *name)
 {
@@ -111,7 +164,7 @@ static int reference(output *out, git_repository *repo, const char *name)
 }
 
 static int query_once(output *out, git_repository *repo, enum query query,
-                      const git_oid *tip, const git_oid *base, const char *path)
+                      const git_oid *tip, const git_oid *base, const char *path, int limit)
 {
     git_commit *a = NULL, *b = NULL;
     git_object *tag = NULL, *head = NULL;
@@ -127,6 +180,29 @@ static int query_once(output *out, git_repository *repo, enum query query,
     case FIND:
         result = git_commit_lookup(&b, repo, tip) || file(out, repo, b, path, 0);
         break;
+    case HISTORY:
+    case RANGE:
+    case TOPOLOGICAL:
+        return history(out, repo, query, tip, base, limit);
+    case PATHS:
+        result = 0;
+        for (int i = 0; i < limit && !result; ++i) {
+            git_commit *commit = NULL;
+            result = git_commit_lookup(&commit, repo, tip) || file(out, repo, commit, path, 0);
+            git_commit_free(commit);
+            path += strlen(path) + 1;
+        }
+        return result;
+    case MISSING_PATH:
+        result = git_commit_lookup(&b, repo, tip) || path_miss(out, b, path);
+        break;
+    case RAW_SERIES:
+        return raw_series(out, repo, path, limit, NULL);
+    case MISSING:
+        return raw_series(out, repo, path, 1, tip);
+    case EQUAL:
+        base = tip;
+        /* fall through */
     case DIFF:
         result = git_commit_lookup(&a, repo, base) || git_commit_lookup(&b, repo, tip) ||
                  diff(out, repo, a, b);
@@ -186,7 +262,7 @@ void ngit_close(git_repository *repo)
 }
 
 int ngit_run(git_repository *warm, const char *directory, enum query query,
-             const char *tip_hex, const char *base_hex, const char *path,
+             const char *tip_hex, const char *base_hex, const char *path, int limit,
              unsigned char *buffer, int capacity, int count)
 {
     git_oid tip, base;
@@ -196,7 +272,7 @@ int ngit_run(git_repository *warm, const char *directory, enum query query,
     for (int i = 0; i < count; ++i) {
         out.used = 0;
         git_repository *repo = warm ? warm : ngit_open(directory);
-        int failed = !repo || query_once(&out, repo, query, &tip, &base, path);
+        int failed = !repo || query_once(&out, repo, query, &tip, &base, path, limit);
         if (failed) {
             const git_error *error = git_error_last();
             fprintf(stderr, "libgit2 query %d failed: %s\n", query, error ? error->message : "invalid output");

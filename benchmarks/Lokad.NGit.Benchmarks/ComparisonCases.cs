@@ -6,7 +6,7 @@ namespace Lokad.NGit.Benchmarks;
 internal static partial class LibGit2Comparison
 {
     private sealed record Case(string Suite, string Fixture, string Name, Query Query,
-        bool Fresh = false, string Argument = "", int Capacity = 32768)
+        bool Fresh = false, string Argument = "", int Capacity = 32768, int Limit = int.MaxValue)
     {
         internal string Label => $"{Name}-{Query}-{(Fresh ? "fresh" : "warm")}";
     }
@@ -52,6 +52,28 @@ internal static partial class LibGit2Comparison
             yield return new("refs", layout, layout, Query.Endpoints);
             yield return new("refs", layout, layout, Query.EndpointPair);
         }
+
+        foreach (var layout in new[] { "linear10000", "merge10000" })
+        {
+            yield return new("graph", layout, layout, Query.History, true, Capacity: 200000);
+            yield return new("graph", layout, layout + "-100", Query.History, true, Limit: 100);
+            yield return new("graph", layout, layout, Query.Range, true);
+            if (layout == "merge10000")
+                yield return new("graph", layout, layout, Query.Topological, true, Capacity: 200000);
+        }
+        foreach (var layout in new[] { "packs1", "packs8", "packs64" })
+        {
+            yield return new("storage", layout, layout, Query.RawSeries, Capacity: 64 * 2048);
+            yield return new("storage", layout, layout, Query.Missing);
+        }
+        const string tree = "tree10000";
+        yield return new("trees", tree, tree + "-first", Query.Find, true, "file00000.txt");
+        yield return new("trees", tree, tree + "-middle", Query.Find, true, "file05000.txt");
+        yield return new("trees", tree, tree + "-last", Query.Find, true, "file09999.txt");
+        yield return new("trees", tree, tree, Query.MissingPath, Argument: "file09999.zz");
+        yield return new("trees", tree, tree + "-3000", Query.Paths, Capacity: 3000 * 20);
+        yield return new("trees", tree, tree + "-scattered", Query.Diff);
+        yield return new("trees", tree, tree + "-equal", Query.Equal);
     }
 
     private static Case[] Select(string[] args)
@@ -92,6 +114,32 @@ internal static partial class LibGit2Comparison
 
                 switch (group.First().Suite)
                 {
+                    case "graph":
+                    case "trees":
+                    case "storage":
+                        using (var fixture = new ReaderFixture(false, false, empty: true))
+                        {
+                            var workloads = new Workloads(fixture);
+                            if (group.Key == "tree10000")
+                            {
+                                var tree = workloads.DirectoryTree(10000, 3000);
+                                foreach (var item in group)
+                                    Compare(item, workloads.DirectoryPath, tree.Tip, tree.Previous, smoke, tree.Paths);
+                            }
+                            else if (group.Key.StartsWith("packs", StringComparison.Ordinal))
+                            {
+                                var ids = workloads.Storage(int.Parse(group.Key.AsSpan(5)));
+                                var missing = ObjectId.Parse(new string('1', 40));
+                                foreach (var item in group)
+                                    Compare(item, workloads.DirectoryPath, missing, ids[0], smoke, ids: ids);
+                            }
+                            else
+                            {
+                                var commits = workloads.Graph(10000, group.Key == "merge10000");
+                                Check(workloads.DirectoryPath, commits[^1], commits[^101]);
+                            }
+                        }
+                        break;
                     case "refs":
                         using (var fixture = new ReaderFixture(false, true))
                         {
