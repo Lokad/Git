@@ -6,7 +6,7 @@ namespace Lokad.NGit.Benchmarks;
 
 // Generate objects and expected results together. The fixture owns the directory
 // so a failed preflight also cleans up all packs.
-internal sealed class Workloads(ReaderFixture fixture, bool sha256 = false, int seed = 1729)
+internal sealed partial class Workloads(ReaderFixture fixture, bool sha256 = false, int seed = 1729)
 {
     private readonly List<(string Id, string Type, byte[] Data)> _rows = [];
     private readonly Random _random = new(seed);

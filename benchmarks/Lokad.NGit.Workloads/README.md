@@ -1,0 +1,66 @@
+# Reader scenarios
+
+This executable measures individual managed requests on .NET 10 and 11.
+It has no package dependencies. For the separate native comparison, see
+[the libgit2 adapter](../libgit2/README.md).
+
+From the repository root, build Release once. Check reduced inputs with
+`--smoke` before measuring. The offline checks do not use Git or collect
+timings. Use a quiet machine for measurements.
+
+```sh
+dotnet restore Lokad.NGit.slnx --locked-mode
+dotnet build Lokad.NGit.slnx -c Release --no-restore
+mkdir -p tmp/scenarios
+app=benchmarks/Lokad.NGit.Workloads/bin/Release/net11.0/Lokad.NGit.Workloads.dll
+dotnet "$app" --smoke
+dotnet "$app" --sha256 --smoke
+dotnet "$app" > tmp/scenarios/default.csv
+dotnet "$app" --large --filter 'refs-*,graph-*' --samples 5 > tmp/scenarios/large.csv
+dotnet "$app" --parallel --samples 2000 > tmp/scenarios/workers.csv
+```
+
+Change `net11.0` to `net10.0` to compare runtimes. Use `--sha256` for the
+other object format and `--seed` for a different deterministic input.
+The default seed is 1729. Put private output under ignored `tmp/`.
+Specify a comma-separated case-sensitive `--filter` on workload names.
+
+| Workload | Request and controls |
+| --- | --- |
+| `release-replay` | Read 64 reports on one repository with a 10,000-commit merge history. Publish a pack, update main and move the annotated v1 every eighth request. Each update adds a release, a bump, a rename, a revert and a merge. Alternate tag targets between release and revert. Resolve both names separately, describe the tip, exclude merges from the two-dot range, diff each remaining commit and find the start of the current version run. The caller caches version text by blob ID across requests. |
+| `tags-10`, `tags-1000` | Describe the tip and enumerate merged tags matching a glob. Include nested annotations, a second tag on the same commit and an unreachable tag. |
+| `open-*` | Discover a bare repo, nested directory, gitfile or linked checkout. |
+| `payload-*` | Verify a packed blob and copy every byte. Sweep payload sizes around 47 bytes (55 canonical SHA-1 bytes), 8 KiB, 16 KiB, 64 KiB and the 1 MiB scratch spill. Check the actual stream type. |
+| `compressed-*`, `pack-*` | Open a fresh repository and copy a blob. Generate and check the exact compressed member length around 16 KiB or the exact whole pack length around 64 KiB. |
+| `seek-*` | Read the first and last 64 bytes on a warm repository. Cross the blob cache limit and the spill limit. |
+| `--large` | Add `graph-100000` (300,000 objects, full merge walk from fresh open) and `refs-100000` (remote lookup and full enumeration with a loose override). |
+| `--parallel` | Run the worker suite separately. Use 1, 2 and 4 dedicated threads reading either the same object or disjoint sets of 2 KiB blobs across eight packs. Compare one shared repository with one per worker. Give these runs a dedicated CPU set. |
+
+The default is 32 requests after three checked warmups. `--samples` controls
+this count, per worker in parallel runs. Replay always uses its fixed
+sequence, preflights every update, then resets the packs, reader and caller
+cache before measuring. Publication, result checks and output are outside
+each timed interval. Split request numbers divisible by eight from the
+unchanged requests. Use `--git` to cross-check each preflight release range
+and its paths against an installed Git. It runs only in the generated
+repository. For workers, the reported elapsed throughput includes checks,
+thread scheduling and barrier release. Each worker records latency and
+allocated bytes on its own thread, with checks outside its request timer.
+
+The CSV includes comment lines starting with `#`. Time is in nanoseconds.
+GC columns count process collections during each serial request. Working
+set is a process sample in bytes after the request, including the fixture
+and runtime. Use a fresh process and one filter for peak RSS. Omit tail
+percentiles for short sequences. Use at least 1,000 individual requests for
+latency distributions. Keep OS page caches warm.
+
+## Opt-in local snapshots
+
+`--snapshot /path/to/repository` needs Git and a trusted, complete repository.
+It checks the pinned first-parent walk and recursive tree against Git, including
+raw names, IDs and modes. It also checks up to 4,096 shuffled file lookups.
+The walk and enumeration include open. Path lookups use a warm reader.
+The command records local tip and pack IDs, counts, object size distributions
+and delta depth. Keep the entire output local. Compare identical manifests,
+and report only aggregate shapes. Use a separate input or seed for a final
+check after tuning. No repository path is required by CI.
