@@ -6,10 +6,10 @@ using Lokad.NGit.Fixtures;
 namespace Lokad.NGit.Benchmarks;
 
 // Opt-in, Linux only. The production library and ordinary benchmarks never load libgit2.
-internal static class LibGit2Comparison
+internal static partial class LibGit2Comparison
 {
     // Keep in sync with benchmarks/libgit2/reader.c.
-    private enum Query { Open, Commit, Find, Diff, Walk, Blob, Release, ReleasePair }
+    private enum Query { Open, Commit, Find, Diff, Walk, Blob, Release, Reference, Resolve, Endpoints, ReleasePair, EndpointPair }
 
     [DllImport("ngitbench")]
     private static extern int ngit_init(out int major, out int minor, out int patch);
@@ -23,8 +23,15 @@ internal static class LibGit2Comparison
     private static extern int ngit_run(nint warm, string directory, Query query, string tip, string previous,
         string path, [Out] byte[] buffer, int capacity, int count);
 
-    internal static int Run(bool smoke)
+    internal static int Run(string[] args)
     {
+        var cases = Select(args);
+        if (args.Contains("--list"))
+        {
+            foreach (var item in cases) Console.WriteLine(item.Label);
+            return 0;
+        }
+        bool smoke = args.Contains("--smoke");
         if (!OperatingSystem.IsLinux()) throw new PlatformNotSupportedException();
         CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
         if (ngit_init(out int major, out int minor, out int patch) != 0)
@@ -35,88 +42,46 @@ internal static class LibGit2Comparison
             if (!smoke)
                 Console.WriteLine("case,pair,first,ngit_count,libgit2_count,ngit_ns,libgit2_ns,ngit_B,ratio");
 
-            foreach (bool packed in new[] { false, true })
-            {
-                var reader = new ReaderBenchmarks { Packed = packed };
-                try
-                {
-                    reader.Setup();
-                    string layout = packed ? "packed" : "loose";
-                    var path = new GitPath(ReaderFixture.FilePath);
-                    void Check(Query query, bool fresh = false) =>
-                        Compare(layout, reader.DirectoryPath, reader.Tip, reader.Tagged, path, query, fresh, smoke);
-
-                    Check(Query.Open, fresh: true);
-                    Check(Query.Commit);
-                    Check(Query.Diff);
-                    Check(Query.Release);
-                    Check(Query.Release, fresh: true);
-                    Check(Query.ReleasePair);
-                    Check(Query.ReleasePair, fresh: true);
-                }
-                finally { reader.Cleanup(); }
-            }
-
-            var history = new HistoryBenchmarks();
-            try
-            {
-                history.Setup();
-                foreach (bool fresh in new[] { false, true })
-                {
-                    void Check(string name, Query query, GitPath path = default) =>
-                        Compare(name, history.DirectoryPath, history.Tip, history.Previous, path, query, fresh, smoke);
-
-                    Check("history", Query.Walk);
-                    Check("wide", Query.Find, history.Wide);
-                    Check("deep", Query.Find, history.Deep);
-                    Check("history", Query.Diff);
-                }
-            }
-            finally { history.Cleanup(); }
-
-            foreach (var layout in Enum.GetValues<BlobLayout>())
-            {
-                var blob = new BlobStreamBenchmarks { Layout = layout };
-                try
-                {
-                    blob.Setup();
-                    Compare(layout.ToString(), blob.DirectoryPath, blob.Id, blob.Id, default, Query.Blob, false, smoke);
-                    if (layout is BlobLayout.Delta32x4KiB or BlobLayout.Packed4KiB)
-                        Compare(layout.ToString(), blob.DirectoryPath, blob.Id, blob.Id, default, Query.Blob, true, smoke);
-                }
-                finally { blob.Cleanup(); }
-            }
+            Console.WriteLine($"# fixture v1, deterministic, {cases.Length} cases");
+            RunCases(cases, smoke);
             return 0;
         }
         finally { ngit_shutdown(); }
     }
 
-    private static void Compare(string name, string directory, ObjectId tip, ObjectId previous,
-        GitPath path, Query query, bool fresh, bool smoke)
+    private static void Compare(Case item, string directory, ObjectId tip, ObjectId previous, bool smoke)
     {
-        string label = $"{name}-{query}-{(fresh ? "fresh" : "warm")}";
-        string tipHex = tip.ToString(), baseHex = previous.ToString(), file = path.ToString();
+        string label = item.Label;
+        bool fresh = item.Fresh;
+        var query = item.Query;
+        string tipHex = tip.ToString(), baseHex = previous.ToString(), file = item.Argument;
+        var path = file.Length == 0 ? default : new GitPath(file);
+        if (query == Query.Resolve) file += "^{commit}";
         var warm = fresh ? null : Repository.Open(directory);
         var native = fresh ? 0 : ngit_open(directory);
         if (!fresh && native == 0) throw new InvalidOperationException($"libgit2 failed to open {label}.");
         try
         {
-            byte[] buffer = new byte[query == Query.Blob ? 8 * 1024 * 1024 : 32 * 1024];
+            byte[] buffer = new byte[item.Capacity];
             int Managed(int count)
             {
                 int length = 0;
                 for (int i = 0; i < count; i++)
-                    length = Execute(warm ?? Repository.Open(directory), query, tip, previous, path, buffer);
+                    length = Execute(warm ?? Repository.Open(directory), query, tip, previous, path, item.Argument, buffer);
                 return length;
             }
 
             // Both managed invocation styles have exactly the same native workload.
-            Query nativeQuery = query == Query.ReleasePair ? Query.Release : query;
+            Query nativeQuery = query switch
+            {
+                Query.ReleasePair => Query.Release,
+                Query.EndpointPair => Query.Endpoints,
+                _ => query
+            };
             int Native(int count) =>
                 ngit_run(native, directory, nativeQuery, tipHex, baseHex, file, buffer, buffer.Length, count);
 
             int size = Managed(1);
-            if (size == 0) throw new InvalidOperationException($"Empty result for {label}.");
             byte[] expected = buffer[..size];
             void Validate(int actual)
             {
@@ -169,7 +134,7 @@ internal static class LibGit2Comparison
 
     private readonly record struct Sample(double Nanoseconds, double Bytes);
 
-    private static int Execute(Repository repo, Query query, ObjectId tip, ObjectId previous, GitPath path, byte[] buffer)
+    private static int Execute(Repository repo, Query query, ObjectId tip, ObjectId previous, GitPath path, string argument, byte[] buffer)
     {
         int position = 0;
         switch (query)
@@ -192,13 +157,27 @@ internal static class LibGit2Comparison
             case Query.Blob:
                 Copy(repo.OpenBlob(tip));
                 break;
+            case Query.Reference:
+                if (repo.FindReference(argument)?.Id is { } id)
+                {
+                    buffer[position++] = 1;
+                    Id(id);
+                }
+                else buffer[position++] = 0;
+                break;
+            case Query.Resolve:
+                Id(repo.ResolveCommit(argument));
+                break;
+            case Query.Endpoints:
+            case Query.EndpointPair:
             case Query.Release:
             case Query.ReleasePair:
-                var (release, head) = query == Query.ReleasePair
+                var (release, head) = query is Query.ReleasePair or Query.EndpointPair
                     ? repo.ReadCommitPair("v1", "main")
                     : (repo.ReadCommit(repo.ResolveCommit("v1")), repo.ReadCommit(repo.ResolveCommit("main")));
                 Commit(release);
                 Commit(head);
+                if (query is Query.Endpoints or Query.EndpointPair) break;
                 Copy(repo.OpenFile(head.Id, path));
                 Diff(release.Id, head.Id);
                 Walk(head.Id);

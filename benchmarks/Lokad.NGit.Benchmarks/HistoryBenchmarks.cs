@@ -19,6 +19,7 @@ public class HistoryBenchmarks
     internal string DirectoryPath => _fixture.DirectoryPath;
     internal ObjectId Tip => _tip;
     internal ObjectId Previous => _previous;
+    internal IReadOnlyList<ObjectId> Commits { get; private set; } = [];
     internal GitPath Wide => _wide;
     internal GitPath Deep => _deep;
 
@@ -44,6 +45,7 @@ public class HistoryBenchmarks
         // Each commit updates the version file until the final commit, which
         // changes only the last file in wide/ and leaves the deep tree intact.
         var commits = new ObjectId[CommitCount];
+        Commits = commits;
         for (int i = 0; i < commits.Length; i++)
         {
             bool last = i == commits.Length - 1;

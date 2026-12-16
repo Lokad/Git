@@ -92,7 +92,23 @@ static int file(output *out, git_repository *repo, git_commit *commit, const cha
 }
 
 // Matches LibGit2Comparison.Query. All queries return the same byte layout as the managed reader.
-enum query { OPEN, COMMIT, FIND, DIFF, WALK, BLOB, RELEASE };
+enum query { OPEN, COMMIT, FIND, DIFF, WALK, BLOB, RELEASE, REFERENCE, RESOLVE, ENDPOINTS };
+
+static int reference(output *out, git_repository *repo, const char *name)
+{
+    git_reference *ref = NULL;
+    int status = git_reference_dwim(&ref, repo, name);
+    if (status && status != GIT_ENOTFOUND)
+        return -1;
+    unsigned char found = status == 0;
+    int result = append(out, &found, 1);
+    if (found && !result) {
+        const git_oid *target = git_reference_target(ref);
+        result = target ? oid(out, target) : -1;
+    }
+    git_reference_free(ref);
+    return result;
+}
 
 static int query_once(output *out, git_repository *repo, enum query query,
                       const git_oid *tip, const git_oid *base, const char *path)
@@ -119,6 +135,13 @@ static int query_once(output *out, git_repository *repo, enum query query,
         return walk(out, repo, *tip);
     case BLOB:
         return blob(out, repo, tip);
+    case REFERENCE:
+        return reference(out, repo, path);
+    case RESOLVE:
+        result = git_revparse_single(&head, repo, path) || oid(out, git_object_id(head));
+        git_object_free(head);
+        return result;
+    case ENDPOINTS:
     case RELEASE:
         if (git_revparse_single(&tag, repo, "v1^{commit}") ||
             git_revparse_single(&head, repo, "main^{commit}")) {
@@ -128,9 +151,10 @@ static int query_once(output *out, git_repository *repo, enum query query,
         }
         a = (git_commit *)tag;
         b = (git_commit *)head;
-        result = commit_data(out, a) || commit_data(out, b) ||
-                 file(out, repo, b, path, 1) || diff(out, repo, a, b) ||
-                 walk(out, repo, *git_commit_id(b));
+        result = commit_data(out, a) || commit_data(out, b);
+        if (query == RELEASE && !result)
+            result = file(out, repo, b, path, 1) || diff(out, repo, a, b) ||
+                     walk(out, repo, *git_commit_id(b));
         break;
     default:
         return -1;

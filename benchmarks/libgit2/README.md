@@ -75,30 +75,37 @@ libgit2 exposes a contiguous blob buffer. The benchmark measures the total
 time to deliver the bytes. It does not measure native allocation or isolate
 the cost of hashing and temporary I/O.
 
-## Summarize a run
+## Select and check cases
 
-Use the following optional Python 3 snippet to reproduce the medians and
-middle nine ratios in the [comparison report](../../docs/libgit2-performance.md).
+The default `--suite baseline` runs the original 28 cases. Select `refs` for
+short and qualified branch and tag lookups, a loose override, a missing
+reference, known commit reads and separate versus paired endpoints. These
+fixtures have 10 and 10,000 names including remote branches. The lookup
+returns a presence byte followed by the direct ID on success. Resolution
+returns the peeled commit ID. Endpoint reads return both commit records.
+
+The `repack` suite requires an installed Git. It copies the generated history
+into three disposable repositories, then runs `git repack -adfF` with one
+thread. The level 1 and default-compression controls disable delta search.
+The third uses default compression and delta search. Setup checks the full
+object set, `git fsck --strict`, the ordered walk and the observed DEFLATE
+block types. The level 1 compressor can select different encodings on
+different systems. Use the same prepared packs for both builds.
 
 ```sh
-python3 - "$work/pairs.csv" <<'PYTHON'
-import csv, statistics, sys
-from collections import defaultdict
-
-cases = defaultdict(list)
-with open(sys.argv[1]) as source:
-    for row in csv.DictReader(line for line in source if not line.startswith("#")):
-        cases[row["case"]].append(row)
-if len(cases) != 28:
-    raise SystemExit("Expected 28 cases")
-print("case,ngit_us,libgit2_us,ngit_B,median_ratio,low,high")
-for case, rows in cases.items():
-    if [int(row["pair"]) for row in rows] != list(range(1, 12)):
-        raise SystemExit(f"Incomplete run for {case}")
-    def median(key):
-        return statistics.median(float(row[key]) for row in rows)
-    ratios = sorted(float(row["ratio"]) for row in rows)
-    print(case, median("ngit_ns") / 1000, median("libgit2_ns") / 1000,
-          median("ngit_B"), ratios[5], ratios[1], ratios[9], sep=",")
-PYTHON
+dotnet "$bin/Lokad.NGit.Benchmarks.dll" --prepare-packs "$work/packs"
+export NGIT_BENCH_PACKS="$work/packs"
+compare --suite all --list > "$work/selected.txt"
+compare --suite all --smoke
+compare --suite all > "$work/all.csv"
+compare --suite all --reverse > "$work/repeat.csv"
+python3 benchmarks/libgit2/summarize.py "$work/selected.txt" "$work/all.csv"
+python3 benchmarks/libgit2/summarize.py "$work/selected.txt" "$work/repeat.csv"
 ```
+
+Choose an empty export directory. Without `NGIT_BENCH_PACKS`, repacking
+takes place during setup. Use `--filter 'git-*,history-Walk-fresh'` with
+`--suite all` for the four walk layouts. Apply the same case-sensitive
+patterns to `--list` and the timed run. Listing needs neither Git nor the
+adapter. The summary rejects missing, duplicate, unexpected, unverified
+or incomplete cases. It reports medians and the middle nine paired ratios.
