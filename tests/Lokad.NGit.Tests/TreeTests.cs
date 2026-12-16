@@ -70,6 +70,19 @@ public sealed class TreeTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void PointLookupRejectsCorruptionAfterTheMatch(bool sha256)
+    {
+        using var fixture = new ReaderFixture(sha256, false);
+        var reader = Repository.Open(fixture.DirectoryPath);
+        var id = Commit(fixture, Tree(fixture, ("100644 a", fixture.BlobId),
+            ("100644 a.txt", fixture.BlobId), ("40000 a", fixture.TipTreeId)));
+        for (int i = 0; i < 2; i++)
+            Assert.Throws<InvalidDataException>(() => reader.FindEntry(id, new GitPath("a")));
+    }
+
+    [Theory]
     [InlineData("")]
     [InlineData("/file")]
     [InlineData("a//b")]

@@ -64,10 +64,7 @@ public sealed partial class Repository
         {
             var name = path.Bytes[range];
             var directory = OpenTree(tree, cancellationToken, cursor);
-            GitTreeEntry? match = null;
-            while (directory.Next(cancellationToken) is { } candidate)
-                if (candidate.Path.Bytes.SequenceEqual(name)) match = candidate;
-            if (match is not { } entry) return null;
+            if (directory.Find(name, cancellationToken) is not { } entry) return null;
             if (range.End.Value == path.Bytes.Length)
             {
                 // A caller can pass a slice of a large tree. Retain only the exact

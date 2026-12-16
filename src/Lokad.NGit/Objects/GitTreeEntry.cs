@@ -27,15 +27,17 @@ public readonly record struct GitTreeEntry(GitPath Path, GitFileMode Mode, Objec
     };
 
     // Git orders a directory as if it had a trailing slash.
-    internal int CompareName(GitTreeEntry other)
+    internal int CompareName(GitTreeEntry other) =>
+        CompareName(Path.Bytes, Mode, other.Path.Bytes, other.Mode);
+
+    internal static int CompareName(ReadOnlySpan<byte> left, GitFileMode leftMode,
+        ReadOnlySpan<byte> right, GitFileMode rightMode)
     {
-        var left = Path.Bytes;
-        var right = other.Path.Bytes;
         int n = Math.Min(left.Length, right.Length);
         int order = left[..n].SequenceCompareTo(right[..n]);
         if (order != 0) return order;
-        int a = left.Length > n ? left[n] : Mode == GitFileMode.Directory ? '/' : 0;
-        int b = right.Length > n ? right[n] : other.Mode == GitFileMode.Directory ? '/' : 0;
+        int a = left.Length > n ? left[n] : leftMode == GitFileMode.Directory ? '/' : 0;
+        int b = right.Length > n ? right[n] : rightMode == GitFileMode.Directory ? '/' : 0;
         return a - b;
     }
 }
@@ -45,12 +47,33 @@ internal sealed class GitTree(byte[] data, GitObjectFormat format)
 {
     internal int Length => data.Length;
     private int _offset;
-    private GitTreeEntry? _previous;
+    private GitPath _previous;
+    private GitFileMode _previousMode;
     private HashSet<GitPath>? _possibleConflicts;
 
     internal GitTreeEntry? Next(CancellationToken token)
     {
         if (_offset == data.Length) return null;
+        var hash = ReadEntry(token);
+        return new GitTreeEntry(_previous, _previousMode, new ObjectId(hash));
+    }
+
+    internal GitTreeEntry? Find(ReadOnlySpan<byte> name, CancellationToken token)
+    {
+        GitTreeEntry? match = null;
+        // Only decode the requested ID, but check ordering and integrity
+        // through the end of the directory, even after a match.
+        while (_offset != data.Length)
+        {
+            var hash = ReadEntry(token);
+            if (_previous.Bytes.SequenceEqual(name))
+                match = new GitTreeEntry(_previous, _previousMode, new ObjectId(hash));
+        }
+        return match;
+    }
+
+    private ReadOnlySpan<byte> ReadEntry(CancellationToken token)
+    {
         token.ThrowIfCancellationRequested();
         var rest = data.AsSpan(_offset);
         int hashSize = format.ByteLength();
@@ -63,23 +86,26 @@ internal sealed class GitTree(byte[] data, GitObjectFormat format)
         var hash = rest.Slice(nul + 1, hashSize);
         if (!hash.ContainsAnyExcept((byte)0))
             throw new InvalidDataException("Null object ID in Git tree.");
-        var entry = new GitTreeEntry(name, mode, new ObjectId(hash));
-        if (_previous is { } previous)
+        if (_offset != 0)
         {
-            if (previous.CompareName(entry) >= 0 || previous.Path == name ||
-                (mode == GitFileMode.Directory && _possibleConflicts?.Contains(name) == true))
+            var left = _previous.Bytes;
+            var right = name.Bytes;
+            int order = left.Length == right.Length
+                ? left.SequenceCompareTo(right)
+                : GitTreeEntry.CompareName(left, _previousMode, right, mode);
+            if (order >= 0 || (mode == GitFileMode.Directory && _possibleConflicts?.Contains(name) == true))
                 throw new InvalidDataException("Duplicate or unordered Git tree entry.");
 
             // Files and directories of the same name can be separated by entries
             // such as "a.txt" between "a" and "a/". Only those prefixes need tracking.
-            int length = previous.Path.Bytes.Length;
-            if (previous.Mode != GitFileMode.Directory && name.Bytes.Length > length &&
-                name.Bytes[length] < '/' && name.Bytes.StartsWith(previous.Path.Bytes))
-                (_possibleConflicts ??= []).Add(previous.Path);
+            if (_previousMode != GitFileMode.Directory && right.Length > left.Length &&
+                right[left.Length] < '/' && right.StartsWith(left))
+                (_possibleConflicts ??= []).Add(_previous);
         }
-        _previous = entry;
+        _previous = name;
+        _previousMode = mode;
         _offset += nul + 1 + hashSize;
-        return entry;
+        return hash;
     }
 
     private static GitFileMode Mode(ReadOnlySpan<byte> mode)
