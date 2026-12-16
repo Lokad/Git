@@ -38,6 +38,7 @@ internal static class Git
         start.Environment["GIT_CONFIG_NOSYSTEM"] = "1";
         start.Environment["GIT_CONFIG_GLOBAL"] = Path.Combine(directory, "absent.gitconfig");
         start.Environment["GIT_ATTR_NOSYSTEM"] = "1";
+        start.Environment["GIT_ALLOW_PROTOCOL"] = "file";
         start.Environment["GIT_TERMINAL_PROMPT"] = "0";
         start.Environment["GIT_CEILING_DIRECTORIES"] = Path.GetDirectoryName(directory);
         start.Environment["LC_ALL"] = "C";

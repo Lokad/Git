@@ -8,6 +8,42 @@ public sealed class FixtureInteropTests
     [GitTheory]
     [InlineData(false)]
     [InlineData(true)]
+    public async Task FollowsGitDeepeningABareCloneWithoutReopening(bool sha256)
+    {
+        using var fixture = new ReaderFixture(sha256, packed: true);
+        string clone = Path.Combine(fixture.DirectoryPath, "shallow clone.git");
+        await Git.RunAsync(fixture.DirectoryPath, "clone", "--bare", "--no-local", "--depth=1",
+            fixture.DirectoryPath, clone);
+
+        var repository = Repository.Open(clone);
+        Assert.True(repository.IsBare);
+        var tip = repository.ResolveCommit("main");
+        Assert.Equal(fixture.TipId, tip.ToString());
+        Assert.True(repository.IsShallow(tip));
+        Assert.Equal([ObjectId.Parse(fixture.TaggedCommitId)], repository.ReadCommit(tip).Parents);
+        Assert.Throws<ShallowHistoryException>(() => repository.Resolve("HEAD^"));
+        Assert.Null(repository.FindReference("v1"));
+
+        var path = new GitPath(ReaderFixture.FilePath);
+        using var snapshot = repository.OpenFile(tip, path);
+        await Git.RunAsync(clone, "fetch", "--unshallow", "--tags", "origin");
+        Assert.False(repository.IsShallow(tip));
+        var release = repository.ResolveCommit("v1");
+        Assert.Equal(release, repository.Resolve("HEAD^"));
+        Assert.Equal(fixture.TaggedCommitId, release.ToString());
+        Assert.Equal("v1", repository.DescribeTag(tip));
+        Assert.Equal(Encoding.UTF8.GetString(ReaderFixture.TaggedFileContent), repository.ReadText(release, path));
+        var expected = await Git.RunAsync(clone, "diff", "--no-renames", "--name-only", "-z", "v1", "main");
+        var changes = repository.Compare(release, tip).Select(c => c.Path + "\0");
+        Assert.Equal(expected, Encoding.UTF8.GetBytes(string.Concat(changes)));
+        using var bytes = new MemoryStream();
+        snapshot.CopyTo(bytes);
+        Assert.Equal(ReaderFixture.FileContent, bytes.ToArray());
+    }
+
+    [GitTheory]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task EveryObjectMatchesGitAcrossRepack(bool sha256)
     {
         using var fixture = new ReaderFixture(sha256, packed: false);
