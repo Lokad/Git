@@ -207,7 +207,10 @@ internal sealed class RefStore(RepositoryLayout layout)
             for (int i = 0; i < result.Length; i++)
             {
                 string path = Path.Join(layout.CommonDirectory, Prefixes[i].AsSpan(..^1));
-                if (i == 0 && OperatingSystem.IsLinux())
+                // Git creates refs, tags and heads at init. For these common
+                // directories just reject links. A missing directory will
+                // also make its child probe miss. Prune absent remotes early.
+                if (OperatingSystem.IsLinux() && Prefixes[i] != "refs/remotes/")
                 {
                     CheckLink(path);
                     result[i] = path;

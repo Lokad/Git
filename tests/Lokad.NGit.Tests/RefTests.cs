@@ -39,6 +39,20 @@ public sealed class RefTests
     }
 
     [Fact]
+    public void MissingLooseNamespacesDoNotHidePackedRefsOrNewDirectories()
+    {
+        using var repo = new ReaderFixture(false, packed: true);
+        var reader = Repository.Open(repo.DirectoryPath);
+        var tags = Path.Combine(repo.DirectoryPath, "refs/tags");
+        Directory.Delete(tags);
+        Directory.Delete(Path.Combine(repo.DirectoryPath, "refs/heads"));
+        Assert.Equal(repo.TaggedCommitId, reader.ReadCommitPair("v1", "main").From.Id.ToString());
+        Directory.CreateDirectory(tags);
+        File.WriteAllText(Path.Combine(tags, "v1"), repo.FirstCommitId);
+        Assert.Equal(repo.FirstCommitId, reader.ReadCommitPair("v1", "main").From.Id.ToString());
+    }
+
+    [Fact]
     public void ReplacementsAndRemovalOfPackedRefsAreVisibleBetweenPairs()
     {
         using var repo = new ReaderFixture(false, packed: true);
