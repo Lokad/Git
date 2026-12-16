@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.IO.Compression;
 using System.Security.Cryptography;
+using System.Text;
 
 namespace Lokad.NGit.Fixtures;
 
@@ -8,6 +9,12 @@ namespace Lokad.NGit.Fixtures;
 // supply deltas or malformed entries while keeping all outer checksums valid.
 internal static class PackFixture
 {
+    internal static (string Id, string Type, byte[] Data) Blob(byte[] data, bool sha256 = false)
+    {
+        byte[] raw = [.. Encoding.ASCII.GetBytes(FormattableString.Invariant($"blob {data.Length}\0")), .. data];
+        return (Convert.ToHexStringLower(sha256 ? SHA256.HashData(raw) : SHA1.HashData(raw)), "blob", data);
+    }
+
     internal static string Write(string packDirectory, bool sha256,
         IReadOnlyList<(string Id, string Type, byte[] Data)> objects,
         Action<Stream, int>? writeEntry = null, bool largeOffsets = false)

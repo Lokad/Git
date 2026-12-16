@@ -4,7 +4,20 @@ using Lokad.NGit.Benchmarks;
 new BlobHashBenchmarks().Verify();
 if (args is ["--smoke"])
 {
-    Console.WriteLine("Verified SHA-1 and SHA-256 blob IDs.");
+    foreach (bool sha256 in new[] { false, true })
+    foreach (bool packed in new[] { false, true })
+    {
+        var reader = new ReaderBenchmarks { Sha256 = sha256, Packed = packed };
+        try { reader.Setup(); }
+        finally { reader.Cleanup(); }
+    }
+    foreach (var layout in Enum.GetValues<BlobLayout>())
+    {
+        var stream = new BlobStreamBenchmarks { Layout = layout };
+        try { stream.Setup(); }
+        finally { stream.Cleanup(); }
+    }
+    Console.WriteLine("Verified SHA-1 and SHA-256 blob IDs, loose and packed readers, and blob streams.");
     return 0;
 }
 

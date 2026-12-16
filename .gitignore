@@ -3,6 +3,7 @@ obj/
 .vs/
 TestResults/
 BenchmarkDotNet.Artifacts/
+.bdn/
 /artifacts/
 /external/
 /PLAN.md

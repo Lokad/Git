@@ -21,7 +21,10 @@ public sealed class PackStoreTests : IDisposable
         for (int i = 0; i < basis.Length; i++) basis[i] = (byte)(i ^ (i >> 9) ^ (i >> 15));
         var middle = basis[65536..];
         byte[] tip = [.. middle.AsSpan(256), (byte)'!'];
-        var rows = new[] { Blob(tip, sha256), Blob(basis, sha256), Blob(middle, sha256) };
+        var rows = new[]
+        {
+            PackFixture.Blob(tip, sha256), PackFixture.Blob(basis, sha256), PackFixture.Blob(middle, sha256)
+        };
         var store = new PackStore(_objects.FullName, sha256 ? GitObjectFormat.Sha256 : GitObjectFormat.Sha1);
         Assert.Null(store.TryRead(ObjectId.Parse(rows[0].Id), default));
 
@@ -72,7 +75,7 @@ public sealed class PackStoreTests : IDisposable
     [InlineData("80808080808080808000")] // overflow
     public void RejectsBadDeltaProgramsAndBases(string hex, bool corruptBase = false)
     {
-        var rows = new[] { Blob("abc"u8.ToArray()), Blob("abcd"u8.ToArray()) };
+        var rows = new[] { PackFixture.Blob("abc"u8.ToArray()), PackFixture.Blob("abcd"u8.ToArray()) };
         PackFixture.Write(Packs, false, rows, (file, i) =>
         {
             if (i == 0) PackFixture.WriteEntry(file, 3, corruptBase ? "xyz"u8.ToArray() : rows[0].Data);
@@ -89,7 +92,7 @@ public sealed class PackStoreTests : IDisposable
     [InlineData("distance overflow")]
     public void RejectsInvalidReferences(string corruption)
     {
-        var rows = new[] { Blob([0]), Blob([1]) };
+        var rows = new[] { PackFixture.Blob([0]), PackFixture.Blob([1]) };
         PackFixture.Write(Packs, false, rows, (file, i) =>
         {
             byte[] delta = [1, 1, 1, (byte)i];
@@ -118,7 +121,7 @@ public sealed class PackStoreTests : IDisposable
     [InlineData("wrong hash")]
     public void RejectsBadPackedBytesEvenWithMatchingPackTrailer(string corruption)
     {
-        var row = Blob([0]);
+        var row = PackFixture.Blob([0]);
         PackFixture.Write(Packs, false, [row], (file, _) =>
         {
             PackFixture.WriteEntry(file, corruption == "reserved type" ? 5 : 3,
@@ -156,7 +159,7 @@ public sealed class PackStoreTests : IDisposable
     [InlineData("index truncation")]
     public void RejectsBadIndexOrMismatchedPack(string corruption)
     {
-        var row = Blob([]);
+        var row = PackFixture.Blob([]);
         string path = PackFixture.Write(Packs, false, [row]);
         bool pack = corruption.StartsWith("pack", StringComparison.Ordinal);
         if (!pack) path = Path.ChangeExtension(path, ".idx");
@@ -179,7 +182,7 @@ public sealed class PackStoreTests : IDisposable
     [Fact]
     public void LongChainIsIterativeAndCancellable()
     {
-        var rows = Enumerable.Range(0, 1000).Select(i => Blob([(byte)(i >> 8), (byte)i])).ToArray();
+        var rows = Enumerable.Range(0, 1000).Select(i => PackFixture.Blob([(byte)(i >> 8), (byte)i])).ToArray();
         PackFixture.Write(Packs, false, rows, (file, i) =>
         {
             if (i == 0) PackFixture.WriteEntry(file, 3, rows[0].Data);
@@ -203,7 +206,7 @@ public sealed class PackStoreTests : IDisposable
         {
             byte[] bytes = new byte[16384];
             bytes[i * 1000] = 1;
-            return Blob(bytes, sha256);
+            return PackFixture.Blob(bytes, sha256);
         }).ToArray();
         PackFixture.Write(packs, sha256, rows);
         foreach (var row in rows)
@@ -227,12 +230,6 @@ public sealed class PackStoreTests : IDisposable
                 Verify(store, ObjectId.Parse(row.Id), row.Data);
         }
         Assert.Equal(1, held.Content.ReadByte());
-    }
-
-    private static (string Id, string Type, byte[] Data) Blob(byte[] data, bool sha256 = false)
-    {
-        byte[] bytes = [.. Encoding.ASCII.GetBytes(FormattableString.Invariant($"blob {data.Length}\0")), .. data];
-        return (Convert.ToHexStringLower(sha256 ? SHA256.HashData(bytes) : SHA1.HashData(bytes)), "blob", data);
     }
 
     private void AssertCorrupt(string id)
