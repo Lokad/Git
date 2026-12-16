@@ -83,12 +83,46 @@ public sealed class LooseObjectTests : IDisposable
         var store = Store(id);
         using var obj = store.TryRead(id, default);
         Assert.NotNull(obj);
-        Assert.IsType<FileStream>(obj.Content);
+        var snapshot = Assert.IsType<FileStream>(obj.Content).Name;
         obj.Content.Seek(-1, SeekOrigin.End);
         Assert.Equal(42, obj.Content.ReadByte());
         obj.Dispose();
+        Assert.False(File.Exists(snapshot));
         Assert.Throws<ObjectDisposedException>(() => obj.Content.ReadByte());
         Assert.Throws<OperationCanceledException>(() => store.TryRead(id, new CancellationToken(true)));
+    }
+
+    [Fact]
+    public void VerificationHandlesShortReadsAndPropagatesInterruption()
+    {
+        var data = "snapshot"u8.ToArray();
+        var id = new ObjectId(SHA256.HashData("blob 8\0snapshot"u8));
+        using var source = new ShortReads(data);
+        using var result = GitObject.ReadVerified(id, GitObjectKind.Blob, data.Length, source, default);
+        Assert.Equal(data, Assert.IsType<MemoryStream>(result.Content).ToArray());
+
+        using var cancellation = new CancellationTokenSource();
+        using var interrupted = new ShortReads(data, cancellation.Cancel);
+        Assert.Throws<OperationCanceledException>(() =>
+            GitObject.ReadVerified(id, GitObjectKind.Blob, 2 * 1024 * 1024, interrupted, cancellation.Token));
+        Assert.Equal(1, interrupted.Position);
+        Assert.True(interrupted.CanRead);
+
+        var fault = new IOException("injected read failure");
+        using var failing = new ShortReads(data, () => throw fault);
+        Assert.Same(fault, Assert.Throws<IOException>(() =>
+            GitObject.ReadVerified(id, GitObjectKind.Blob, 2 * 1024 * 1024, failing, default)));
+        Assert.True(failing.CanRead);
+    }
+
+    private sealed class ShortReads(byte[] data, Action? onRead = null) : MemoryStream(data)
+    {
+        public override int Read(Span<byte> buffer)
+        {
+            int read = base.Read(buffer[..Math.Min(1, buffer.Length)]);
+            onRead?.Invoke();
+            return read;
+        }
     }
 
     private LooseStore Store(ObjectId id) => new(_root.FullName, id.Format);
