@@ -40,34 +40,46 @@ public readonly record struct GitTreeEntry(GitPath Path, GitFileMode Mode, Objec
     }
 }
 
-internal static class GitTree
+// Keep only the encoded directory and its current entry while walking trees.
+internal sealed class GitTree(byte[] data, GitObjectFormat format)
 {
-    internal static IReadOnlyList<GitTreeEntry> Parse(byte[] data, GitObjectFormat format, CancellationToken token)
+    internal int Length => data.Length;
+    private int _offset;
+    private GitTreeEntry? _previous;
+    private HashSet<GitPath>? _possibleConflicts;
+
+    internal GitTreeEntry? Next(CancellationToken token)
     {
-        var entries = new List<GitTreeEntry>();
-        var names = new HashSet<GitPath>();
+        if (_offset == data.Length) return null;
+        token.ThrowIfCancellationRequested();
+        var rest = data.AsSpan(_offset);
         int hashSize = format.ByteLength();
-        int offset = 0;
-        while (offset < data.Length)
+        int space = rest.IndexOf((byte)' ');
+        int nul = rest.IndexOf((byte)0);
+        if (space <= 0 || nul <= space + 1 || rest.Length - nul - 1 < hashSize)
+            throw new InvalidDataException("Malformed Git tree entry.");
+        GitFileMode mode = Mode(rest[..space]);
+        var name = GitPath.EntryName(data.AsMemory(_offset + space + 1, nul - space - 1));
+        var hash = rest.Slice(nul + 1, hashSize);
+        if (!hash.ContainsAnyExcept((byte)0))
+            throw new InvalidDataException("Null object ID in Git tree.");
+        var entry = new GitTreeEntry(name, mode, new ObjectId(hash));
+        if (_previous is { } previous)
         {
-            token.ThrowIfCancellationRequested();
-            var rest = data.AsSpan(offset);
-            int space = rest.IndexOf((byte)' ');
-            int nul = rest.IndexOf((byte)0);
-            if (space <= 0 || nul <= space + 1 || rest.Length - nul - 1 < hashSize)
-                throw new InvalidDataException("Malformed Git tree entry.");
-            GitFileMode mode = Mode(rest[..space]);
-            var name = GitPath.EntryName(data.AsMemory(offset + space + 1, nul - space - 1));
-            var hash = rest.Slice(nul + 1, hashSize);
-            if (!hash.ContainsAnyExcept((byte)0))
-                throw new InvalidDataException("Null object ID in Git tree.");
-            var entry = new GitTreeEntry(name, mode, new ObjectId(hash));
-            if (!names.Add(name) || (entries.Count > 0 && entries[^1].CompareName(entry) >= 0))
+            if (previous.CompareName(entry) >= 0 || previous.Path == name ||
+                (mode == GitFileMode.Directory && _possibleConflicts?.Contains(name) == true))
                 throw new InvalidDataException("Duplicate or unordered Git tree entry.");
-            entries.Add(entry);
-            offset += nul + 1 + hashSize;
+
+            // Files and directories of the same name can be separated by entries
+            // such as "a.txt" between "a" and "a/". Only those prefixes need tracking.
+            int length = previous.Path.Bytes.Length;
+            if (previous.Mode != GitFileMode.Directory && name.Bytes.Length > length &&
+                name.Bytes[length] < '/' && name.Bytes.StartsWith(previous.Path.Bytes))
+                (_possibleConflicts ??= []).Add(previous.Path);
         }
-        return entries.AsReadOnly();
+        _previous = entry;
+        _offset += nul + 1 + hashSize;
+        return entry;
     }
 
     private static GitFileMode Mode(ReadOnlySpan<byte> mode)

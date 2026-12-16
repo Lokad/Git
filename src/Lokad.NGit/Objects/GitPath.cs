@@ -5,22 +5,28 @@ namespace Lokad.NGit;
 /// <summary>A relative, slash-separated path of exact Git tree bytes, independent of the host filesystem.</summary>
 public readonly struct GitPath : IEquatable<GitPath>, IComparable<GitPath>
 {
+    internal const int Limit = 1024 * 1024;
+    private static readonly UTF8Encoding Utf8 = new(false, true);
     private readonly ReadOnlyMemory<byte> _bytes;
 
     /// <summary>The raw bytes. These need not be valid UTF-8.</summary>
     public ReadOnlySpan<byte> Bytes => _bytes.Span;
 
     /// <summary>Encodes a relative Git path as UTF-8.</summary>
-    public GitPath(string path) : this(new UTF8Encoding(false, true).GetBytes(path).AsMemory()) { }
+    public GitPath(string path) : this(Utf8.GetBytes(path).AsMemory()) { }
 
     /// <summary>Copies the supplied path bytes.</summary>
     public GitPath(ReadOnlySpan<byte> path) : this(path.ToArray().AsMemory()) { }
 
-    private GitPath(ReadOnlyMemory<byte> path)
+    private GitPath(ReadOnlyMemory<byte> path, bool validated = false)
     {
-        foreach (var range in path.Span.Split((byte)'/'))
-            if (!ValidName(path.Span[range]))
-                throw new ArgumentException("Expected a relative Git path without empty, dot or dot-dot components.", nameof(path));
+        CheckLength(path.Length);
+        if (!validated)
+        {
+            foreach (var range in path.Span.Split((byte)'/'))
+                if (!ValidName(path.Span[range]))
+                    throw new ArgumentException("Expected a relative Git path without empty, dot or dot-dot components.", nameof(path));
+        }
         _bytes = path;
     }
 
@@ -28,15 +34,18 @@ public readonly struct GitPath : IEquatable<GitPath>, IComparable<GitPath>
         !name.ContainsAny((byte)0, (byte)'/') && !name.SequenceEqual("."u8) && !name.SequenceEqual(".."u8);
 
     internal static GitPath EntryName(ReadOnlyMemory<byte> name) =>
-        ValidName(name.Span) ? new GitPath(name) : throw new InvalidDataException("Invalid Git tree entry name.");
+        ValidName(name.Span) ? new GitPath(name, validated: true) : throw new InvalidDataException("Invalid Git tree entry name.");
 
-    internal GitPath Join(GitPath child)
+    internal static GitPath FromPrefix(ReadOnlySpan<byte> prefix, GitPath name)
     {
-        if (Bytes.IsEmpty) return child;
-        if ((long)Bytes.Length + 1 + child.Bytes.Length > 1024 * 1024)
-            throw new NotSupportedException("Repository path exceeds 1 MiB.");
-        byte[] path = [.. Bytes, (byte)'/', .. child.Bytes];
-        return new GitPath(path.AsMemory());
+        // Detach the returned path from the tree buffer and the mutable traversal prefix.
+        byte[] path = [.. prefix, .. name.Bytes];
+        return new GitPath(path.AsMemory(), validated: true);
+    }
+
+    internal static void CheckLength(int length)
+    {
+        if (length > Limit) throw new NotSupportedException("Repository path exceeds 1 MiB.");
     }
 
     /// <summary>Decodes the path as UTF-8, replacing invalid sequences for display.</summary>

@@ -29,9 +29,17 @@ public sealed partial class Repository
     /// <summary>Reads one directory by tree ID, with entry names relative to that directory.</summary>
     public IReadOnlyList<GitTreeEntry> ReadTree(ObjectId treeId, CancellationToken cancellationToken = default)
     {
-        using var tree = ReadObject(treeId, cancellationToken);
-        var data = Metadata(tree, GitObjectKind.Tree, cancellationToken);
-        return GitTree.Parse(data, Format, cancellationToken);
+        var tree = OpenTree(treeId, cancellationToken);
+        var entries = new List<GitTreeEntry>();
+        while (tree.Next(cancellationToken) is { } entry)
+            entries.Add(entry);
+        return entries.AsReadOnly();
+    }
+
+    private GitTree OpenTree(ObjectId id, CancellationToken token)
+    {
+        using var tree = ReadObject(id, token);
+        return new GitTree(Metadata(tree, GitObjectKind.Tree, token), Format);
     }
 
     /// <summary>Looks up a path at a commit. Does not follow symlinks or enter submodules.</summary>
@@ -42,11 +50,11 @@ public sealed partial class Repository
         foreach (var range in path.Bytes.Split((byte)'/'))
         {
             var name = path.Bytes[range];
-            var entries = ReadTree(tree, cancellationToken);
-            int i = 0;
-            while (i < entries.Count && !entries[i].Path.Bytes.SequenceEqual(name)) i++;
-            if (i == entries.Count) return null;
-            var entry = entries[i];
+            var directory = OpenTree(tree, cancellationToken);
+            GitTreeEntry? match = null;
+            while (directory.Next(cancellationToken) is { } candidate)
+                if (candidate.Path.Bytes.SequenceEqual(name)) match = candidate;
+            if (match is not { } entry) return null;
             if (range.End.Value == path.Bytes.Length) return entry with { Path = path };
             if (entry.Mode != GitFileMode.Directory) return null;
             tree = entry.Id;
@@ -108,34 +116,50 @@ public sealed partial class Repository
     {
         if (before == after) yield break;
         var stack = new Stack<DirectoryPair>();
-        stack.Push(OpenPair(default, before, after));
+        byte[] prefix = [];
+        long activeBytes = 0;
+        Push(0, before, after);
         while (stack.TryPeek(out var pair))
         {
             token.ThrowIfCancellationRequested();
-            if (!pair.Next(out var left, out var right))
+            if (!pair.Next(token, out var left, out var right))
             {
+                activeBytes -= pair.Length;
                 stack.Pop();
                 continue;
             }
 
             if (left?.Id == right?.Id && left?.Mode == right?.Mode) continue;
             var entry = (left ?? right)!.Value;
-            var path = pair.Prefix.Join(entry.Path);
+            int length = pair.PrefixLength + entry.Path.Bytes.Length;
+            GitPath.CheckLength(length);
             if (entry.Mode == GitFileMode.Directory)
             {
-                if (stack.Count >= 1024) throw new NotSupportedException("Git tree nesting exceeds 1024 levels.");
-                stack.Push(OpenPair(path, left?.Id, right?.Id));
+                if (prefix.Length <= length)
+                    Array.Resize(ref prefix, Math.Max(length + 1, Math.Min(GitPath.Limit, prefix.Length * 2)));
+                entry.Path.Bytes.CopyTo(prefix.AsSpan(pair.PrefixLength));
+                prefix[length] = (byte)'/';
+                Push(length + 1, left?.Id, right?.Id);
             }
             else
             {
+                var path = GitPath.FromPrefix(prefix.AsSpan(0, pair.PrefixLength), entry.Path);
                 yield return new GitChange(Classify(left, right),
                     left is { } a ? a with { Path = path } : null,
                     right is { } b ? b with { Path = path } : null);
             }
         }
 
-        DirectoryPair OpenPair(GitPath prefix, ObjectId? a, ObjectId? b) =>
-            new(prefix, a.HasValue ? ReadTree(a.Value, token) : [], b.HasValue ? ReadTree(b.Value, token) : []);
+        void Push(int prefixLength, ObjectId? a, ObjectId? b)
+        {
+            if (stack.Count >= 1024) throw new NotSupportedException("Git tree nesting exceeds 1024 levels.");
+            var pair = new DirectoryPair(prefixLength,
+                a.HasValue ? OpenTree(a.Value, token) : null, b.HasValue ? OpenTree(b.Value, token) : null);
+            activeBytes += pair.Length;
+            if (activeBytes > 128 * 1024 * 1024)
+                throw new NotSupportedException("Open Git tree data exceeds 128 MiB.");
+            stack.Push(pair);
+        }
     }
 
     private static GitChangeKind Classify(GitTreeEntry? left, GitTreeEntry? right)
@@ -147,23 +171,24 @@ public sealed partial class Repository
     }
 
     // Merge the already ordered directory entries, descending only when their IDs differ.
-    private sealed class DirectoryPair(GitPath prefix, IReadOnlyList<GitTreeEntry> before, IReadOnlyList<GitTreeEntry> after)
+    private sealed class DirectoryPair(int prefixLength, GitTree? before, GitTree? after)
     {
-        internal GitPath Prefix { get; } = prefix;
-        private int _i, _j;
+        internal int PrefixLength { get; } = prefixLength;
+        internal int Length => (before?.Length ?? 0) + (after?.Length ?? 0);
+        private GitTreeEntry? _left, _right;
 
-        internal bool Next(out GitTreeEntry? left, out GitTreeEntry? right)
+        internal bool Next(CancellationToken token, out GitTreeEntry? left, out GitTreeEntry? right)
         {
-            left = _i < before.Count ? before[_i] : null;
-            right = _j < after.Count ? after[_j] : null;
+            left = _left ??= before?.Next(token);
+            right = _right ??= after?.Next(token);
             if (left is { } a && right is { } b)
             {
                 int order = a.CompareName(b);
                 if (order < 0) right = null;
                 if (order > 0) left = null;
             }
-            if (left.HasValue) _i++;
-            if (right.HasValue) _j++;
+            if (left.HasValue) _left = null;
+            if (right.HasValue) _right = null;
             return left.HasValue || right.HasValue;
         }
     }

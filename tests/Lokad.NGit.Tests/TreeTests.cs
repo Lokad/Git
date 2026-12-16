@@ -88,6 +88,7 @@ public sealed class TreeTests
     [InlineData("100644 z", "100644 a")]
     [InlineData("100644 a", "100644 a")]
     [InlineData("100644 a", "40000 a")]
+    [InlineData("100644 a", "100644 a.txt", "40000 a")]
     public void RejectsCorruptTreeEntries(params string[] entries)
     {
         using var fixture = new ReaderFixture(true, false);
@@ -111,6 +112,22 @@ public sealed class TreeTests
         Assert.Equal(new GitPath(new byte[] { 255 }), paths[^1]);
         Assert.NotEqual(new GitPath("�"), paths[^1]);
         Assert.Equal(fixture.BlobId, repository.FindEntry(after, paths[^1])!.Value.Id.ToString());
+    }
+
+    [Fact]
+    public void BoundsPathsAtEveryDepthAndKeepsSiblingPathsIndependent()
+    {
+        using var fixture = new ReaderFixture(false, false);
+        var reader = Repository.Open(fixture.DirectoryPath);
+        var child = Tree(fixture, ("100644 f", fixture.BlobId));
+        var siblings = Commit(fixture, Tree(fixture, ("40000 a", child), ("40000 b", child)));
+        var files = reader.EnumerateFiles(siblings).ToArray();
+        Assert.Equal(["a/f", "b/f"], files.Select(entry => entry.Path.ToString()));
+        var longName = new string('a', GitPath.Limit);
+        var root = Commit(fixture, Tree(fixture, ("100644 " + longName + "b", fixture.BlobId)));
+        var nested = Commit(fixture, Tree(fixture, ("40000 " + longName, child)));
+        Assert.Throws<NotSupportedException>(() => reader.EnumerateFiles(root).ToArray());
+        Assert.Throws<NotSupportedException>(() => reader.EnumerateFiles(nested).ToArray());
     }
 
     [GitTheory]
