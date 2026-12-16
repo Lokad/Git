@@ -17,7 +17,10 @@ if (args is ["--smoke"])
         try { stream.Setup(); }
         finally { stream.Cleanup(); }
     }
-    Console.WriteLine("Verified SHA-1 and SHA-256 blob IDs, loose and packed readers, and blob streams.");
+    var history = new HistoryBenchmarks();
+    try { history.Setup(); }
+    finally { history.Cleanup(); }
+    Console.WriteLine("Verified SHA-1 and SHA-256 blob IDs, loose and packed readers, blob streams and generated history.");
     return 0;
 }
 
