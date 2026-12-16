@@ -247,13 +247,13 @@ internal sealed class PackStore(string objectsDirectory, GitObjectFormat format)
         {
             using var basis = current;
             token.ThrowIfCancellationRequested();
-            current = Extract(pack, entry, basis.Kind, basis.Content, token, verifier);
+            current = Extract(pack, entry, basis.Kind, basis.Content, token, verifier, intermediate: deltas.Count != 0);
         }
         return current;
     }
 
     private static GitObject Extract(PackReader pack, Entry entry, GitObjectKind kind, Stream? basis,
-        CancellationToken token, GitObject.DeltaVerifier? verifier = null)
+        CancellationToken token, GitObject.DeltaVerifier? verifier = null, bool intermediate = false)
     {
         long size = entry.End - entry.Start;
         if (size <= 0) throw new InvalidDataException("Missing packed object data.");
@@ -270,8 +270,8 @@ internal sealed class PackStore(string objectsDirectory, GitObjectFormat format)
                     using var instructions = new MemoryStream(bytes, writable: false);
                     using var delta = new PackDeltaStream(basis, instructions, entry.Length, token);
                     if (verifier is not null && basis is MemoryStream memory && delta.Length <= GitObject.BufferedLimit)
-                        return verifier.Read(entry.Id, memory, delta);
-                    return GitObject.ReadVerified(entry.Id, kind, delta.Length, delta, token);
+                        return verifier.Read(entry.Id, memory, delta, intermediate);
+                    return GitObject.ReadVerified(entry.Id, kind, delta.Length, delta, token, intermediate ? verifier : null);
                 }
             }
         }
@@ -280,7 +280,7 @@ internal sealed class PackStore(string objectsDirectory, GitObjectFormat format)
         using var inflated = new ZLibStream(source, CompressionMode.Decompress);
         using var program = basis is null ? null : new PackDeltaStream(basis, inflated, entry.Length, token);
         var result = GitObject.ReadVerified(entry.Id, kind, program?.Length ?? entry.Length,
-            (Stream?)program ?? inflated, token);
+            (Stream?)program ?? inflated, token, intermediate ? verifier : null);
         try
         {
             source.EnsureConsumed();

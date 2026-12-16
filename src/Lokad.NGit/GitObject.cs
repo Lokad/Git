@@ -70,8 +70,9 @@ public sealed class GitObject : IDisposable
 
     internal const int BufferedLimit = 8192;
 
-    internal static GitObject VerifyBuffer(ObjectId id, GitObjectKind kind, byte[] bytes)
+    internal static GitObject VerifyBuffer(ObjectId id, GitObjectKind kind, ArraySegment<byte> payload)
     {
+        var bytes = payload.AsSpan();
         if (bytes.Length > BufferedLimit) throw new ArgumentOutOfRangeException(nameof(bytes));
         Span<byte> canonical = stackalloc byte[32 + bytes.Length];
         int header = WriteHeader(canonical, kind, bytes.Length);
@@ -86,14 +87,14 @@ public sealed class GitObject : IDisposable
             GitObjectFormat.Sha256 => SHA256.HashData(canonical, digest),
             _ => throw new ArgumentException("Expected a complete object ID.", nameof(id))
         };
-        return Verified(id, kind, bytes, digest[..size]);
+        return Verified(id, kind, payload, digest[..size]);
     }
 
-    private static GitObject Verified(ObjectId id, GitObjectKind kind, byte[] bytes, ReadOnlySpan<byte> digest)
+    private static GitObject Verified(ObjectId id, GitObjectKind kind, ArraySegment<byte> bytes, ReadOnlySpan<byte> digest)
     {
         if (id != new ObjectId(digest))
             throw new InvalidDataException("Git object hash mismatch.");
-        return new GitObject(id, kind, new MemoryStream(bytes, 0, bytes.Length, writable: true, publiclyVisible: true));
+        return new GitObject(id, kind, new MemoryStream(bytes.Array!, bytes.Offset, bytes.Count, writable: true, publiclyVisible: true));
     }
 
     // One delta chain has a single kind and hash algorithm. Equal-length
@@ -105,42 +106,67 @@ public sealed class GitObject : IDisposable
         private byte[] _prefix = [];
         private int _length;
 
-        internal GitObject Read(ObjectId id, MemoryStream basis, PackDeltaStream delta)
+        // The current base must stay readable while the next version is
+        // being reconstructed. Alternate two rentals for intermediate
+        // versions. The last result always owns a separate, exact array.
+        private byte[]? _current, _spare;
+
+        internal ArraySegment<byte> Rent(int length)
         {
-            var bytes = GC.AllocateUninitializedArray<byte>((int)delta.Length);
+            if (_spare is null || _spare.Length < length)
+            {
+                var next = ArrayPool<byte>.Shared.Rent(length);
+                if (_spare is not null) ArrayPool<byte>.Shared.Return(_spare);
+                _spare = next;
+            }
+            (_current, _spare) = (_spare, _current);
+            return new ArraySegment<byte>(_current, 0, length);
+        }
+
+        internal GitObject Read(ObjectId id, MemoryStream basis, PackDeltaStream delta, bool intermediate)
+        {
+            int length = (int)delta.Length;
+            ArraySegment<byte> payload = intermediate ? Rent(length) : GC.AllocateUninitializedArray<byte>(length);
+            var bytes = payload.AsSpan();
             delta.ReadExactly(bytes);
             if (delta.ReadByte() != -1) throw new InvalidDataException("Trailing delta data.");
 
-            if (_hash is null || bytes.Length != _length || !bytes.AsSpan().StartsWith(_prefix))
+            if (_hash is null || bytes.Length != _length || !bytes.StartsWith(_prefix))
             {
-                int shared = bytes.Length == basis.Length ? bytes.AsSpan().CommonPrefixLength(basis.GetBuffer()) : 0;
-                if (shared < 1024) return VerifyBuffer(id, kind, bytes);
+                int shared = bytes.Length == basis.Length ? bytes.CommonPrefixLength(basis.GetBuffer()) : 0;
+                if (shared < 1024) return VerifyBuffer(id, kind, payload);
                 _hash?.Dispose();
                 _hash = IncrementalHash.CreateHash(format.HashAlgorithm());
                 Span<byte> header = stackalloc byte[32];
                 int size = WriteHeader(header, kind, bytes.Length);
                 _hash.AppendData(header[..size]);
-                _prefix = bytes[..shared];
+                _prefix = bytes[..shared].ToArray();
                 _length = bytes.Length;
                 _hash.AppendData(_prefix);
             }
 
             using var hash = _hash.Clone();
-            hash.AppendData(bytes.AsSpan(_prefix.Length));
+            hash.AppendData(bytes[_prefix.Length..]);
             Span<byte> digest = stackalloc byte[32];
-            return Verified(id, kind, bytes, digest[..hash.GetHashAndReset(digest)]);
+            return Verified(id, kind, payload, digest[..hash.GetHashAndReset(digest)]);
         }
 
-        public void Dispose() => _hash?.Dispose();
+        public void Dispose()
+        {
+            if (_current is not null) ArrayPool<byte>.Shared.Return(_current);
+            if (_spare is not null) ArrayPool<byte>.Shared.Return(_spare);
+            _current = _spare = null;
+            _hash?.Dispose();
+        }
     }
 
     internal static GitObject ReadVerified(ObjectId id, GitObjectKind kind, long length,
-        Stream uncompressedContent, CancellationToken cancellationToken)
+        Stream uncompressedContent, CancellationToken cancellationToken, DeltaVerifier? scratch = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (length < 0) throw new InvalidDataException("Negative object length.");
         if (length <= BufferedLimit)
-            return VerifyBuffer(id, kind, ReadPayload(uncompressedContent, (int)length, cancellationToken));
+            return VerifyBuffer(id, kind, ReadPayload(uncompressedContent, (int)length, cancellationToken, scratch));
 
         using var hash = IncrementalHash.CreateHash(id.Format.HashAlgorithm());
         Span<byte> header = stackalloc byte[32];
@@ -151,8 +177,8 @@ public sealed class GitObject : IDisposable
         {
             // Inflate directly into a private snapshot. Hash only after the
             // length and final read have established that all bytes are set.
-            var bytes = ReadPayload(uncompressedContent, (int)length, cancellationToken);
-            hash.AppendData(bytes);
+            var bytes = ReadPayload(uncompressedContent, (int)length, cancellationToken, scratch);
+            hash.AppendData(bytes.AsSpan());
             Span<byte> digest = stackalloc byte[32];
             return Verified(id, kind, bytes, digest[..hash.GetHashAndReset(digest)]);
         }
@@ -174,9 +200,10 @@ public sealed class GitObject : IDisposable
         }
     }
 
-    private static byte[] ReadPayload(Stream source, int length, CancellationToken token)
+    private static ArraySegment<byte> ReadPayload(Stream source, int length, CancellationToken token,
+        DeltaVerifier? scratch)
     {
-        var bytes = GC.AllocateUninitializedArray<byte>(length);
+        ArraySegment<byte> bytes = scratch is null ? GC.AllocateUninitializedArray<byte>(length) : scratch.Rent(length);
         for (int position = 0; position < length;)
         {
             token.ThrowIfCancellationRequested();

@@ -408,6 +408,48 @@ public sealed class PackStoreTests : IDisposable
         Assert.Throws<InvalidDataException>(() => store.TryRead(id, default));
     }
 
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    public void AlternatingIntermediateSizesNeverExposeScratchBuffers(bool sha256, bool corrupt)
+    {
+        var rows = Enumerable.Range(0, 12).Select(i =>
+        {
+            var bytes = new byte[16384 + i];
+            for (int j = 0; j < i; j++) bytes[16384 + j] = (byte)(j + 1);
+            return PackFixture.Blob(bytes, sha256);
+        }).ToArray();
+        PackFixture.Write(Packs, sha256, rows, (file, i) =>
+        {
+            if (i == 0) PackFixture.WriteEntry(file, 3, rows[0].Data);
+            else
+            {
+                // Add a byte to a growing base. At step 6 check a bad
+                // intermediate hash before any later copy can hide it.
+                byte previous = (byte)(i - 1);
+                byte value = (byte)(corrupt && i == 6 ? 42 : i);
+                PackFixture.WriteEntry(file, 7,
+                    [(byte)(128 + previous), 128, 1, (byte)(128 + i), 128, 1, 0xb0, previous, 64, 1, value],
+                    Convert.FromHexString(rows[i - 1].Id));
+            }
+        });
+        var store = new PackStore(_objects.FullName, sha256 ? GitObjectFormat.Sha256 : GitObjectFormat.Sha1);
+        var tip = ObjectId.Parse(rows[^1].Id);
+        if (corrupt)
+        {
+            Assert.Throws<InvalidDataException>(() => store.TryRead(tip, default));
+            return;
+        }
+        using var first = store.TryRead(tip, default)!;
+        var stream = Assert.IsType<MemoryStream>(first.Content);
+        Assert.Equal(rows[^1].Data.Length, stream.GetBuffer().Length);
+        stream.GetBuffer()[0] = 17;
+        Verify(store, tip, rows[^1].Data);
+        Assert.Equal(17, stream.ReadByte());
+    }
+
     [Fact]
     public void LongChainIsIterativeAndCancellable()
     {
