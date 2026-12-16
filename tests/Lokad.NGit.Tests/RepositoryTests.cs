@@ -130,6 +130,39 @@ public sealed class RepositoryTests
         Assert.Fail("Expected a four-digit prefix collision.");
     }
 
+    [Theory]
+    [InlineData("First\n  \n\t\nbody\n", "First", "body\n")]
+    [InlineData("\nFirst \r\nnext\r\n\r\n  body\r\n", "First next", "  body\r\n")]
+    [InlineData("no newline", "no newline", "")]
+    [InlineData("", "", "")]
+    public void SubjectAndBodyFollowGitParagraphBoundaries(string message, string subject, string body)
+    {
+        using var fixture = new ReaderFixture(false, false);
+        var header = $"tree {fixture.TipTreeId}\nauthor A <a> 1 +0000\ncommitter B <b> 2 +0000\n\n";
+        var id = ObjectId.Parse(fixture.WriteLoose("commit", Encoding.UTF8.GetBytes(header + message)));
+        var commit = Repository.Open(fixture.DirectoryPath).ReadCommit(id);
+        Assert.Equal(subject, commit.Subject);
+        Assert.Equal(body, commit.Body);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RejectsNullLinksInCommitsAndTags(bool sha256)
+    {
+        using var fixture = new ReaderFixture(sha256, false);
+        var repository = Repository.Open(fixture.DirectoryPath);
+        var zero = new string('0', fixture.TipId.Length);
+        ObjectId Write(string type, string data) => ObjectId.Parse(fixture.WriteLoose(type, Encoding.UTF8.GetBytes(data)));
+        const string identities = "author A <a> 1 +0000\ncommitter B <b> 2 +0000\n\n";
+        var noTree = Write("commit", $"tree {zero}\n{identities}");
+        var noParent = Write("commit", $"tree {fixture.TipTreeId}\nparent {zero}\n{identities}");
+        var noTarget = Write("tag", $"object {zero}\ntype commit\ntag v1\n\n");
+        Assert.Throws<InvalidDataException>(() => repository.ReadCommit(noTree));
+        Assert.Throws<InvalidDataException>(() => repository.ReadCommit(noParent));
+        Assert.Throws<InvalidDataException>(() => repository.ReadTag(noTarget));
+    }
+
     [Fact]
     public void PreservesMessageBytesAndSkipsMultilineHeaders()
     {

@@ -55,34 +55,36 @@ public sealed class GitCommit
     public ReadOnlyMemory<byte> RawMessage { get; }
 
     /// <summary>First nonempty paragraph as a single UTF-8 line.</summary>
-    public string Subject => MessageParts().Subject;
+    public string Subject => DecodeMessagePart(subject: true);
 
     /// <summary>UTF-8 message following the subject and blank lines.</summary>
-    public string Body => MessageParts().Body;
+    public string Body => DecodeMessagePart(subject: false);
 
-    private (string Subject, string Body) MessageParts()
+    private string DecodeMessagePart(bool subject)
     {
-        var message = Encoding.UTF8.GetString(RawMessage.Span);
-        var subject = new StringBuilder();
-        int offset = 0;
-        while (offset < message.Length)
+        var rest = RawMessage.Span;
+        var result = subject ? new StringBuilder() : null;
+        bool started = false, separator = false;
+        while (!rest.IsEmpty)
         {
-            int end = message.IndexOf('\n', offset);
-            if (end < 0) end = message.Length;
-            var line = message.AsSpan(offset, end - offset).TrimEnd(" \r\t");
+            int end = rest.IndexOf((byte)'\n');
+            if (end < 0) end = rest.Length;
+            var line = rest[..end].TrimEnd(" \r\t"u8);
             if (line.IsEmpty)
             {
-                if (subject.Length > 0) break;
+                if (subject && started) break;
+                separator = started;
             }
             else
             {
-                if (subject.Length > 0) subject.Append(' ');
-                subject.Append(line);
+                if (separator) return Encoding.UTF8.GetString(rest);
+                if (started) result?.Append(' ');
+                result?.Append(Encoding.UTF8.GetString(line));
+                started = true;
             }
-
-            offset = Math.Min(end + 1, message.Length);
+            rest = rest[Math.Min(end + 1, rest.Length)..];
         }
-        return (subject.ToString(), message.AsSpan(offset).TrimStart("\r\n").ToString());
+        return result?.ToString() ?? string.Empty;
     }
 
     internal GitCommit(ObjectId id, byte[] bytes)
@@ -130,6 +132,7 @@ public sealed class GitTag
         TargetId = ObjectId.FromHeader(header.Require("object "u8), id.Format);
         TargetKind = GitObject.ParseKind(header.Require("type "u8));
         Name = Encoding.UTF8.GetString(header.Require("tag "u8));
+        if (Name.Length == 0) throw new InvalidDataException("Missing annotated tag name.");
         if (header.Take("tagger "u8, out var tagger))
             Tagger = GitIdentity.Parse(tagger);
         while (!header.AtMessage)

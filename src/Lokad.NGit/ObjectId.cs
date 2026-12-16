@@ -97,7 +97,8 @@ public readonly struct ObjectId : IEquatable<ObjectId>
     {
         Span<byte> bytes = stackalloc byte[32];
         if (text.Length != format.ByteLength() * 2 ||
-            Convert.FromHexString(text, bytes, out _, out int written) != OperationStatus.Done)
+            Convert.FromHexString(text, bytes, out _, out int written) != OperationStatus.Done ||
+            !bytes[..written].ContainsAnyExcept((byte)0))
             throw new InvalidDataException("Invalid object ID in Git header.");
         return new ObjectId(bytes[..written]);
     }
