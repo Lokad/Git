@@ -14,6 +14,8 @@ public sealed partial class Repository
     private readonly MetadataCache<ObjectId, GitTag> _tags = new(1024 * 1024, ObjectId.DigestComparer.Instance);
     private readonly MetadataCache<ObjectId, byte[]> _trees = new(4 * 1024 * 1024, ObjectId.DigestComparer.Instance);
     private readonly MetadataCache<ObjectId, byte[]> _blobs = new(4 * 1024 * 1024, ObjectId.DigestComparer.Instance);
+    private sealed record CommitBytes(ObjectId Id, byte[] Data);
+    private CommitBytes? _peeled;
 
     private Repository(RepositoryLayout layout)
     {
@@ -88,9 +90,21 @@ public sealed partial class Repository
 
     private GitCommit LoadCommit(ObjectId id, CancellationToken cancellationToken, PackStore.Cursor? cursor)
     {
+        // Peeling checks the type, but need not parse the commit. Pass its
+        // verified bytes to a subsequent read without reopening the object.
+        var peeled = Volatile.Read(ref _peeled);
+        if (peeled?.Id == id)
+        {
+            Interlocked.CompareExchange(ref _peeled, null, peeled);
+            return ParseCommit(id, peeled.Data);
+        }
         using var standalone = cursor is null ? new PackStore.Cursor(_packs) : null;
         using var obj = ReadObject(id, cancellationToken, cursor ?? standalone);
-        var data = Metadata(obj, GitObjectKind.Commit, cancellationToken);
+        return ParseCommit(id, Metadata(obj, GitObjectKind.Commit, cancellationToken));
+    }
+
+    private GitCommit ParseCommit(ObjectId id, byte[] data)
+    {
         var commit = new GitCommit(id, data);
         // Allow for the original bytes, decoded identities and the parent list.
         _commits.Remember(id, commit, 512 + 3 * data.Length);
@@ -243,7 +257,11 @@ public sealed partial class Repository
             if (declared.HasValue && kind != declared.Value)
                 throw new InvalidDataException("Object type disagrees with referring object.");
             if (kind == target || (target == null && kind != GitObjectKind.Tag))
+            {
+                if (obj is { Kind: GitObjectKind.Commit, Length: <= 65536, Content: MemoryStream memory })
+                    Volatile.Write(ref _peeled, new CommitBytes(id, memory.GetBuffer()));
                 return (id, kind, outer);
+            }
             if (kind == GitObjectKind.Tag)
             {
                 tag ??= ParseTag(obj!, token);

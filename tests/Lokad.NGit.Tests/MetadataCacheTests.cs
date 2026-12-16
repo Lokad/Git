@@ -79,6 +79,22 @@ public sealed class MetadataCacheTests
         Assert.Throws<OperationCanceledException>(() => repo.ReadTree(commit.TreeId, cancelled));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ReadCommitCanConsumeTheLastVerifiedPeelAfterPruning(bool sha256)
+    {
+        using var fixture = new ReaderFixture(sha256, packed: false);
+        var reader = Repository.Open(fixture.DirectoryPath);
+        var release = reader.ResolveCommit("v1");
+        var hex = fixture.TaggedCommitId;
+        File.Delete(Path.Combine(fixture.DirectoryPath, "objects", hex[..2], hex[2..]));
+        Assert.Throws<OperationCanceledException>(() => reader.ReadCommit(release, new CancellationToken(true)));
+        Assert.Throws<GitObjectNotFoundException>(() => reader.ReadObject(release));
+        Assert.Equal("Add documentation", reader.ReadCommit(release).Subject);
+        Assert.Equal(fixture.TipId, reader.ReadCommit(ObjectId.Parse(fixture.TipId)).Id.ToString());
+    }
+
     [Fact]
     public void PeelReusesVerifiedMetadataButResolvesTheTagNameAgain()
     {
