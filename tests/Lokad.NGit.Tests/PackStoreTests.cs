@@ -168,18 +168,25 @@ public sealed class PackStoreTests : IDisposable
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void WalkRetainsItsPackAcrossPruningAndDiscoversNewPacks(bool sha256)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void WalkRetainsItsPackAcrossPruningAndDiscoversNewPacks(bool sha256, bool allParents)
     {
         using var source = new ReaderFixture(sha256, packed: false);
         using var repo = new ReaderFixture(sha256, packed: false, empty: true);
         var directory = Path.Combine(repo.DirectoryPath, "objects", "pack");
+        // Exceed the repository's snapshot limit so only the traversal's
+        // live handle can reach the second commit after the unlink.
+        var padding = new byte[80000];
+        new Random(157).NextBytes(padding);
         var pack = PackFixture.Write(directory, sha256, source.Objects
-            .Where(o => o.Id == source.TipId || o.Id == source.TaggedCommitId).ToArray());
+            .Where(o => o.Id == source.TipId || o.Id == source.TaggedCommitId)
+            .Append(PackFixture.Blob(padding, sha256)).ToArray());
         var reader = Repository.Open(repo.DirectoryPath);
         var tip = ObjectId.Parse(source.TipId);
-        using var walk = reader.WalkFirstParent(tip, 4).GetEnumerator();
+        using var walk = (allParents ? reader.WalkHistory(tip) : reader.WalkFirstParent(tip, 4)).GetEnumerator();
         Assert.True(walk.MoveNext());
         Assert.Equal(tip, walk.Current.Id);
 
@@ -195,13 +202,18 @@ public sealed class PackStoreTests : IDisposable
         Assert.False(walk.MoveNext());
     }
 
-    [Fact]
-    public void CancellingAPartialWalkClosesThePack()
+    [Theory]
+    [InlineData(null)]
+    [InlineData(GitHistoryOrder.Time)]
+    [InlineData(GitHistoryOrder.Topological)]
+    public void CancellingAPartialWalkClosesThePack(GitHistoryOrder? order)
     {
         using var fixture = new ReaderFixture(false, packed: true);
         var repo = Repository.Open(fixture.DirectoryPath);
         using var stop = new CancellationTokenSource();
-        using var walk = repo.WalkFirstParent(ObjectId.Parse(fixture.TipId), 3, stop.Token).GetEnumerator();
+        var tip = ObjectId.Parse(fixture.TipId);
+        using var walk = (order.HasValue ? repo.WalkHistory(tip, order.Value, stop.Token)
+            : repo.WalkFirstParent(tip, 3, stop.Token)).GetEnumerator();
         Assert.True(walk.MoveNext());
         stop.Cancel();
         Assert.Throws<OperationCanceledException>(() => walk.MoveNext());

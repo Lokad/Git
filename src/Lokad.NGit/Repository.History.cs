@@ -21,10 +21,16 @@ public sealed partial class Repository
         return order switch
         {
             GitHistoryOrder.Time => WalkByTime(tip, null, null, cancellationToken),
-            GitHistoryOrder.Topological => Topological(tip, null, cancellationToken)
-                .Select(node => ReadCommit(node.Id, cancellationToken)),
+            GitHistoryOrder.Topological => WalkTopological(tip, cancellationToken),
             _ => throw new ArgumentOutOfRangeException(nameof(order))
         };
+    }
+
+    private IEnumerable<GitCommit> WalkTopological(ObjectId tip, CancellationToken token)
+    {
+        using var cursor = new PackStore.Cursor(_packs);
+        foreach (var node in Topological(tip, null, cursor, token))
+            yield return ReadCommit(node.Id, token, cursor);
     }
 
     /// <summary>
@@ -43,7 +49,8 @@ public sealed partial class Repository
         }
 
         HashSet<ObjectId> excluded = [];
-        foreach (var node in Topological(right, left, cancellationToken))
+        using (var cursor = new PackStore.Cursor(_packs))
+        foreach (var node in Topological(right, left, cursor, cancellationToken))
         {
             if (node.Reachable == Side.Both)
             {
@@ -52,7 +59,7 @@ public sealed partial class Repository
                 continue;
             }
             if (order == GitHistoryOrder.Topological && (symmetric || node.Reachable == Side.Right))
-                yield return ReadCommit(node.Id, cancellationToken);
+                yield return ReadCommit(node.Id, cancellationToken, cursor);
         }
 
         if (order == GitHistoryOrder.Time)
@@ -83,7 +90,8 @@ public sealed partial class Repository
             return [right];
         }
         var bases = new List<ObjectId>();
-        foreach (var node in Topological(right, left, cancellationToken))
+        using var cursor = new PackStore.Cursor(_packs);
+        foreach (var node in Topological(right, left, cursor, cancellationToken))
             if (node.Reachable == Side.Both && !node.HasCommonChild)
                 bases.Add(node.Id);
         return bases.AsReadOnly();
@@ -95,6 +103,7 @@ public sealed partial class Repository
         token.ThrowIfCancellationRequested();
         // A range already checked its complete ancestry when computing exclusions.
         var boundaries = excluded is null ? _refs.ReadShallow(token) : null;
+        using var cursor = new PackStore.Cursor(_packs);
         var seen = excluded ?? [];
         ObjectId? incomplete = null;
         var ready = new PriorityQueue<ObjectId, (long Time, int Sequence)>();
@@ -106,7 +115,7 @@ public sealed partial class Repository
             token.ThrowIfCancellationRequested();
             if (seen.Add(id))
             {
-                recent = ReadCommit(id, token);
+                recent = ReadCommit(id, token, cursor);
                 ready.Enqueue(id, (-recent.Committer.When.ToUnixTimeSeconds(), seen.Count));
             }
         }
@@ -117,7 +126,7 @@ public sealed partial class Repository
         while (ready.TryDequeue(out var id, out _))
         {
             token.ThrowIfCancellationRequested();
-            var commit = recent?.Id == id ? recent : ReadCommit(id, token);
+            var commit = recent?.Id == id ? recent : ReadCommit(id, token, cursor);
             yield return commit;
             if (boundaries?.Contains(id) == true)
                 incomplete ??= id;
@@ -144,7 +153,8 @@ public sealed partial class Repository
 
     // Count children before walking so clock skew cannot put a parent ahead of
     // its descendants. Retain edges and timestamps, never the full commit payloads.
-    private IEnumerable<HistoryNode> Topological(ObjectId right, ObjectId? left, CancellationToken token)
+    private IEnumerable<HistoryNode> Topological(ObjectId right, ObjectId? left,
+        PackStore.Cursor cursor, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         var boundaries = _refs.ReadShallow(token);
@@ -168,7 +178,7 @@ public sealed partial class Repository
             Discover(left.Value).Reachable |= Side.Left;
         while (pending.TryDequeue(out var node))
         {
-            var commit = ReadCommit(node.Id, token);
+            var commit = ReadCommit(node.Id, token, cursor);
             node.Time = commit.Committer.When.ToUnixTimeSeconds();
             if (boundaries.Contains(node.Id))
             {
