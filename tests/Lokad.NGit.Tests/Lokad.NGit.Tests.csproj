@@ -9,6 +9,7 @@
     <PackageReference Include="xunit" />
     <PackageReference Include="xunit.runner.visualstudio" PrivateAssets="All" />
     <Using Include="Xunit" />
+    <Compile Include="../Fixtures/*.cs" Link="Fixtures/%(Filename)%(Extension)" />
     <ProjectReference Include="../../src/Lokad.NGit/Lokad.NGit.csproj" />
   </ItemGroup>
 </Project>
