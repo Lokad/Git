@@ -2,6 +2,7 @@
 // Keep the entire batch in C, including the lifetimes of all returned objects.
 #include <git2.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 typedef struct {
@@ -283,4 +284,136 @@ int ngit_run(git_repository *warm, const char *directory, enum query query,
             return -1;
     }
     return (int)out.used;
+}
+
+// Release replay interface. The generated caller holds two distinct version
+// strings per update and publishes eight updates in a measurement pass.
+typedef struct {
+    git_oid ids[16];
+    char versions[16][32];
+    unsigned char count;
+} version_cache;
+
+static const char *version(version_cache *cache, git_repository *repo, git_commit *commit)
+{
+    git_tree *tree = NULL;
+    git_blob *value = NULL;
+    const char *text = NULL;
+    if (git_commit_tree(&tree, commit))
+        return NULL;
+    const git_tree_entry *entry = git_tree_entry_byname(tree, "version");
+    if (entry) {
+        const git_oid *id = git_tree_entry_id(entry);
+        unsigned i = 0;
+        while (i < cache->count && !git_oid_equal(&cache->ids[i], id))
+            ++i;
+        if (i < cache->count)
+            text = cache->versions[i];
+        else if (i < 16 && !git_blob_lookup(&value, repo, id) &&
+                 git_blob_rawsize(value) < sizeof(cache->versions[i])) {
+            cache->ids[i] = *id;
+            memcpy(cache->versions[i], git_blob_rawcontent(value), git_blob_rawsize(value));
+            cache->versions[i][git_blob_rawsize(value)] = '\0';
+            text = cache->versions[i];
+            cache->count++;
+        }
+    }
+    git_blob_free(value);
+    git_tree_free(tree);
+    return text;
+}
+
+static int current_run(output *out, version_cache *cache, git_repository *repo, const git_oid *tip)
+{
+    git_oid id = *tip, first = *tip;
+    const char *current = NULL;
+    for (;;) {
+        git_commit *commit = NULL;
+        if (git_commit_lookup(&commit, repo, &id))
+            return -1;
+        const char *value = version(cache, repo, commit);
+        const git_oid *parent = git_commit_parent_id(commit, 0);
+        int next = parent != NULL;
+        if (next)
+            id = *parent;
+        if (value && (!current || !strcmp(current, value))) {
+            current = value;
+            first = *git_commit_id(commit);
+        } else {
+            next = 0;
+        }
+        git_commit_free(commit);
+        if (!value)
+            return -1;
+        if (!next)
+            return oid(out, &first) || append(out, current, strlen(current) + 1) ||
+                   append(out, &cache->count, 1);
+    }
+}
+
+static int describe(output *out, git_object *tip)
+{
+    git_describe_result *result = NULL;
+    git_describe_options options;
+    git_describe_format_options format;
+    git_buf name = GIT_BUF_INIT;
+    if (git_describe_options_init(&options, GIT_DESCRIBE_OPTIONS_VERSION) ||
+        git_describe_format_options_init(&format, GIT_DESCRIBE_FORMAT_OPTIONS_VERSION))
+        return -1;
+    options.describe_strategy = GIT_DESCRIBE_TAGS;
+    format.abbreviated_size = 0;
+    int status = git_describe_commit(&result, tip, &options) ||
+                 git_describe_format(&name, result, &format) ||
+                 append(out, name.ptr, name.size + 1);
+    git_buf_dispose(&name);
+    git_describe_result_free(result);
+    return status;
+}
+
+static int changes(output *out, git_repository *repo, const git_oid *start, const git_oid *tip)
+{
+    git_revwalk *walker = NULL;
+    int status = git_revwalk_new(&walker, repo) || git_revwalk_sorting(walker, GIT_SORT_TIME) ||
+                 git_revwalk_push(walker, tip) || git_revwalk_hide(walker, start);
+    while (!status) {
+        git_oid id;
+        status = git_revwalk_next(&id, walker);
+        if (status)
+            break;
+        git_commit *commit = NULL, *parent = NULL;
+        status = git_commit_lookup(&commit, repo, &id);
+        if (!status && git_commit_parentcount(commit) == 1) {
+            status = git_commit_parent(&parent, commit, 0) || append(out, "\1", 1) ||
+                     oid(out, &id) || diff(out, repo, parent, commit) || append(out, "\0", 1);
+        }
+        git_commit_free(parent);
+        git_commit_free(commit);
+    }
+    git_revwalk_free(walker);
+    return status == GIT_ITEROVER ? append(out, "\0", 1) : -1;
+}
+
+version_cache *ngit_versions(void)
+{
+    return calloc(1, sizeof(version_cache));
+}
+
+void ngit_versions_free(version_cache *cache)
+{
+    free(cache);
+}
+
+int ngit_report(git_repository *repo, version_cache *cache, unsigned char *buffer, int capacity)
+{
+    output out = { buffer, 0, (size_t)capacity };
+    git_object *release = NULL, *head = NULL;
+    int status = git_revparse_single(&release, repo, "v1^{commit}") ||
+                 git_revparse_single(&head, repo, "main^{commit}") ||
+                 oid(&out, git_object_id(release)) || oid(&out, git_object_id(head)) ||
+                 describe(&out, head) ||
+                 changes(&out, repo, git_object_id(release), git_object_id(head)) ||
+                 current_run(&out, cache, repo, git_object_id(head));
+    git_object_free(head);
+    git_object_free(release);
+    return status ? -1 : (int)out.used;
 }

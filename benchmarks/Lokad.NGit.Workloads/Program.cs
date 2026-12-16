@@ -7,7 +7,7 @@ using Lokad.NGit.Benchmarks;
 using Lokad.NGit.Fixtures;
 
 CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
-bool parallel = false, smoke = false, sha256 = false, git = false, large = false;
+bool compare = false, reverse = false, parallel = false, smoke = false, sha256 = false, git = false, large = false;
 int seed = 1729, samples = 32;
 string? snapshot = null;
 string[] filters = ["*"];
@@ -18,6 +18,8 @@ for (int i = 0; i < args.Length; i++)
         case "--smoke": smoke = true; break;
         case "--sha256": sha256 = true; break;
         case "--snapshot": snapshot = Path.GetFullPath(args[++i]); break;
+        case "--compare-replay": compare = true; break;
+        case "--reverse": reverse = true; break;
         case "--git": git = true; break;
         case "--parallel": parallel = true; break;
         case "--large": large = true; break;
@@ -30,6 +32,14 @@ for (int i = 0; i < args.Length; i++)
 ArgumentOutOfRangeException.ThrowIfNegativeOrZero(samples);
 Console.WriteLine($"# v1 {RuntimeInformation.FrameworkDescription} {RuntimeInformation.RuntimeIdentifier} " +
     $"seed={seed} sha256={sha256} processors={Environment.ProcessorCount}");
+if (compare)
+{
+    if (parallel || large || sha256 || snapshot != null || args.Contains("--filter") || args.Contains("--samples"))
+        throw new ArgumentException("Native replay uses SHA-1 and a fixed sequence.");
+    ReplayComparison.Run(seed, smoke, git, reverse);
+    return;
+}
+if (reverse) throw new ArgumentException("--reverse requires --compare-replay.");
 if (!smoke) Console.WriteLine("case,request,ns,allocated_B,gen0,gen1,gen2,working_set_B");
 int selected = 0;
 bool Include(string label)

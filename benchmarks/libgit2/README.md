@@ -1,7 +1,8 @@
 # Compare the reader with libgit2
 
 This optional Linux benchmark calls libgit2 directly in C. Only the benchmark
-executable loads the adapter, and only with `--compare-libgit2`. Both sides
+executables load the adapter, with `--compare-libgit2` or the separate
+[release replay](../Lokad.NGit.Workloads/README.md#paired-release-report-on-linux). Both sides
 use the same deterministic bare SHA-1 repositories. The normal smoke test
 and BenchmarkDotNet jobs need no C compiler or native Git installation.
 

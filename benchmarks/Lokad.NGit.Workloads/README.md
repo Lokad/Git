@@ -64,3 +64,27 @@ The command records local tip and pack IDs, counts, object size distributions
 and delta depth. Keep the entire output local. Compare identical manifests,
 and report only aggregate shapes. Use a separate input or seed for a final
 check after tuning. No repository path is required by CI.
+
+## Paired release report on Linux
+
+Build `libngitbench.so` as in the [adapter instructions](../libgit2/README.md)
+and put it beside the workload DLL or add its directory to `LD_LIBRARY_PATH`.
+
+```sh
+dotnet "$app" --compare-replay --git --smoke
+dotnet "$app" --compare-replay > tmp/scenarios/replay.csv
+dotnet "$app" --compare-replay --reverse > tmp/scenarios/repeat.csv
+```
+
+This separate SHA-1 comparison uses three warmup passes and 11 paired passes,
+alternating which reader runs first. The repeat starts with the other reader.
+Use the same isolation, CPU affinity and runtime settings as the adapter.
+Both readers keep a repository and caller-side version cache per pass. The
+C reader resolves the same names, uses describe with tags, time-ordered
+revwalk, tree diffs without rename detection and first-parent lookup. Each
+side writes the complete report to a reusable buffer. Check both endpoints,
+description, every commit and path, version run, text and cache size after
+each request. For each pass, sum the times separately for the eight updates
+and 56 unchanged reports. Divide by the corresponding count for per-request
+times. Compare the two totals for each group within the same pass, then take
+the median of those 11 ratios.
