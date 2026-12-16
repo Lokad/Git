@@ -83,7 +83,11 @@ public sealed partial class Repository
     private GitCommit ReadCommit(ObjectId id, CancellationToken cancellationToken, PackStore.Cursor? cursor)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        if (_commits.Find(id) is { } cached) return cached;
+        return _commits.Find(id) ?? LoadCommit(id, cancellationToken, cursor);
+    }
+
+    private GitCommit LoadCommit(ObjectId id, CancellationToken cancellationToken, PackStore.Cursor? cursor)
+    {
         using var obj = ReadObject(id, cancellationToken, cursor);
         var data = Metadata(obj, GitObjectKind.Commit, cancellationToken);
         var commit = new GitCommit(id, data);
@@ -263,13 +267,14 @@ public sealed partial class Repository
     {
         ArgumentOutOfRangeException.ThrowIfNegative(limit);
         var boundaries = _refs.ReadShallow(cancellationToken);
+        bool shallow = boundaries.Count != 0;
         using var cursor = new PackStore.Cursor(_packs);
         while (limit > 0)
         {
             var commit = ReadCommit(tip, cancellationToken, cursor);
             yield return commit;
             if (--limit == 0) yield break;
-            if (boundaries.Contains(tip)) throw new ShallowHistoryException(tip);
+            if (shallow && boundaries.Contains(tip)) throw new ShallowHistoryException(tip);
             if (commit.Parents.Count == 0) yield break;
             tip = commit.Parents[0];
         }

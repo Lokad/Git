@@ -5,6 +5,10 @@ namespace Lokad.NGit;
 
 internal sealed class LooseStore(string objectsDirectory, GitObjectFormat format)
 {
+    // A hint only. In loose runs, open directly. After a miss, use a
+    // metadata probe to avoid repeated exceptions for packed objects.
+    private volatile bool _probe = true;
+
     internal GitObject? TryRead(ObjectId id, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -12,14 +16,14 @@ internal sealed class LooseStore(string objectsDirectory, GitObjectFormat format
         FileStream file;
         try
         {
-            // Most probes in a packed history miss. Avoid throwing on every
-            // absent file, but still handle a concurrent prune after the probe.
             var path = Path.Combine(objectsDirectory, hex[..2], hex[2..]);
-            if (new FileInfo(path).Attributes == (FileAttributes)(-1)) return null;
+            if (_probe && new FileInfo(path).Attributes == (FileAttributes)(-1)) return null;
             file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+            _probe = false;
         }
         catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
         {
+            _probe = true;
             return null;
         }
 
