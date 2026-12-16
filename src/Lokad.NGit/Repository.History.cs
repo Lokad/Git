@@ -130,11 +130,11 @@ public sealed partial class Repository
     }
 
     private IEnumerable<GitCommit> WalkByTime(ObjectId right, ObjectId? left, HashSet<ObjectId>? excluded,
-        CancellationToken token)
+        CancellationToken token, IReadOnlySet<ObjectId>? boundaries = null)
     {
         token.ThrowIfCancellationRequested();
         // A range already checked its complete ancestry when computing exclusions.
-        var boundaries = excluded is null ? _refs.ReadShallow(token) : null;
+        if (excluded is null) boundaries ??= _refs.ReadShallow(token);
         using var cursor = new PackStore.Cursor(_packs);
         var seen = excluded ?? [];
         ObjectId? incomplete = null;

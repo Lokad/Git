@@ -27,6 +27,7 @@ public sealed partial class Repository
 
         var candidates = new List<(GitReference Tag, ObjectId Commit)>();
         var missing = new HashSet<ObjectId>();
+        using var cursor = mergedInto.HasValue ? new PackStore.Cursor(_packs) : null;
         foreach (var tag in _refs.Enumerate(cancellationToken))
         {
             if (tag.Id is not { } id || !tag.Name.StartsWith(TagPrefix, StringComparison.Ordinal))
@@ -42,7 +43,7 @@ public sealed partial class Repository
                 yield return tag;
                 continue;
             }
-            var target = PeelWithInfo(id, null, cancellationToken);
+            var target = PeelWithInfo(id, null, cancellationToken, cursor!);
             if (target.Kind == GitObjectKind.Commit)
             {
                 candidates.Add((tag, target.Id));
@@ -77,9 +78,10 @@ public sealed partial class Repository
     {
         cancellationToken.ThrowIfCancellationRequested();
         var tags = new Dictionary<ObjectId, TagName>();
+        using (var cursor = new PackStore.Cursor(_packs))
         foreach (var reference in EnumerateTags(cancellationToken: cancellationToken))
         {
-            var target = PeelWithInfo(reference.Id!.Value, null, cancellationToken);
+            var target = PeelWithInfo(reference.Id!.Value, null, cancellationToken, cursor);
             if (target.Kind != GitObjectKind.Commit)
                 continue;
             long? date = target.Tag is null ? null : target.Tag.Tagger?.When.ToUnixTimeSeconds() ?? 0;
@@ -102,12 +104,15 @@ public sealed partial class Repository
         var marks = new Dictionary<ObjectId, int>();
         var counts = new int[maxCandidates];
         bool linear = true;
-        foreach (var item in WalkHistory(commit, cancellationToken: cancellationToken))
+        var boundaries = _refs.ReadShallow(cancellationToken);
+        foreach (var item in WalkByTime(commit, null, null, cancellationToken, boundaries))
         {
             marks.Remove(item.Id, out int mask);
             if (tags.TryGetValue(item.Id, out var tag))
             {
-                if (linear)
+                // After a merge distances matter only if another tag could
+                // win. Preserve the incomplete-history check in shallow repos.
+                if (linear || (tags.Count == 1 && boundaries.Count == 0))
                     return tag.ShortName();
                 if (candidates.Count == maxCandidates)
                     break;

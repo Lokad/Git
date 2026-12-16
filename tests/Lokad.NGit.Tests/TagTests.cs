@@ -85,6 +85,19 @@ public sealed class TagTests
     }
 
     [Fact]
+    public void SingleTaggedTargetAfterMergeStillChecksShallowHistory()
+    {
+        using var fixture = new ReaderFixture(false, false);
+        var repo = Repository.Open(fixture.DirectoryPath);
+        Tag(fixture, "light", fixture.TaggedCommitId);
+        var peer = Commit(fixture, 350, fixture.FirstCommitId);
+        var merge = ObjectId.Parse(Commit(fixture, 600, fixture.TipId, peer));
+        Assert.Equal("v1", repo.DescribeTag(merge));
+        File.WriteAllText(Path.Combine(fixture.DirectoryPath, "shallow"), fixture.FirstCommitId + "\n");
+        Assert.Throws<ShallowHistoryException>(() => repo.DescribeTag(merge));
+    }
+
+    [Fact]
     public void DescriptionCanBeAbsentOrIncomplete()
     {
         using var fixture = new ReaderFixture(false, false);

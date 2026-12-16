@@ -260,15 +260,17 @@ public sealed partial class Repository
         return match ?? reference?.Id ?? throw new KeyNotFoundException("Missing revision or unborn branch.");
     }
 
-    private ObjectId Peel(ObjectId id, GitObjectKind? target, CancellationToken token) =>
-        PeelWithInfo(id, target, token).Id;
+    private ObjectId Peel(ObjectId id, GitObjectKind? target, CancellationToken token)
+    {
+        using var cursor = new PackStore.Cursor(_packs);
+        return PeelWithInfo(id, target, token, cursor).Id;
+    }
 
     private (ObjectId Id, GitObjectKind Kind, GitTag? Tag) PeelWithInfo(
-        ObjectId id, GitObjectKind? target, CancellationToken token)
+        ObjectId id, GitObjectKind? target, CancellationToken token, PackStore.Cursor cursor)
     {
         GitObjectKind? declared = null;
         GitTag? outer = null;
-        using var cursor = new PackStore.Cursor(_packs);
         for (int depth = 0; depth < 128; depth++)
         {
             token.ThrowIfCancellationRequested();
