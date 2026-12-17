@@ -241,6 +241,34 @@ replays one commit. Abort and reset run outside the timer. Repacking
 combines an existing pack with eight loose commits and retains unreachable
 objects. Use `--samples 11 --filter 'diff-hunks,merge-*,rebase-one,repack'`.
 
+### File-based refs and reftable
+
+These are Lokad.Git measurements on the quiet VM with SHA-1 and .NET 11.
+Each cell gives the median of 33 requests in two separate processes,
+in µs. Bytes are median managed allocations per request in the first
+process. Both formats use identical packed objects and the same names
+and targets. Run `--samples 33 --filter 'ref-storage-*'`.
+
+| Refs | Operation | Files µs | Reftable µs | Files B | Reftable B |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 10 | Open and look up main | 46.73 / 46.24 | 54.95 / 55.01 | 15,512 | 15,592 |
+| 10 | Warm lookup | 14.79 / 14.84 | 7.99 / 8.03 | 2,536 | 776 |
+| 10 | Enumerate | 30.57 / 33.30 | 8.93 / 9.00 | 3,608 | 1,352 |
+| 10 | Update two refs | 22,165.73 / 21,401.46 | 9,084.76 / 9,626.46 | 93,920 | 107,056 |
+| 10 | First lookup after update | 28.15 / 28.53 | 23.87 / 24.97 | 3,352 | 5,608 |
+| 10,000 | Open and look up main | 2,648.95 / 2,655.14 | 1,569.94 / 1,588.73 | 4,673,032 | 3,608,048 |
+| 10,000 | Warm lookup | 41.95 / 41.67 | 8.00 / 8.04 | 2,536 | 776 |
+| 10,000 | Enumerate | 2,300.49 / 2,294.44 | 2,478.36 / 2,437.10 | 563,208 | 560,952 |
+| 10,000 | Update two refs | 22,929.06 / 23,082.91 | 12,793.61 / 11,732.71 | 1,166,032 | 5,712,792 |
+| 10,000 | First lookup after update | 59.99 / 57.20 | 66.00 / 66.35 | 3,352 | 288,184 |
+
+Updates move a local and a remote-tracking branch and record three
+reflogs. Files start packed and updates write loose overrides. Reftable
+publishes refs and logs together. Readers check the table list on each
+lookup and reuse unchanged tables after an append. A compaction replaces
+the list and requires a full scan. With 10,000 refs the slowest first
+lookup after an update took 3.04 ms in the first reftable run.
+
 ### Optional Git indexes
 
 Git 2.43 read a 5,000-commit range in 11.96 and 11.92 ms with plain
