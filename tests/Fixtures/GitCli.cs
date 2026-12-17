@@ -51,7 +51,10 @@ internal static class GitCli
             await git.WaitForExitAsync(timeout.Token);
             await copy;
             var message = await error;
-            if (git.ExitCode != 0)
+            // upload-pack can return a protocol-level refusal and a nonzero
+            // process status. Deliver its ERR packet to the client under test.
+            if (git.ExitCode != 0 && !(arguments[0] == "upload-pack" && output.Length >= 8 &&
+                output.GetBuffer().AsSpan(4, 4).SequenceEqual("ERR "u8)))
                 throw new InvalidOperationException($"git {arguments[0]} exited with code {git.ExitCode}. {message}");
             return output.ToArray();
         }
