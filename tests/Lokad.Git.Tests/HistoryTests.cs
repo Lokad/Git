@@ -250,6 +250,24 @@ public sealed class HistoryTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public void ExcludedPackedParentStillRequiresAnExactHash(bool sha256)
+    {
+        using var fixture = new ReaderFixture(sha256, false);
+        // Change just the message, keeping the originally advertised commit
+        // name while recomputing the enclosing pack and index checksums.
+        var root = fixture.Objects.Single(o => o.Id == fixture.FirstCommitId);
+        root.Data[^1] ^= 1;
+        fixture.Repack();
+        var repo = Repository.Open(fixture.DirectoryPath);
+        var left = ObjectId.Parse(fixture.TaggedCommitId);
+        var right = ObjectId.Parse(fixture.TipId);
+        var error = Assert.Throws<InvalidDataException>(() => repo.WalkRange(left, right).First());
+        Assert.Contains("hash mismatch", error.Message);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public void ExcludedCommitsRequireValidTreeParentsIdentitiesAndHeaders(bool sha256)
     {
         using var fixture = new ReaderFixture(sha256, false);

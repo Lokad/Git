@@ -128,7 +128,7 @@ public sealed class GitCommit
         Author = GitIdentity.Parse(author);
         Committer = committer.SequenceEqual(author) ? Author : GitIdentity.Parse(committer);
         EncodingName = ReadExtraHeaders(ref header, decode: true);
-        RawMessage = header.Message;
+        RawMessage = bytes.AsMemory(header.MessageOffset);
     }
 
     private static ObjectId[] ReadParents(ref GitHeaders header, GitObjectFormat format)
@@ -146,17 +146,17 @@ public sealed class GitCommit
 
     // Excluded commits need the same structural checks, but no decoded
     // names, emails, encoding, message or persistent commit cache entry.
-    internal static ObjectId[] ReadAncestry(byte[] bytes, GitObjectFormat format)
+    internal static void ReadAncestry(ReadOnlySpan<byte> bytes, GitObjectFormat format, Stack<ObjectId> pending)
     {
         var header = new GitHeaders(bytes);
         ObjectId.FromHeader(header.Require("tree "u8), format);
-        var parents = ReadParents(ref header, format);
+        while (header.Take("parent "u8, out var parent))
+            pending.Push(ObjectId.FromHeader(parent, format));
         var author = header.Require("author "u8);
         var committer = header.Require("committer "u8);
         GitIdentity.Validate(author, out _, out _);
         if (!committer.SequenceEqual(author)) GitIdentity.Validate(committer, out _, out _);
         ReadExtraHeaders(ref header, decode: false);
-        return parents;
     }
 
     private static string? ReadExtraHeaders(ref GitHeaders header, bool decode)
@@ -203,16 +203,17 @@ public sealed class GitTag
             Tagger = GitIdentity.Parse(tagger);
         while (!header.AtMessage)
             header.SkipExtra();
-        RawMessage = header.Message;
+        RawMessage = bytes.AsMemory(header.MessageOffset);
     }
 }
 
-internal ref struct GitHeaders(byte[] bytes)
+internal ref struct GitHeaders(ReadOnlySpan<byte> bytes)
 {
     private int _offset;
-    private readonly ReadOnlySpan<byte> Remaining => bytes.AsSpan(_offset);
+    private readonly ReadOnlySpan<byte> _bytes = bytes;
+    private readonly ReadOnlySpan<byte> Remaining => _bytes[_offset..];
     internal readonly bool AtMessage => Remaining.StartsWith("\n"u8);
-    internal readonly ReadOnlyMemory<byte> Message => bytes.AsMemory(_offset + 1);
+    internal readonly int MessageOffset => _offset + 1;
 
     internal ReadOnlySpan<byte> Require(ReadOnlySpan<byte> prefix) =>
         Take(prefix, out var value) ? value : throw new InvalidDataException("Missing required Git header.");

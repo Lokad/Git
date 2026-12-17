@@ -72,7 +72,12 @@ public sealed class GitObject : IDisposable
 
     internal static GitObject VerifyBuffer(ObjectId id, GitObjectKind kind, ArraySegment<byte> payload)
     {
-        var bytes = payload.AsSpan();
+        VerifyPayload(id, kind, payload.AsSpan());
+        return Buffered(id, kind, payload);
+    }
+
+    internal static void VerifyPayload(ObjectId id, GitObjectKind kind, ReadOnlySpan<byte> bytes)
+    {
         if (bytes.Length > BufferedLimit) throw new ArgumentOutOfRangeException(nameof(bytes));
         Span<byte> canonical = stackalloc byte[32 + bytes.Length];
         int header = WriteHeader(canonical, kind, bytes.Length);
@@ -87,15 +92,18 @@ public sealed class GitObject : IDisposable
             GitObjectFormat.Sha256 => SHA256.HashData(canonical, digest),
             _ => throw new ArgumentException("Expected a complete object ID.", nameof(id))
         };
-        return Verified(id, kind, payload, digest[..size]);
+        if (id != new ObjectId(digest[..size])) throw new InvalidDataException("Git object hash mismatch.");
     }
 
     private static GitObject Verified(ObjectId id, GitObjectKind kind, ArraySegment<byte> bytes, ReadOnlySpan<byte> digest)
     {
         if (id != new ObjectId(digest))
             throw new InvalidDataException("Git object hash mismatch.");
-        return new GitObject(id, kind, new MemoryStream(bytes.Array!, bytes.Offset, bytes.Count, writable: true, publiclyVisible: true));
+        return Buffered(id, kind, bytes);
     }
+
+    private static GitObject Buffered(ObjectId id, GitObjectKind kind, ArraySegment<byte> bytes) =>
+        new(id, kind, new MemoryStream(bytes.Array!, bytes.Offset, bytes.Count, writable: true, publiclyVisible: true));
 
     // One delta chain has a single kind and hash algorithm. Equal-length
     // versions share a canonical header. Reuse a digest state only after

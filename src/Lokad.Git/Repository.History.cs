@@ -124,6 +124,7 @@ public sealed partial class Repository
         using var cursor = new PackStore.Cursor(_packs);
         var hidden = new HashSet<ObjectId>(ObjectId.DigestComparer.Instance);
         var pending = new Stack<ObjectId>();
+        Span<byte> scratch = stackalloc byte[GitObject.BufferedLimit];
         pending.Push(left);
         while (pending.TryPop(out var id))
         {
@@ -133,11 +134,11 @@ public sealed partial class Repository
             {
                 foreach (var parent in cached.ParentIds) pending.Push(parent);
             }
-            else
+            else if (!cursor.TryReadAncestry(id, scratch, pending))
             {
                 using var obj = ReadObject(id, token, cursor);
                 var bytes = Metadata(obj, GitObjectKind.Commit, token);
-                foreach (var parent in GitCommit.ReadAncestry(bytes, Format)) pending.Push(parent);
+                GitCommit.ReadAncestry(bytes, Format, pending);
             }
             if (boundaries.Contains(id)) throw new ShallowHistoryException(id);
         }
