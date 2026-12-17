@@ -400,29 +400,29 @@ Allocation is measured on the calling thread in the first process.
 
 | Workload | Lokad.Git ms | Repeat ms | Lokad.Git B |
 | --- | ---: | ---: | ---: |
-| `clone-bare` | 36.67 | 36.10 | 208,216 |
-| `clone-working` | 61.29 | 59.01 | 348,920 |
-| `checkout-64` | 15.34 | 13.97 | 347,408 |
-| `checkout-4096` | 36.45 | 36.38 | 18,581,912 |
-| `checkout-dirty` | 21.32 | 19.94 | 348,320 |
+| `clone-bare` | 37.01 | 36.19 | 209,608 |
+| `clone-working` | 61.55 | 60.66 | 348,640 |
+| `checkout-64` | 14.16 | 15.23 | 349,824 |
+| `checkout-4096` | 37.62 | 36.98 | 18,584,776 |
+| `checkout-dirty` | 27.30 | 28.21 | 367,696 |
 | `write-refs` | 20.97 | 19.86 | 98,944 |
 | `fetch-first` | 21.37 | 21.41 | 243,856 |
 | `fetch-noop` | 0.59 | 0.58 | 142,568 |
 | `fetch-incremental` | 15.36 | 15.10 | 238,032 |
-| `status-clean-64` | 1.05 | 1.05 | 191,816 |
-| `status-dirty-64` | 1.04 | 1.06 | 193,264 |
-| `status-clean-4096` | 54.51 | 54.37 | 10,048,320 |
-| `status-dirty-4096` | 54.61 | 54.14 | 10,049,768 |
-| `stage-all` | 13.66 | 13.98 | 238,936 |
-| `commit-tracked` | 30.58 | 30.59 | 539,040 |
+| `status-clean-64` | 0.96 | 0.96 | 192,080 |
+| `status-dirty-64` | 0.96 | 0.96 | 193,528 |
+| `status-clean-4096` | 54.62 | 54.49 | 10,048,584 |
+| `status-dirty-4096` | 54.40 | 54.42 | 10,050,032 |
+| `stage-all` | 13.54 | 14.81 | 239,192 |
+| `commit-tracked` | 32.02 | 33.71 | 541,096 |
 | `push-first` | 17.36 | 17.95 | 232,984 |
 | `push-noop` | 0.08 | 0.08 | 18,352 |
 | `push-incremental` | 14.55 | 15.92 | 275,848 |
 | `diff-hunks` | 0.10 | 0.10 | 163,320 |
-| `merge-text` | 36.16 | 37.36 | 920,384 |
-| `merge-conflict` | 28.71 | 26.73 | 675,168 |
-| `rebase-one` | 36.56 | 35.76 | 883,384 |
-| `repack` | 10.62 | 10.45 | 157,752 |
+| `merge-text` | 36.84 | 36.62 | 920,488 |
+| `merge-conflict` | 29.01 | 28.77 | 675,784 |
+| `rebase-one` | 36.77 | 36.97 | 883,952 |
+| `repack` | 11.80 | 11.13 | 160,896 |
 
 The clones copy three commits into a new pack. The checkout sizes count
 tracked files, with one content or executable-bit change every 100 paths.
@@ -457,6 +457,28 @@ edits. Overlapping edits leave conflict stages in the index. The rebase
 replays one commit. Abort and reset run outside the timer. Repacking
 combines an existing pack with eight loose commits and retains unreachable
 objects. Use `--samples 11 --filter 'diff-hunks,merge-*,rebase-one,repack'`.
+
+### Worktree index formats
+
+A mixed reset alternates between two commits with 4,096 files. The
+timer includes updating HEAD and writing the index. Git checked the
+complete staged listings for both commits. Every reset checked HEAD,
+the index version, paths, stages, modes and IDs outside the timer.
+Use `--large --git --filter 'worktree-index-*' --samples 11`.
+
+| Object format | Index version | Index B | Reset ms | Repeat ms | Allocated B |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| SHA-1 | 2 | 327,712 | 37.01 | 37.09 | 10,267,280 |
+| SHA-1 | 3 | 327,712 | 37.91 | 37.65 | 10,267,280 |
+| SHA-1 | 4 | 283,117 | 37.87 | 36.50 | 10,378,024 |
+| SHA-256 | 2 | 360,492 | 38.88 | 39.75 | 11,283,400 |
+| SHA-256 | 3 | 360,492 | 39.64 | 37.99 | 11,283,400 |
+| SHA-256 | 4 | 332,281 | 39.12 | 42.14 | 11,414,648 |
+
+The table gives medians from two .NET 11 processes and first-process
+allocations. Version 4 compresses path prefixes. The two uncompressed
+formats have identical sizes here. The savings depend on path names,
+object format and entry padding.
 
 ### Large local transfers and binary diffs
 
