@@ -123,6 +123,8 @@ public readonly struct ObjectId : IEquatable<ObjectId>
     public override int GetHashCode() => HashCode.Combine(Format, _a, _b, _c, _d);
 
     // Pack index order within a single object format.
+    internal ulong LeadingWord => _a;
+
     internal int CompareDigest(ObjectId other)
     {
         int order = _a.CompareTo(other._a);

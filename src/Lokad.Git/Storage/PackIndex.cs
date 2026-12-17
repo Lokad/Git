@@ -169,10 +169,29 @@ internal sealed class PackIndex
 
     internal int FindOrdinal(ObjectId id)
     {
-        Span<byte> bytes = stackalloc byte[_hashSize];
-        id.CopyTo(bytes);
-        int ordinal = LowerBound(bytes);
-        return ordinal < _count && Name(ordinal).SequenceEqual(bytes) ? ordinal : -1;
+        // The fan-out narrows the search by the first byte. Compare the
+        // leading word in Git order, then resolve ties with the full ID.
+        ulong key = id.LeadingWord;
+        int prefix = (int)(key >> 56);
+        int start = prefix == 0 ? 0 : Fanout(prefix - 1);
+        int end = Fanout(prefix);
+        while (start < end)
+        {
+            int mid = (start + end) / 2;
+            var bytes = Name(mid);
+            ulong word = BinaryPrimitives.ReadUInt64BigEndian(bytes);
+            if (word < key) start = mid + 1;
+            else if (word > key) end = mid;
+            else
+            {
+                var name = new ObjectId(bytes);
+                int order = name.CompareDigest(id);
+                if (order == 0) return name == id ? mid : -1;
+                if (order < 0) start = mid + 1;
+                else end = mid;
+            }
+        }
+        return -1;
     }
 
     internal IEnumerable<ObjectId> Find(string prefix, CancellationToken token)

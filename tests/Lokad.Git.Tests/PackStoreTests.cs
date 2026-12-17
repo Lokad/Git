@@ -120,6 +120,26 @@ public sealed class PackStoreTests : IDisposable
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ExactLookupsResolveSharedLeadingWordsUsingEveryRemainingByte(bool sha256)
+    {
+        int width = sha256 ? 32 : 20;
+        // Synthetic index names exercise long prefix ties independently
+        // of the content verification performed when reading the pack.
+        string Name(int i) => new string('a', width * 2 - 4) + i.ToString("x4", CultureInfo.InvariantCulture);
+        var rows = Enumerable.Range(0, 257).Select(i => (Name(2 * i), "blob", new byte[] { 1 })).ToArray();
+        string path = PackFixture.Write(Packs, sha256, rows);
+        using var file = File.OpenRead(Path.ChangeExtension(path, ".idx"));
+        var index = new PackIndex(file, sha256 ? GitObjectFormat.Sha256 : GitObjectFormat.Sha1, 1024 * 1024, default);
+        for (int i = 0; i < rows.Length; i++)
+        {
+            Assert.Equal(i, index.FindOrdinal(ObjectId.Parse(Name(2 * i))));
+            Assert.Equal(-1, index.FindOrdinal(ObjectId.Parse(Name(2 * i + 1))));
+        }
+    }
+
+    [Theory]
     [InlineData(false, false)]
     [InlineData(true, false)]
     [InlineData(false, true)]
