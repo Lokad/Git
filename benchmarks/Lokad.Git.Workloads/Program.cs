@@ -583,6 +583,30 @@ if (Include("refs-prefix"))
 }
 
 foreach (int count in new[] { 10, 10000 })
+foreach (var storage in Enum.GetValues<GitReferenceStorage>())
+{
+    string label = $"ref-storage-{storage.ToString().ToLowerInvariant()}-{count}";
+    if (!Include(label)) continue;
+    using var fixture = new ReferenceWorkload(storage, smoke ? Math.Min(count, 100) : count, sha256);
+    Run(label + "-open", fixture.Open, fixture.Check);
+    Run(label + "-stable", fixture.Lookup, fixture.Check);
+    Run(label + "-enumerate", fixture.Enumerate, fixture.CheckAll);
+    Run(label + "-update", fixture.Publish, fixture.CheckBatch);
+
+    void Check(int _, GitReference? reference)
+    {
+        if (!fixture.Check(reference)) throw new InvalidDataException("Stale ref after batch update.");
+    }
+    for (int i = 0; i < 3; i++)
+    {
+        fixture.Publish();
+        Check(i, fixture.Lookup());
+    }
+    Console.WriteLine($"# verified {label}-changed");
+    Measure(label + "-changed", fixture.Lookup, Check, _ => fixture.Publish());
+}
+
+foreach (int count in new[] { 10, 10000 })
 {
     string label = $"refs-live-{count}";
     if (!Include(label)) continue;
