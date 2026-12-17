@@ -617,6 +617,27 @@ foreach (int count in new[] { 10, 1000 })
         names => names.SequenceEqual(expected));
 }
 
+if (Include("tags-competing"))
+{
+    foreach (bool skew in new[] { false, true })
+    {
+        using var fixture = Empty();
+        var tip = Generate(fixture).CompetingTags(smoke ? 16 : 1000, skew);
+        string expected = skew ? "short" : "long";
+        if (git)
+        {
+            var name = GitCli.RunAsync(fixture.DirectoryPath, "describe", "--tags", "--abbrev=0", tip.ToString())
+                .GetAwaiter().GetResult();
+            if (System.Text.Encoding.ASCII.GetString(name).TrimEnd() != expected)
+                throw new InvalidDataException("Git chose a different competing tag.");
+        }
+        string label = skew ? "tags-competing-skew" : "tags-competing-ordered";
+        var reader = Repository.Open(fixture.DirectoryPath);
+        Run(label + "-fresh", () => Repository.Open(fixture.DirectoryPath).DescribeTag(tip), name => name == expected);
+        Run(label + "-warm", () => reader.DescribeTag(tip), name => name == expected);
+    }
+}
+
 if (Include("refs-prefix"))
 {
     using var fixture = Empty();
