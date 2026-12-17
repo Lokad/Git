@@ -198,6 +198,9 @@ Allocation is measured on the calling thread in the first process.
 | `status-dirty-4096` | 54.61 | 54.14 | 10,049,768 |
 | `stage-all` | 13.66 | 13.98 | 238,936 |
 | `commit-tracked` | 30.58 | 30.59 | 539,040 |
+| `push-first` | 17.36 | 17.95 | 232,984 |
+| `push-noop` | 0.08 | 0.08 | 18,352 |
+| `push-incremental` | 14.55 | 15.92 | 275,848 |
 
 The clones copy three commits into a new pack. The checkout sizes count
 tracked files, with one content or executable-bit change every 100 paths.
@@ -221,6 +224,11 @@ Status reads every tracked file. The dirty tree has one edit, one deletion
 and one untracked file. In the 64-file fixture, staging includes all three
 changes and committing tracked files includes the first two. Reset runs
 outside the timer. Use `--large --samples 11 --filter 'status-*,stage-all,commit-tracked'`.
+
+The local push publishes a branch and annotated tag atomically. Its initial
+pack is 1,377 bytes. An unchanged push sends no pack. Each leased update
+replaces the tip with a sibling commit and sends about 222 bytes.
+Use `--samples 11 --filter 'push-*'`.
 
 ### Optional Git indexes
 
