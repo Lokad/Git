@@ -46,8 +46,7 @@ public sealed partial class Repository
         var boundaries = source.FetchBoundaries(options, selection.Wants.Values, previous, cancellationToken);
 
         using var pack = new IncomingPack(this);
-        using var cursor = new PackStore.Cursor(_packs);
-        var kinds = source.VisitObjects(selection.Wants.Values, boundaries, Transfer, cancellationToken);
+        var kinds = CopyMissing(source, selection.Wants.Values, boundaries, pack, cancellationToken);
         if (options.Tags == GitFetchTags.Auto && !options.ExactCommit.HasValue)
         {
             var tags = new List<ObjectId>();
@@ -60,7 +59,7 @@ public sealed partial class Repository
                 selection.AddTag(name, id);
                 tags.Add(id);
             }
-            source.VisitObjects(tags, boundaries, Transfer, cancellationToken, kinds);
+            CopyMissing(source, tags, boundaries, pack, cancellationToken, kinds);
         }
 
         var changes = PlanFetch(source, selection, local, cancellationToken);
@@ -73,6 +72,14 @@ public sealed partial class Repository
         next.UnionWith(boundaries.Where(kinds.ContainsKey));
         return PublishFetch(transaction, selection, changes, options, committer, head, previous, next,
             pack.Count, pack.Bytes, cancellationToken);
+    }
+
+    private Dictionary<ObjectId, GitObjectKind> CopyMissing(Repository source, IEnumerable<ObjectId> roots,
+        IReadOnlySet<ObjectId> boundaries, IncomingPack pack, CancellationToken cancellationToken,
+        Dictionary<ObjectId, GitObjectKind>? visited = null)
+    {
+        using var cursor = new PackStore.Cursor(_packs);
+        return source.VisitObjects(roots, boundaries, Transfer, cancellationToken, visited);
 
         void Transfer(GitObject obj)
         {
