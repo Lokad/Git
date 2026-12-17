@@ -8,6 +8,9 @@
 - Clone local repositories into independent bare or working repositories with branch, tag or exact commit selection.
 - Preview or clean untracked paths with origin verification and separate directory and ignore controls.
 - Switch local branches, check out revisions detached and hard-reset tracked files.
+- Inspect status, edit the index and working files, and perform soft and mixed resets.
+- Commit staged or tracked changes, amend commits and write explicit trees and ordered parents.
+- Manage branches, tracking settings, reflogs and lightweight or annotated tags.
 - Fetch local remotes, follow tags and prune scoped mirrors with conditional ref updates.
 - Retrieve exact commits, deepen shallow history and fetch remaining ancestors.
 - Clone and fetch with Git protocol v2 over smart HTTPS or a caller-provided SSH transport.

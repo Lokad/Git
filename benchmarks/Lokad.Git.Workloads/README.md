@@ -38,6 +38,8 @@ Specify a comma-separated case-sensitive `--filter` on workload names.
 | `clone-bare`, `clone-working` | Clone a packed three-commit repository to an absent directory. Check HEAD, the annotated tag, origin and every object payload before discarding each copy outside the timer. |
 | `checkout-64`, `checkout-4096` | Alternate between two commits with a content or mode change every 100th path. Validate every file and executable bit. Use `--large` for the larger tree. |
 | `checkout-dirty` | Hard-reset an edited file, clean an ignored build directory and detach at the other commit. Recreate local edits outside the timer. |
+| `status-clean-*`, `status-dirty-*` | Scan 64 or 4,096 tracked files, either clean or with an edit, deletion and untracked file. Use `--large` for the larger tree. |
+| `stage-all`, `commit-tracked` | Stage all three changes or commit just the tracked edit and deletion in the 64-file fixture. Check results and reset the index and branch outside the timer. |
 | `fetch-first`, `fetch-noop`, `fetch-incremental` | Refresh an empty mirror, a current mirror or one needing a single new commit. Use a fixed parent and force the branch update. Count compressed pack bytes including three preflight calls. |
 | `fetch-reader` | Release a reader and writer together on each cycle. Time 128 commit resolutions while the writer fetches one commit. Verify results against both permitted tips. Record process handles and managed bytes after full collections before and after the cycles. Use two cores. |
 | `refs-prefix` | Resolve a unique four-digit prefix in a pack of 2,048 blobs. Check an ambiguous prefix separately, including the cost of the exception. |

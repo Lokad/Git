@@ -250,6 +250,54 @@ foreach (int size in new[] { 64, 4096 })
     finally { parent.Delete(recursive: true); }
 }
 
+foreach (int size in new[] { 64, 4096 })
+{
+    if (size > 64 && !(large || smoke)) continue;
+    bool clean = Include($"status-clean-{size}"), dirty = Include($"status-dirty-{size}");
+    bool stage = size == 64 && Include("stage-all"), commit = size == 64 && Include("commit-tracked");
+    if (!clean && !dirty && !stage && !commit) continue;
+    using var fixture = Empty();
+    int width = smoke ? 12 : size;
+    var (tip, _, _) = Generate(fixture).DirectoryTree(width, 0);
+    var parent = Directory.CreateTempSubdirectory("lokad-author-");
+    try
+    {
+        string destination = Path.Combine(parent.FullName, "work");
+        var repo = Repository.Clone(fixture.DirectoryPath, destination);
+        var actor = new GitIdentity("Ada", "ada@example.org", DateTimeOffset.FromUnixTimeSeconds(1700001100));
+        if (clean) Run($"status-clean-{size}", () => repo.Status(), result => result.Count == 0);
+        File.WriteAllText(Path.Combine(destination, "file00000.txt"), "edited\n");
+        File.Delete(Path.Combine(destination, "file00001.txt"));
+        File.WriteAllText(Path.Combine(destination, "new"), "added\n");
+        if (dirty) Run($"status-dirty-{size}", () => repo.Status(), result =>
+            result.Count == 3 && result[0].Unstaged?.Kind == GitChangeKind.Modified &&
+            result[1].Unstaged?.Kind == GitChangeKind.Deleted && result[2].Untracked);
+        if (stage)
+            Run("stage-all", () => { repo.StageAll(); return repo; }, current =>
+            {
+                var changes = current.CompareStaged();
+                bool ok = changes.Count == 3 && changes[0].Kind == GitChangeKind.Modified &&
+                    changes[1].Kind == GitChangeKind.Deleted && changes[2].Kind == GitChangeKind.Added &&
+                    current.CompareUnstaged().Count == 0;
+                current.MixedReset(tip, actor);
+                return ok;
+            });
+        if (commit)
+        {
+            var options = new GitCommitOptions { IncludeTracked = true };
+            Run("commit-tracked", () => repo.Commit(actor, actor, "edit\n"u8, options), id =>
+            {
+                bool ok = repo.ReadCommit(id).Parents.Single() == tip &&
+                    repo.ReadText(id, new("file00000.txt")) == "edited\n" &&
+                    repo.FindEntry(id, new("file00001.txt")) == null && repo.Status() is [{ Untracked: true }];
+                repo.MixedReset(tip, actor);
+                return ok;
+            });
+        }
+    }
+    finally { parent.Delete(recursive: true); }
+}
+
 if (Include("checkout-dirty"))
 {
     using var fixture = new ReaderFixture(sha256, true);

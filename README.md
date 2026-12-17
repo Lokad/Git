@@ -117,6 +117,41 @@ paths already changed if a write fails or cancellation interrupts it.
 Keep other processes from editing the worktree until the operation ends.
 Files change individually before index and ref publication.
 
+## Stage and commit
+
+```csharp
+using Lokad.Git;
+
+var repo = Repository.Open(path);
+var actor = new GitIdentity("Ada", "ada@example.org", DateTimeOffset.UtcNow);
+repo.CreateBranch("release", repo.ResolveCommit("HEAD"), actor);
+repo.Checkout("release", actor);
+repo.StagePattern("docs/**/*.md");
+var commit = repo.Commit(actor, actor, "Update release notes\n"u8);
+repo.CreateAnnotatedTag("v2", commit, actor, "Release 2\n"u8);
+```
+
+`Status()` compares HEAD, the index and working files. `CompareStaged()`
+and `CompareUnstaged()` return path changes separately. Unstaged IDs
+describe file content that may exist only on disk. `ReadIndex()` includes
+conflict stages. Use `Stage(path)` for a file or directory or `StageAll()`
+for the whole worktree. Staging skips ignored additions unless forced.
+It checks file bytes even if size and timestamp match the index.
+
+`Move` carries local edits. `Remove` and `Restore` require the expected
+origin when deleting or replacing a file in a clone. Use `cached: true`
+with `Remove` or `staged: true` with `Restore` to change only the index.
+`SoftReset` moves HEAD and `MixedReset` also replaces the index.
+Both preserve working files and save the old tip in `ORIG_HEAD`.
+
+Set `GitCommitOptions.IncludeTracked` to include unstaged edits and
+deletions or `Amend` to replace the tip. Supply both identities and the
+exact message bytes, including any final newline. `WriteCommit` accepts
+a tree ID and ordered parents and leaves refs unchanged. `RenameBranch`
+moves local settings and the reflog. `DeleteBranch` protects active and
+unmerged branches. `CreateTag` creates a lightweight tag. `PeelTag`
+follows annotations and `DeleteTag` checks the expected direct object ID.
+
 ## Fetch from a remote
 
 `repo.Fetch("origin", actor)` uses the effective local path or `file://`
@@ -253,6 +288,7 @@ pairings can differ when several edited files compete.
 | --- | --- | --- |
 | Storage | SHA-1 and SHA-256, loose objects, v2 pack indexes, offset and reference deltas | Individual indexes with reverse maps must fit the 256 MiB cache. Chains are limited to 4,096 entries. Reads check index checksums, pack headers and trailers, zlib streams and object hashes for the requested chain. They do not audit unrelated pack entries. |
 | Discovery | Bare and working repositories, gitfiles, linked worktrees, common directories, UTF-8 config and multivalued settings | Configuration is read at open. User config and unconditional includes require explicit `RepositoryOptions`. Enable includes only for trusted input. Conditional includes are unsupported. Config is limited to 4 MiB. |
+| Authoring | Status, staging, commits, amendments, branches, tags and resets | Worktree operations require safe UTF-8 paths, a full index and built-in conversions. Index writes use v2 and invalidate stat data. No signing, hooks or recursive submodule updates. |
 | Revisions | Files and packed refs, detached and symbolic HEAD, branch and remote names, lightweight and annotated tags, unique hex prefixes of at least four digits, `^`, `~`, `^{}` and typed peeling | Reftable, alternates, promisor remotes, replacement objects and grafts are unsupported. Packed refs and shallow metadata are limited to 32 MiB each. |
 | History | Bounded first-parent walks, full ancestry in time or topological order, ancestor tests, merge bases, two-dot and symmetric ranges, tag globs, merged tags and nearest tag | A fresh two-dot range in time order tracks reachable IDs. Topological and symmetric queries retain graph edges. Description considers ten candidates. Renamed annotations requiring a long description are unsupported. |
 | Trees | Point lookup, recursive file enumeration, executable bits, symlinks, gitlinks, raw blobs, text and diffs with optional rename detection | Symlinks and submodules are never followed. No copy detection, text hunks or diffstat yet. Limits are 64 MiB per metadata object or text read, 128 MiB of active tree data, 1,024 directory levels and 1 MiB per path. |

@@ -44,6 +44,17 @@ foreach (bool sha256 in new[] { false, true })
         if (deleted.Single() != new GitPath("temporary") || clone.Checkout("v1", actor).ToString() != fixture.TaggedCommitId ||
             !File.ReadAllBytes(Path.Combine(path, ReaderFixture.FilePath)).SequenceEqual(ReaderFixture.TaggedFileContent))
             throw new InvalidOperationException("The packaged checkout failed.");
+        clone.CreateBranch("topic", clone.Resolve("HEAD"), actor);
+        clone.Checkout("topic", actor);
+        File.WriteAllText(Path.Combine(path, "notes.txt"), "notes\n");
+        clone.StagePattern("*.txt");
+        var commit = clone.Commit(actor, actor, "add notes\n"u8);
+        clone.RenameBranch("topic", "test", actor);
+        var tagId = clone.CreateAnnotatedTag("test-tag", commit, actor, "release\n"u8);
+        if (clone.Resolve("test") != commit || clone.PeelTag("test-tag") != commit ||
+            clone.ReadTag(tagId).TargetId != commit || clone.Status().Count != 0 ||
+            clone.ReadText(commit, new("notes.txt")) != "notes\n")
+            throw new InvalidOperationException("The packaged authoring workflow failed.");
     }
     finally { copies.Delete(recursive: true); }
 
