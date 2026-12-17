@@ -233,29 +233,41 @@ internal sealed class PackIndex
     internal sealed class AncestryLookup : IDisposable
     {
         private int _reads;
-        private ushort[]? _hints;
+        private int[]? _hints;
 
         internal int Find(PackIndex index, ObjectId id)
         {
-            if (_hints == null && index.Count is >= 2048 and <= ushort.MaxValue && ++_reads == 512)
+            // Larger packs take longer to scan. Keep the table bounded
+            // and wait until the walk can amortize the scan.
+            bool large = index.Count > ushort.MaxValue;
+            if (_hints == null && index.Count is >= 2048 and <= 1_048_576 &&
+                ++_reads == (large ? index.Count / 32 : 512))
             {
-                _hints = ArrayPool<ushort>.Shared.Rent(1 << 16);
+                _hints = ArrayPool<int>.Shared.Rent(1 << 16);
                 for (int i = 0; i < index.Count; i++)
-                    _hints[BinaryPrimitives.ReadUInt16BigEndian(index.Name(i))] = (ushort)i;
+                    _hints[BinaryPrimitives.ReadUInt16BigEndian(index.Name(i))] = i;
             }
             if (_hints != null)
             {
-                // Prefix collisions and untouched slots in the rented array
-                // are harmless. Only an exact full ID can skip the search.
-                int n = _hints[id.LeadingWord >> 48];
-                if (n < index.Count && new ObjectId(index.Name(n)) == id) return n;
+                ulong key = id.LeadingWord;
+                int n = _hints[key >> 48];
+                // IDs with the same prefix are adjacent. Probe backwards
+                // from the last one, bounding the work on long runs. An
+                // untouched pool slot is harmless. Only a full ID can hit.
+                for (int i = 0; i < 12 && (uint)n < (uint)index.Count; i++, n--)
+                {
+                    var bytes = index.Name(n);
+                    ulong word = BinaryPrimitives.ReadUInt64BigEndian(bytes);
+                    if (word < key) break;
+                    if (word == key && new ObjectId(bytes) == id) return n;
+                }
             }
             return index.FindOrdinal(id);
         }
 
         public void Dispose()
         {
-            if (_hints != null) ArrayPool<ushort>.Shared.Return(_hints);
+            if (_hints != null) ArrayPool<int>.Shared.Return(_hints);
             _hints = null;
         }
     }

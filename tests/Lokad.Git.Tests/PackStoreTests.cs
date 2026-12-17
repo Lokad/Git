@@ -141,23 +141,29 @@ public sealed class PackStoreTests : IDisposable
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void LongAncestryLookupsCheckCollidingPrefixesAndMissingIds(bool sha256)
+    [InlineData(false, 2048, 2)]
+    [InlineData(true, 2048, 2)]
+    [InlineData(false, 65568, 32)]
+    [InlineData(true, 65568, 32)]
+    public void LongAncestryLookupsCheckCollidingPrefixesAndMissingIds(bool sha256, int count, int run)
     {
-        // The last ID for each prefix wins the hint. The others must
-        // remain reachable, including those differing only in the tail.
+        // The last ID for each prefix wins the hint. Runs of 32 force
+        // both the backward scan and the binary search, including above
+        // ordinal 65535. IDs within a run differ only in the last byte.
         string Name(int prefix, int tail) => prefix.ToString("x4", CultureInfo.InvariantCulture)
             + new string('a', sha256 ? 56 : 32) + tail.ToString("x4", CultureInfo.InvariantCulture);
-        var rows = Enumerable.Range(0, 2048).Select(i => (Name(i / 2, i % 2), "blob", new byte[] { 1 })).ToArray();
-        string path = PackFixture.Write(Packs, sha256, rows);
+        var rows = Enumerable.Range(0, count).Select(i => (Name(i / run, i % run), "blob", Array.Empty<byte>())).ToArray();
+        // The index is the only input. Reuse an encoded empty blob.
+        byte[] empty = [0x30, 0x78, 0x9c, 3, 0, 0, 0, 0, 1];
+        string path = PackFixture.Write(Packs, sha256, rows, (s, _) => s.Write(empty));
         using var file = File.OpenHandle(Path.ChangeExtension(path, ".idx"));
-        var index = new PackIndex(file, sha256 ? GitObjectFormat.Sha256 : GitObjectFormat.Sha1, 1024 * 1024, default);
+        var index = new PackIndex(file, sha256 ? GitObjectFormat.Sha256 : GitObjectFormat.Sha1, 4 * 1024 * 1024, default);
         using var lookup = new PackIndex.AncestryLookup();
         for (int i = 0; i < rows.Length; i++)
             Assert.Equal(i, lookup.Find(index, ObjectId.Parse(rows[i].Item1)));
-        for (int i = 0; i < rows.Length / 2; i++)
-            Assert.Equal(-1, lookup.Find(index, ObjectId.Parse(Name(i, 2))));
+        for (int i = 0; i < count / run; i++)
+            Assert.Equal(-1, lookup.Find(index, ObjectId.Parse(Name(i, run))));
+        Assert.Equal(0, lookup.Find(index, ObjectId.Parse(Name(0, 0))));
         Assert.Equal(-1, lookup.Find(index, ObjectId.Parse(Name(65535, 0))));
     }
 
