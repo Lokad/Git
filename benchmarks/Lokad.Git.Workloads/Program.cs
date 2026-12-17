@@ -261,6 +261,57 @@ foreach (bool bare in new[] { true, false })
     finally { parent.Delete(recursive: true); }
 }
 
+foreach (int version in new[] { 2, 3, 4 })
+{
+    string label = $"worktree-index-{version}";
+    if (!(large || smoke) || !Include(label)) continue;
+    using var fixture = Empty();
+    var (tip, previous, _) = Generate(fixture).DirectoryTree(smoke ? 12 : 4096, 0);
+    var parent = Directory.CreateTempSubdirectory("lokad-index-");
+    try
+    {
+        var source = Repository.Open(fixture.DirectoryPath);
+        var repo = Repository.Init(parent.FullName, new() { Format = source.Format });
+        repo.SetConfigValues("index", null, "version", [version.ToString()]);
+        var packs = Path.Combine("objects", "pack");
+        foreach (var file in Directory.EnumerateFiles(Path.Combine(source.GitDirectory, packs)))
+            File.Copy(file, Path.Combine(repo.GitDirectory, packs, Path.GetFileName(file)));
+        var actor = new GitIdentity("Ada", "ada@example.org", DateTimeOffset.FromUnixTimeSeconds(1700001100));
+        ObjectId[] targets = [previous, tip];
+        var expected = targets.Select(id => source.EnumerateFiles(id).Select(e => new GitIndexEntry(e)).ToArray()).ToArray();
+        string index = Path.Combine(repo.GitDirectory, "index");
+        int step = 0;
+        int Reset()
+        {
+            int current = step++ % 2;
+            repo.MixedReset(targets[current], actor);
+            return current;
+        }
+        bool Check(int current)
+        {
+            Span<byte> header = stackalloc byte[8];
+            using (var file = File.OpenRead(index)) file.ReadExactly(header);
+            return System.Buffers.Binary.BinaryPrimitives.ReadInt32BigEndian(header[4..]) == version &&
+                repo.Resolve("HEAD") == targets[current] && repo.ReadIndex().SequenceEqual(expected[current]);
+        }
+        for (int i = 0; i < targets.Length; i++)
+        {
+            if (!Check(Reset())) throw new InvalidDataException("Incorrect initial index.");
+            if (git)
+            {
+                var listing = GitCli.RunAsync(parent.FullName, "ls-files", "--stage", "-z").GetAwaiter().GetResult();
+                var rows = string.Concat(expected[i].Select(e =>
+                    $"{Convert.ToString((int)e.File.Mode, 8)} {e.File.Id} 0\t{e.Path}\0"));
+                if (!listing.AsSpan().SequenceEqual(System.Text.Encoding.ASCII.GetBytes(rows)))
+                    throw new InvalidDataException("Git disagrees with the generated index.");
+            }
+        }
+        Console.WriteLine($"# {label} index_B={new FileInfo(index).Length}");
+        Run(label, Reset, Check);
+    }
+    finally { parent.Delete(recursive: true); }
+}
+
 foreach (int size in new[] { 64, 4096 })
 {
     string label = $"checkout-{size}";

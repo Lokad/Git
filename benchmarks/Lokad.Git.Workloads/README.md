@@ -41,6 +41,7 @@ Specify a comma-separated case-sensitive `--filter` on workload names.
 | `clone-bare`, `clone-working` | Clone a packed three-commit repository to an absent directory. Check HEAD, the annotated tag, origin and every object payload before discarding each copy outside the timer. |
 | `checkout-64`, `checkout-4096` | Alternate between two commits with a content or mode change every 100th path. Validate every file and executable bit. Use `--large` for the larger tree. |
 | `checkout-dirty` | Hard-reset an edited file, clean an ignored build directory and detach at the other commit. Recreate local edits outside the timer. |
+| `worktree-index-*` with `--large` | Alternate mixed resets between two 4,096-file commits on one reader. Check HEAD, the index version, all stages, paths, IDs and modes. Record on-disk bytes for versions 2, 3 and 4. With `--git`, compare both initial listings with `git ls-files --stage -z` outside timing. |
 | `status-clean-*`, `status-dirty-*` | Scan 64 or 4,096 tracked files, either clean or with an edit, deletion and untracked file. Use `--large` for the larger tree. |
 | `stage-all`, `commit-tracked` | Stage all three changes or commit just the tracked edit and deletion in the 64-file fixture. Check results and reset the index and branch outside the timer. |
 | `fetch-first`, `fetch-noop`, `fetch-incremental` | Refresh an empty mirror, a current mirror or one needing a single new commit. Use a fixed parent and force the branch update. Count compressed pack bytes including three preflight calls. |
