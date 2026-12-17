@@ -895,6 +895,34 @@ if (Include("shared-subtree"))
     }, entries => entries.Length == tips.Length && entries.All(e => e == last));
 }
 
+foreach (int roots in new[] { 128, 2048, 2049, 4096 })
+{
+    string label = $"subtree-resident-{roots}";
+    if (!(large || smoke) || !Include(label)) continue;
+    using var fixture = Empty();
+    var (tips, _, last) = Generate(fixture).SharedSubtree(smoke ? 32 : 4096, smoke ? 4 : roots);
+    var output = new GitTreeEntry?[tips.Length];
+    var reader = Repository.Open(fixture.DirectoryPath);
+    GitTreeEntry?[] Read()
+    {
+        for (int i = 0; i < tips.Length; i++) output[i] = reader.FindEntry(tips[i], last.Path);
+        return output;
+    }
+    bool Check(GitTreeEntry?[] entries) => entries.All(entry => entry == last);
+
+    // Load the pack index before measuring the additional memory retained
+    // by parsed commits, directories and paths. Keep one reader across passes.
+    using (reader.ReadObject(tips[0])) { }
+    if (!smoke)
+    {
+        long baseline = GC.GetTotalMemory(forceFullCollection: true);
+        if (!Check(Read())) throw new InvalidDataException("Incorrect shared path.");
+        long retained = GC.GetTotalMemory(forceFullCollection: true) - baseline;
+        Console.WriteLine($"# {label} retained_B={retained}");
+    }
+    Run(label, Read, Check);
+}
+
 if (git && Include("multi-pack-index"))
 {
     using var fixture = Empty();
