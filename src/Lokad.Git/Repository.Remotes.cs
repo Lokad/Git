@@ -2,6 +2,61 @@ namespace Lokad.Git;
 
 public sealed partial class Repository
 {
+    /// <summary>Adds a local remote and maps its branches to refs/remotes/&lt;name&gt;/*.</summary>
+    public void AddRemote(string name, string url)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(url);
+        EditRemote(name, create: true, edit =>
+        {
+            edit.Add(new("remote", name, "url", url));
+            edit.Add(new("remote", name, "fetch", $"+refs/heads/*:refs/remotes/{name}/*"));
+        });
+    }
+
+    /// <summary>Replaces all stored fetch URLs on a local remote and leaves push URLs and refspecs intact.</summary>
+    public void SetRemoteUrls(string name, IReadOnlyList<string> urls)
+    {
+        ArgumentNullException.ThrowIfNull(urls);
+        if (urls.Count == 0 || urls.Any(string.IsNullOrEmpty))
+            throw new ArgumentException("Expected one or more nonempty URLs.", nameof(urls));
+        EditRemote(name, create: false, edit =>
+        {
+            edit.Remove(e => e.Section == "remote" && e.Subsection == name && e.Name == "url");
+            foreach (var url in urls) edit.Add(new("remote", name, "url", url));
+        });
+    }
+
+    /// <summary>Removes the local remote section and associated local tracking settings.
+    /// Leaves previously fetched objects and references intact.</summary>
+    public void RemoveRemoteConfiguration(string name)
+    {
+        EditRemote(name, create: false, edit =>
+        {
+            var branches = edit.Entries.Where(e => e.Section == "branch" && e.Name == "remote")
+                .GroupBy(e => e.Subsection).Where(g => g.Last().Value == name).Select(g => g.Key).ToHashSet();
+            edit.Remove(e => e.Section == "remote" && e.Subsection == name ||
+                e.Section == "branch" && branches.Contains(e.Subsection) && e.Name is "remote" or "merge");
+        });
+    }
+
+    private void EditRemote(string name, bool create, Action<GitConfigEdit> change)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(name);
+        if (name.StartsWith('-') || !RefName.IsValid($"refs/remotes/{name}/branch"))
+            throw new ArgumentException("Invalid remote name.", nameof(name));
+        EditConfig(edit =>
+        {
+            bool Matches(GitConfigEntry entry) => entry.Section == "remote" && entry.Subsection == name;
+            var config = _layout.PreviewConfig(Path.Combine(CommonDirectory, "config")).Configuration;
+            if (!config.Where(Matches).SequenceEqual(edit.Entries.Where(Matches)))
+                throw new NotSupportedException("The remote has settings outside the local config.");
+            bool exists = edit.Entries.Any(Matches);
+            if (!create && !exists) throw new KeyNotFoundException("Missing remote.");
+            if (create && exists) throw new InvalidOperationException("The remote already exists.");
+            change(edit);
+        });
+    }
+
     /// <summary>Looks up a configured remote locally. Returns null for an unknown name.</summary>
     public GitRemote? FindRemote(string name)
     {

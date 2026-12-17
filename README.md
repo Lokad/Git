@@ -104,6 +104,12 @@ With no URL configured, Git uses the remote name as the input. Lookup is
 local and uses only the configuration scopes selected at open. Treat URLs
 as sensitive. Expanded URLs are limited to 4,194,304 characters per remote.
 
+`AddRemote("origin", url)` maps branches to `refs/remotes/origin/*`.
+`SetRemoteUrls` replaces the URL list while preserving push URLs and fetch
+refspecs. `RemoveRemoteConfiguration` removes local remote and branch
+tracking settings and keeps fetched refs and objects. These operations
+require the remote's settings to reside in the local config.
+
 ## Compare files and detect moves
 
 `Compare` streams changes in Git path order. Pass `null` as the first commit
