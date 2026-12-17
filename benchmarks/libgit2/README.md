@@ -78,7 +78,8 @@ the cost of hashing and temporary I/O.
 
 ## Select and check cases
 
-The default `--suite baseline` runs the original 28 cases. Select `refs` for
+The default `--suite baseline` runs 28 cases covering loose and packed
+repositories, release inspection, history, trees and blobs. Select `refs` for
 short and qualified branch and tag lookups, a loose override, a missing
 reference, known commit reads and separate versus paired endpoints. These
 fixtures have 10 and 10,000 names including remote branches. The lookup
@@ -91,7 +92,7 @@ thread. The level 1 and default-compression controls disable delta search.
 The third uses default compression and delta search. Setup checks the full
 object set, `git fsck --strict`, the ordered walk and the observed DEFLATE
 block types. The level 1 compressor can select different encodings on
-different systems. Use the same prepared packs for both builds.
+different systems. Use the same prepared packs for both runs.
 
 ```sh
 dotnet "$bin/Lokad.Git.Benchmarks.dll" --prepare-packs "$work/packs"

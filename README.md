@@ -36,6 +36,9 @@ Paths use slash-separated raw bytes. `GitPath.ToString()`, commit subjects
 and bodies use UTF-8 for display. Use `GitPath.Bytes`, `RawMessage` and
 `EncodingName` when exact bytes or a different encoding matter.
 
+Each operation runs on a single thread. To use multiple cores, run
+independent reads in parallel on the same `Repository` instance.
+
 `Repository` holds no open handles between operations. A history, tag or
 tree traversal can hold a pack open until its enumerator is disposed.
 The repository caches pack indexes and verified objects by ID. Commits,
