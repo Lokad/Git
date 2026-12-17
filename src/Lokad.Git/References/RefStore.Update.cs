@@ -199,13 +199,8 @@ internal sealed partial class RefStore
 
     private static string ReflogSuffix(GitIdentity actor, string message)
     {
-        if (string.IsNullOrEmpty(actor.Name) || string.IsNullOrEmpty(actor.Email) ||
-            actor.Name.AsSpan().ContainsAny("<>\0\n\r\t") || actor.Email.AsSpan().ContainsAny("<>\0\n\r\t") ||
-            message.AsSpan().ContainsAny('\0', '\n', '\r'))
-            throw new ArgumentException("Invalid reflog identity or message.");
-        int minutes = (int)actor.When.Offset.TotalMinutes;
-        string zone = FormattableString.Invariant($"{(minutes < 0 ? '-' : '+')}{Math.Abs(minutes) / 60:D2}{Math.Abs(minutes) % 60:D2}");
-        return FormattableString.Invariant($"{actor.Name} <{actor.Email}> {actor.When.ToUnixTimeSeconds()} {zone}\t{message}\n");
+        if (message.AsSpan().ContainsAny('\0', '\n', '\r')) throw new ArgumentException("Invalid reflog message.");
+        return $"{actor.Format()}\t{message}\n";
     }
 
     private void StageLog(ReferenceFiles transaction, string name, ObjectId? oldId, ObjectId? newId,

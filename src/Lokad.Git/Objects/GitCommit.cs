@@ -6,6 +6,17 @@ namespace Lokad.Git;
 /// <summary>A Git identity and the time recorded with it, including its original UTC offset.</summary>
 public sealed record GitIdentity(string Name, string Email, DateTimeOffset When)
 {
+    internal string Format()
+    {
+        if (string.IsNullOrWhiteSpace(Name) || string.IsNullOrWhiteSpace(Email) ||
+            Name.AsSpan().ContainsAny("<>\0\n\r\t") || Email.AsSpan().ContainsAny("<>\0\n\r\t") ||
+            Name != Name.Trim() || Email != Email.Trim() || When.ToUnixTimeSeconds() < 0)
+            throw new ArgumentException("Invalid Git identity.");
+        int minutes = (int)When.Offset.TotalMinutes;
+        string zone = FormattableString.Invariant($"{(minutes < 0 ? '-' : '+')}{Math.Abs(minutes) / 60:D2}{Math.Abs(minutes) % 60:D2}");
+        return FormattableString.Invariant($"{Name} <{Email}> {When.ToUnixTimeSeconds()} {zone}");
+    }
+
     internal static GitIdentity Parse(ReadOnlySpan<byte> value)
     {
         var when = Validate(value, out int open, out int close);
