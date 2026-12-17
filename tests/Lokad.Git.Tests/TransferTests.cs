@@ -196,6 +196,108 @@ public sealed class TransferTests
         Assert.Equal(reject ? 1 : 0, secrets.Erases);
     }
 
+    private static byte[] Advertisement(bool atomic)
+    {
+        var ad = new PacketRequest();
+        ad.Line(new string('0', 40) + " capabilities^{}", "report-status delete-refs object-format=sha1" +
+            (atomic ? " atomic" : ""));
+        return ad.Finish().ToArray();
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    public async Task SshPushNegotiatesAtomicAndKeepsUnconfirmedUpdatesUnknown(bool atomic, bool truncate)
+    {
+        using var source = new ReaderFixture(false, false);
+        var repo = Repository.Open(source.DirectoryPath);
+        repo.AddRemote("deploy", SshUrl);
+        var status = new PacketRequest();
+        status.Line("unpack ok");
+        status.Line("ok refs/heads/main");
+        byte[] response = truncate ? [] : status.Finish().ToArray();
+        var session = new Session(new UploadPackTests.ShortStream([.. Advertisement(atomic), .. response]));
+        var provider = new Provider(session);
+        Task<GitPushResult> Push() => repo.PushAsync("deploy", [new("refs/heads/main", repo.Resolve("main"))], Actor,
+            new() { Atomic = true }, new() { SshTransport = provider });
+        if (!atomic)
+        {
+            await Assert.ThrowsAsync<NotSupportedException>(Push);
+            Assert.Empty(session.Input.ToArray());
+        }
+        else
+        {
+            var result = await Push();
+            Assert.Equal(truncate ? GitPushStatus.Unknown : GitPushStatus.Updated, Assert.Single(result.Updates).Status);
+            Assert.True(session.InputClosed);
+            Assert.Contains("report-status atomic", Encoding.ASCII.GetString(session.Input.ToArray()));
+        }
+        Assert.True(session.Disposed);
+        Assert.Equal(GitSshService.ReceivePack, provider.Request?.Service);
+        Assert.Equal(0, provider.Request?.ProtocolVersion);
+        Assert.Equal("git-receive-pack 'team/it'\\''s mine.git'", provider.Request?.Command);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PushCredentialsBelongToTheEffectiveDestinationAndPostIsNeverRetriedOnLoss(bool drop)
+    {
+        using var source = new ReaderFixture(false, false);
+        var repo = Repository.Open(source.DirectoryPath);
+        repo.AddRemote("publish", "https://read.example/team/project.git");
+        repo.SetConfigValues("url", "https://host.example/", "pushInsteadOf", ["https://read.example/"]);
+        using var handler = new SmartPush(drop);
+        var secrets = new Credentials();
+        var options = new GitTransferOptions { Credentials = secrets, HttpHandler = handler };
+        var result = await repo.PushAsync("publish", [new("refs/heads/main", repo.Resolve("main"))], Actor, transfer: options);
+        Assert.Equal(1, handler.Posts);
+        Assert.Equal(1, secrets.Gets);
+        Assert.Equal(drop ? 0 : 1, secrets.Stores);
+        Assert.Equal(0, secrets.Erases);
+        var status = Assert.Single(result.Updates);
+        Assert.Equal(drop ? GitPushStatus.Unknown : GitPushStatus.Rejected, status.Status);
+        Assert.DoesNotContain("private", status.ToString());
+    }
+
+    private sealed class SmartPush(bool drop) : HttpMessageHandler
+    {
+        internal int Posts;
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage message, CancellationToken token)
+        {
+            bool get = message.Method == HttpMethod.Get;
+            Assert.Equal(HttpsUrl + (get ? "/info/refs?service=git-receive-pack" : "/git-receive-pack"),
+                message.RequestUri?.AbsoluteUri);
+            Assert.False(message.Headers.Contains("Git-Protocol"));
+            if (message.Headers.Authorization == null)
+            {
+                var challenge = new HttpResponseMessage(HttpStatusCode.Unauthorized);
+                challenge.Headers.WwwAuthenticate.Add(new AuthenticationHeaderValue("Basic"));
+                return challenge;
+            }
+            Assert.Equal("Basic", message.Headers.Authorization.Scheme);
+            if (!get)
+            {
+                Posts++;
+                var request = await message.Content!.ReadAsByteArrayAsync(token);
+                Assert.True(request.AsSpan().IndexOf("0000PACK"u8) > 0);
+                if (drop) throw new HttpRequestException("private diagnostic");
+            }
+            var report = new PacketRequest();
+            report.Line("unpack ok");
+            report.Line("ng refs/heads/main private diagnostic");
+            var result = new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new ByteArrayContent(get ? Advertisement(true) : report.Finish().ToArray())
+            };
+            result.Content.Headers.ContentType = new MediaTypeHeaderValue("application/x-git-receive-pack-" +
+                (get ? "advertisement" : "result"));
+            return result;
+        }
+    }
+
     private sealed class Credentials : IGitCredentialProvider
     {
         internal int Gets, Stores, Erases;
