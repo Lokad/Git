@@ -144,6 +144,7 @@ public sealed partial class Repository
         transaction.Reserve(Path.Combine(CommonDirectory, "config"));
         var repo = WorkingCopy(false, null);
         transaction.Reserve(IndexPath);
+        repo.CheckNoIntegration();
         var head = repo.FindReference("HEAD") ?? throw new InvalidDataException("Missing HEAD.");
         var previous = head.Id is { } id ? repo.ReadCommit(id, cancellationToken) : null;
         if (options.Amend && previous == null) throw new InvalidOperationException("No commit to amend.");

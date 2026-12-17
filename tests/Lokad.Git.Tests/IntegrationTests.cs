@@ -1,0 +1,189 @@
+using System.Text;
+using Lokad.Git.Fixtures;
+using static Lokad.Git.Tests.AuthorTests;
+using static Lokad.Git.Tests.TreeMergeTests;
+
+namespace Lokad.Git.Tests;
+
+public sealed class IntegrationTests : IDisposable
+{
+    private readonly DirectoryInfo _root = Directory.CreateTempSubdirectory("lokad-integrate-");
+    private string Root => _root.FullName;
+    private string At(string name) => Path.Combine(Root, name);
+    private void Put(string name, string text) => File.WriteAllText(At(name), text);
+    public void Dispose() => _root.Delete(true);
+
+    [Theory]
+    [InlineData(GitObjectFormat.Sha1)]
+    [InlineData(GitObjectFormat.Sha256)]
+    public void FastForwardForcedAndDivergentMergesKeepParentOrder(GitObjectFormat format)
+    {
+        var repo = Repository.Init(Root, new() { Format = format });
+        var root = Commit(repo, [], ("a", "1\n2\n3\n"));
+        repo.HardReset(root, Actor);
+        var left = Commit(repo, [root], ("a", "a\n2\n3\n"));
+        var right = Commit(repo, [root], ("a", "1\n2\nc\n"));
+        Assert.Equal(GitIntegrationStatus.FastForwarded, repo.Merge(left, Actor, GitMergeMode.FastForwardOnly).Status);
+        Assert.Equal(root, repo.Resolve("ORIG_HEAD"));
+        Assert.Equal(GitIntegrationStatus.UpToDate, repo.Merge(root, Actor).Status);
+        Assert.Throws<InvalidOperationException>(() => repo.Merge(right, Actor, GitMergeMode.FastForwardOnly));
+        Assert.Equal(left, repo.Resolve("main"));
+        var merge = repo.Merge(right, Actor, message: "merge\n"u8.ToArray());
+        Assert.Equal(GitIntegrationStatus.Committed, merge.Status);
+        Assert.Equal([left, right], repo.ReadCommit(merge.Head).Parents);
+        Assert.Equal(left, repo.Resolve("ORIG_HEAD"));
+        Assert.Equal("a\n2\nc\n", File.ReadAllText(At("a")));
+        Assert.Equal("merge", repo.ReadCommit(merge.Head).Subject);
+        Assert.Empty(repo.Status());
+        var next = Commit(repo, [merge.Head], ("a", "ready"));
+        var forced = repo.Merge(next, Actor, GitMergeMode.NoFastForward);
+        Assert.Equal([merge.Head, next], repo.ReadCommit(forced.Head).Parents);
+        Assert.Equal("ready", File.ReadAllText(At("a")));
+        Assert.Equal(forced.Head, repo.Resolve("main"));
+    }
+
+    [Fact]
+    public void ConflictsCanBeResolvedAfterReopenOrAborted()
+    {
+        var repo = Repository.Init(Root);
+        var root = Commit(repo, [], ("f", "base\n"));
+        var left = Commit(repo, [root], ("f", "one\n"));
+        var right = Commit(repo, [root], ("f", "two\n"), ("added", "incoming"));
+        repo.HardReset(left, Actor);
+        Put("mine", "keep");
+        var stop = repo.Merge(right, Actor);
+        Assert.Equal(GitIntegrationStatus.Conflicts, stop.Status);
+        Assert.Equal(GitConflictKind.Content, Assert.Single(stop.Conflicts).Kind);
+        Assert.Equal(left, repo.Resolve("HEAD"));
+        Assert.Equal([1, 2, 3], repo.ReadIndex().Where(e => e.Path.ToString() == "f").Select(e => e.Stage));
+        Assert.Contains("<<<<<<< HEAD\none\n=======\ntwo\n>>>>>>> incoming", File.ReadAllText(At("f")));
+        Assert.Throws<InvalidOperationException>(() => repo.ContinueIntegration(Actor));
+        Assert.Throws<InvalidOperationException>(() => repo.Checkout("main", Actor));
+        Assert.Throws<InvalidOperationException>(() => repo.SoftReset(root, Actor));
+        Put("f", "abort this");
+        repo.Stage(new("f"));
+        Assert.Throws<InvalidOperationException>(() => repo.Commit(Author, Actor, "wrong"u8));
+        Repository.Open(Root).AbortIntegration();
+        Assert.Equal("one\n", File.ReadAllText(At("f")));
+        Assert.Equal("keep", File.ReadAllText(At("mine")));
+        Assert.False(File.Exists(At("added")));
+        Assert.False(File.Exists(At(".git/MERGE_HEAD")));
+        Assert.Empty(repo.Status(false));
+        repo.Merge(right, Actor);
+        Put("f", "both\n");
+        repo.Stage(new("f"));
+        var result = Repository.Open(Root).ContinueIntegration(Actor);
+        Assert.Equal(GitIntegrationStatus.Committed, result.Status);
+        Assert.Equal([left, right], repo.ReadCommit(result.Head).Parents);
+        Assert.Equal("both\n", repo.ReadText(result.Head, new("f")));
+        Assert.Equal("incoming", File.ReadAllText(At("added")));
+        Assert.False(File.Exists(At(".git/lokad-integration")));
+        Assert.False(File.Exists(At(".git/MERGE_MSG")));
+    }
+
+    [Fact]
+    public void RejectsDirtyOrBlockedChangesWithoutMutatingTrackedFiles()
+    {
+        var repo = Repository.Init(Root);
+        var root = Commit(repo, [], ("a", "base"));
+        var target = Commit(repo, [root], ("a", "next"), ("b", "new"));
+        repo.HardReset(root, Actor);
+        Put("a", "local");
+        Assert.Throws<GitCheckoutConflictException>(() => repo.Merge(target, Actor));
+        repo.StageAll();
+        Assert.Throws<GitCheckoutConflictException>(() => repo.Merge(target, Actor));
+        Assert.Equal("local", File.ReadAllText(At("a")));
+        repo.HardReset(root, Actor);
+        Put("b", "blocked");
+        Assert.Throws<GitCheckoutConflictException>(() => repo.Merge(target, Actor));
+        Assert.Equal("blocked", File.ReadAllText(At("b")));
+        File.Delete(At("b"));
+        Put(".git/HEAD.lock", "busy");
+        Assert.Throws<GitLockException>(() => repo.Merge(target, Actor));
+        Assert.Throws<OperationCanceledException>(() => repo.Merge(target, Actor, cancellationToken: new(true)));
+        Assert.Equal(root, repo.Resolve("main"));
+        Assert.Empty(repo.Status());
+        Assert.Equal("base", File.ReadAllText(At("a")));
+        Assert.False(File.Exists(At(".git/index.lock")));
+    }
+
+    [Fact]
+    public void CherryPickPreservesAuthorshipAndRevertRestoresTheTree()
+    {
+        var repo = Repository.Init(Root);
+        var root = Commit(repo, [], ("a", "base"));
+        var topic = Commit(repo, [root], ("a", "changed"));
+        var main = Commit(repo, [root], ("a", "base"), ("b", "added"));
+        repo.HardReset(main, Actor);
+        var pick = repo.CherryPick(topic, Actor);
+        var picked = repo.ReadCommit(pick.Head);
+        Assert.Equal(Author, picked.Author);
+        Assert.Equal(Actor, picked.Committer);
+        Assert.Equal(main, Assert.Single(picked.Parents));
+        Assert.Equal("changed", File.ReadAllText(At("a")));
+        var reverted = repo.Revert(pick.Head, Actor);
+        Assert.Equal(repo.ReadCommit(main).TreeId, repo.ReadCommit(reverted.Head).TreeId);
+        Assert.Equal("added", File.ReadAllText(At("b")));
+        var merge = repo.Merge(topic, Actor);
+        Assert.Throws<ArgumentException>(() => repo.Revert(merge.Head, Actor));
+        var undone = repo.Revert(merge.Head, Actor, mainline: 1);
+        Assert.Equal(repo.ReadCommit(reverted.Head).TreeId, repo.ReadCommit(undone.Head).TreeId);
+        Assert.Empty(repo.Status());
+    }
+
+    [Fact]
+    public void RebaseContinuesThroughAConflictWithoutPublishingIntermediateTips()
+    {
+        var repo = Repository.Init(Root);
+        var root = Commit(repo, [], ("f", "base"));
+        var upstream = Commit(repo, [root], ("f", "upstream"));
+        var a = Commit(repo, [root], ("f", "base"), ("a", "first"));
+        var b = Commit(repo, [a], ("f", "ours"), ("a", "first"));
+        var c = Commit(repo, [b], ("f", "ours"), ("a", "first"), ("c", "last"));
+        repo.HardReset(c, Actor);
+        var stop = repo.Rebase(upstream, Actor);
+        Assert.Equal(GitIntegrationStatus.Conflicts, stop.Status);
+        Assert.Equal(c, repo.Resolve("main"));
+        Assert.False(File.Exists(At("c")));
+        Assert.True(File.Exists(At(".git/REBASE_HEAD")));
+        repo.AbortIntegration();
+        Assert.Equal("last", File.ReadAllText(At("c")));
+        Assert.Equal("ours", File.ReadAllText(At("f")));
+        repo.Rebase(upstream, Actor);
+        Put("f", "resolved");
+        repo.Stage(new("f"));
+        var result = Repository.Open(Root).ContinueIntegration(Actor);
+        Assert.Equal(GitIntegrationStatus.Committed, result.Status);
+        Assert.Equal(result.Head, repo.Resolve("main"));
+        Assert.Equal(c, repo.Resolve("ORIG_HEAD"));
+        Assert.Equal(upstream, repo.Resolve("main~3"));
+        Assert.Equal("first", File.ReadAllText(At("a")));
+        Assert.Equal("last", File.ReadAllText(At("c")));
+        Assert.Equal("resolved", File.ReadAllText(At("f")));
+        Assert.False(File.Exists(At(".git/REBASE_HEAD")));
+        Assert.Empty(repo.Status());
+    }
+
+    [GitTheory]
+    [InlineData(GitObjectFormat.Sha1)]
+    [InlineData(GitObjectFormat.Sha256)]
+    public async Task GitRecognizesConflictStagesAndCanStageResolution(GitObjectFormat format)
+    {
+        var repo = Repository.Init(Root, new() { Format = format });
+        var root = Commit(repo, [], ("f", "initial"));
+        var left = Commit(repo, [root], ("f", "ours"));
+        var right = Commit(repo, [root], ("f", "theirs"));
+        repo.HardReset(left, Actor);
+        var conflict = Assert.Single(repo.Merge(right, Actor).Conflicts);
+        var expected = new[] { conflict.Base, conflict.Ours, conflict.Theirs }.Select((e, i) =>
+            $"100644 {e!.Value.Id} {i + 1}\tf\n");
+        Assert.Equal(string.Concat(expected), Encoding.UTF8.GetString(await GitCli.RunAsync(Root, "ls-files", "-u")));
+        Assert.Equal("UU f\n", Encoding.UTF8.GetString(await GitCli.RunAsync(Root, "status", "--porcelain")));
+        Put("f", "agreed");
+        await GitCli.RunAsync(Root, "add", "f");
+        var result = repo.ContinueIntegration(Actor);
+        Assert.Equal([left, right], repo.ReadCommit(result.Head).Parents);
+        Assert.Empty(await GitCli.RunAsync(Root, "status", "--porcelain"));
+        await GitCli.RunAsync(Root, "fsck", "--strict");
+    }
+}

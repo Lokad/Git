@@ -47,6 +47,7 @@ public sealed partial class Repository
             throw new NotSupportedException("Expected a direct local branch.");
         var head = repo.FindReference("HEAD") ?? throw new InvalidDataException("Missing HEAD.");
         bool current = head.SymbolicTarget == source;
+        if (current) CheckNoIntegration();
         if (destination == null && current) throw new InvalidOperationException("Cannot delete the current branch.");
         repo.CheckOtherWorktrees(source, token);
         var changes = new List<GitReferenceUpdate> { new(source, branch.Value, null) };

@@ -36,6 +36,7 @@ public sealed partial class Repository
         transaction.Reserve(Path.Combine(CommonDirectory, "config"));
         var repo = WorkingCopy(false, null);
         transaction.Reserve(IndexPath);
+        repo.CheckNoIntegration();
         var head = repo.FindReference("HEAD") ?? throw new InvalidDataException("Missing HEAD.");
         if (mixed)
         {
@@ -84,6 +85,7 @@ public sealed partial class Repository
         using var transaction = new ReferenceFiles();
         var indexPath = Path.Combine(GitDirectory, "index");
         transaction.Reserve(indexPath);
+        repo.CheckNoIntegration();
         var entries = WorktreeIndex.Read(indexPath, Format, token);
         var head = repo.FindReference("HEAD") ?? throw new InvalidDataException("Missing HEAD.");
         var updates = HeadUpdates(head, reset);
