@@ -723,6 +723,15 @@ foreach (int count in new[] { 10, 10000 })
     Measure(label + "-changed", Read, Check, Publish);
 }
 
+foreach (int count in new[] { 1, 8, 32 })
+{
+    string label = $"refs-resident-{count}";
+    if (!(large || smoke) || !Include(label)) continue;
+    using var readers = new ResidentReferences(count);
+    readers.Prepare(label, sha256, smoke);
+    Run(label, readers.Read, readers.Check);
+}
+
 if ((large || smoke) && Include("refs-100000"))
 {
     using var fixture = new ReaderFixture(sha256, true);
