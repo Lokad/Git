@@ -62,6 +62,8 @@ Specify a comma-separated case-sensitive `--filter` on workload names.
 | `seek-*` | Read the first and last 64 bytes on a warm repository. Cross the blob cache limit and the spill limit. |
 | `delta-*` | Verify each intermediate object before measuring. Read and copy a depth-50 text or binary delta chain or a depth-eight chain with 2 MiB versions. Verify the spill path and every byte. |
 | `--large` | Add `graph-100000` (300,000 objects, full merge walk from fresh open) and `refs-100000` (remote lookup and full enumeration with a loose override). |
+| `concurrent-refs`, `concurrent-repack` with `--parallel --large` | Release a reader and writer together. Check 128 short lookups per atomic replacement of 10,000 packed refs with size and timestamp preserved, or 128 verified raw commit reads per consolidation of a 1,000-commit merge history with one new loose commit per cycle. Check the publication after each barrier and record process handles at both ends. |
+| `concurrent-spill` with `--parallel --large` | Four dedicated workers share a reader and each repeatedly verify and copy the same 2 MiB high-entropy blob from a private temporary file. Report throughput including byte checks, per-call allocations and process peak RSS. |
 | `--parallel` | Run the worker suite separately. Use 1, 2 and 4 dedicated threads reading either the same object or disjoint sets of 2 KiB blobs across eight packs. Compare one shared repository with one per worker. Give these runs a dedicated CPU set. |
 
 The graph experiment measures Git's optional acceleration and checks

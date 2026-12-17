@@ -34,14 +34,14 @@ internal static class StartupWorkload
         var rows = new (double Ns, long Bytes, long Peak)[samples];
         for (int i = -3; i < (smoke ? 0 : samples); i++)
         {
-            long start = Stopwatch.GetTimestamp();
+            long start = smoke ? 0 : Stopwatch.GetTimestamp();
             using var process = Process.Start(info) ?? throw new InvalidOperationException("Failed to start worker.");
             if (!process.WaitForExit(30000))
             {
                 process.Kill(entireProcessTree: true);
                 throw new TimeoutException("Startup worker timed out.");
             }
-            double ns = Stopwatch.GetElapsedTime(start).TotalNanoseconds;
+            double ns = smoke ? 0 : Stopwatch.GetElapsedTime(start).TotalNanoseconds;
             var parts = process.StandardOutput.ReadToEnd().Trim().Split(',');
             if (process.ExitCode != 0 || parts.Length != 4 || parts[0] != fixture.TipId || parts[1] != expected ||
                 !long.TryParse(parts[2], out var bytes) || !long.TryParse(parts[3], out var peak))

@@ -143,6 +143,20 @@ if (parallel || smoke)
         using var fixture = Empty();
         SharedReaders.Run(name, Generate(fixture), workers, shared, same, smoke ? 8 : samples, smoke);
     }
+    if (large || smoke)
+    {
+        if (Include("concurrent-refs")) ConcurrentStorage.PackedRefs(sha256, samples, smoke);
+        if (Include("concurrent-repack"))
+        {
+            using var fixture = Empty();
+            ConcurrentStorage.Repack(fixture, Generate(fixture), samples, smoke);
+        }
+        if (Include("concurrent-spill"))
+        {
+            using var fixture = Empty();
+            ConcurrentStorage.Spill(Generate(fixture), samples, smoke);
+        }
+    }
     if (parallel && !smoke)
     {
         if (selected == 0) throw new ArgumentException("No matching workloads.");
