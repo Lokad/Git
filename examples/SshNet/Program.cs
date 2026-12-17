@@ -17,7 +17,12 @@ var repo = await Repository.CloneAsync(args[0], args[1], transfer: options, canc
 if (args.Length == 5)
 {
     var temp = Directory.CreateTempSubdirectory("lokad-ssh-check-");
-    try { await Lokad.Git.Fixtures.TransferChecks.VerifyAsync(args[0], temp.FullName, repo, options, timeout.Token); }
+    try
+    {
+        if (source.Host != "127.0.0.1") throw new ArgumentException("Verification requires the disposable loopback server.");
+        await Lokad.Git.Fixtures.TransferChecks.VerifyAsync(args[0], temp.FullName, repo, options, timeout.Token);
+        await Lokad.Git.Fixtures.TransferChecks.VerifyPushAsync(args[0], temp.FullName, repo, options, timeout.Token);
+    }
     finally { temp.Delete(recursive: true); }
 }
 Console.WriteLine(repo.FindReference("HEAD")?.Id);

@@ -13,7 +13,7 @@ public sealed class HttpsLoopbackTests
     [GitTheory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task SmartHttpsExchangesWithIsolatedUploadPack(bool sha256)
+    public async Task SmartHttpsExchangesWithIsolatedGitServices(bool sha256)
     {
         using var remote = new ReaderFixture(sha256, false);
         using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
@@ -43,7 +43,9 @@ public sealed class HttpsLoopbackTests
                 cancellationToken: timeout.Token);
             Assert.Equal(remote.TipId, clone.Resolve("HEAD").ToString());
             await TransferChecks.VerifyAsync(url, root.FullName, clone, options, timeout.Token);
-            foreach (var name in new[] { "mirror", "clone", "exact" })
+            await TransferChecks.VerifyPushAsync(url, root.FullName, clone, options, timeout.Token);
+            await GitCli.RunAsync(remote.DirectoryPath, "fsck", "--strict");
+            foreach (var name in new[] { "mirror", "clone", "exact", "published" })
                 await GitCli.RunAsync(Path.Combine(root.FullName, name), "fsck", "--strict");
         }
         finally
@@ -67,16 +69,24 @@ public sealed class HttpsLoopbackTests
             while (length < 4 || !buffer.AsSpan(length - 4, 4).SequenceEqual("\r\n\r\n"u8))
                 await ssl.ReadExactlyAsync(buffer.AsMemory(length++, 1), token);
             var headers = Encoding.ASCII.GetString(buffer, 0, length).Split("\r\n");
-            Assert.Contains("Git-Protocol: version=2", headers);
-            bool advertise = headers[0] == "GET /test.git/info/refs?service=git-upload-pack HTTP/1.1";
-            if (!advertise) Assert.Equal("POST /test.git/git-upload-pack HTTP/1.1", headers[0]);
+            bool push = headers[0].Contains("git-receive-pack", StringComparison.Ordinal);
+            string service = push ? "receive-pack" : "upload-pack";
+            if (!push) Assert.Contains("Git-Protocol: version=2", headers);
+            bool advertise = headers[0] == $"GET /test.git/info/refs?service=git-{service} HTTP/1.1";
+            if (!advertise) Assert.Equal($"POST /test.git/git-{service} HTTP/1.1", headers[0]);
             string? size = headers.FirstOrDefault(h => h.StartsWith("Content-Length:", StringComparison.OrdinalIgnoreCase));
             byte[] body = new byte[size == null ? 0 : int.Parse(size[15..])];
             await ssl.ReadExactlyAsync(body, token);
-            string[] args = advertise ? ["upload-pack", "--stateless-rpc", "--advertise-refs", "."] :
-                ["upload-pack", "--stateless-rpc", "."];
+            string[] args = advertise ? [service, "--stateless-rpc", "--advertise-refs", "."] :
+                [service, "--stateless-rpc", "."];
             var reply = await GitCli.RunWithInputAsync(root, body, args);
-            string type = "application/x-git-upload-pack-" + (advertise ? "advertisement" : "result");
+            if (push && advertise)
+            {
+                var preamble = new PacketRequest();
+                preamble.Line("# service=git-receive-pack");
+                reply = [.. preamble.Finish().Span, .. reply];
+            }
+            string type = $"application/x-git-{service}-" + (advertise ? "advertisement" : "result");
             var header = $"HTTP/1.1 200 OK\r\nContent-Type: {type}\r\nContent-Length: {reply.Length}\r\nConnection: close\r\n\r\n";
             await ssl.WriteAsync(Encoding.ASCII.GetBytes(header), token);
             await ssl.WriteAsync(reply, token);

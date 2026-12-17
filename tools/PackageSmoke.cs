@@ -37,6 +37,7 @@ foreach (bool sha256 in new[] { false, true })
         string path = Path.Combine(copies.FullName, "working");
         var clone = Repository.Clone(bare.GitDirectory, path);
         await TransferChecks.VerifyAsync(bare.GitDirectory, copies.FullName, clone, new(), default);
+        await TransferChecks.VerifyPushAsync(bare.GitDirectory, copies.FullName, clone, new(), default);
         File.WriteAllText(Path.Combine(path, ReaderFixture.FilePath), "edited");
         File.WriteAllText(Path.Combine(path, "temporary"), "remove");
         clone.HardReset(clone.Resolve("HEAD"), actor, bare.GitDirectory);

@@ -14,7 +14,7 @@ user = pwd.getpwuid(os.getuid()).pw_name
 if os.getuid() == 0:
     raise RuntimeError("Run as an ordinary user.")
 
-with tempfile.TemporaryDirectory(prefix="lokad-sshd-", dir=pathlib.Path.home()) as directory:
+def verify(directory, algorithm):
     root = pathlib.Path(directory)
     env = dict(PATH=os.environ["PATH"], HOME=directory, GIT_CONFIG_NOSYSTEM="1",
                GIT_CONFIG_GLOBAL=os.devnull, DOTNET_CLI_HOME=directory,
@@ -32,7 +32,7 @@ with tempfile.TemporaryDirectory(prefix="lokad-sshd-", dir=pathlib.Path.home()) 
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
     repo = root / "team's project.git"
-    run("git", "init", "-q", "--bare", "-b", "main", repo)
+    run("git", "init", "-q", "--bare", "-b", "main", "--object-format=" + algorithm, repo)
 
     def git(*args, data=b""):
         return run("git", "-C", repo, *args, data=data)
@@ -41,15 +41,20 @@ with tempfile.TemporaryDirectory(prefix="lokad-sshd-", dir=pathlib.Path.home()) 
     tree = git("mktree", data=f"100644 blob {blob}\treadme\n".encode())
     parents = []
     for i in range(3):
+        env["GIT_AUTHOR_DATE"] = env["GIT_COMMITTER_DATE"] = f"{1700000000 + i} +0000"
         tip = git("-c", "user.name=Tester", "-c", "user.email=t@example.org", "commit-tree", tree, "-m", str(i), *parents)
         parents = ["-p", tip]
     git("update-ref", "refs/heads/main", tip)
     # The temporary server accepts only the expected service and this fixture.
-    command = "GIT_PROTOCOL=version=2 git-upload-pack '" + str(repo).replace("'", "'\\''") + "'"
+    quoted = "'" + str(repo).replace("'", "'\\''") + "'"
+    upload = "GIT_PROTOCOL=version=2 git-upload-pack " + quoted
+    receive = "git-receive-pack " + quoted
     (root / "serve").write_text(
-        "set -eu\n" +
-        'test "$SSH_ORIGINAL_COMMAND" = ' + shlex.quote(command) + "\n" +
-        "export GIT_PROTOCOL=version=2 GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null\n" +
+        "set -eu\nexport GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null\n" +
+        'if test "$SSH_ORIGINAL_COMMAND" = ' + shlex.quote(receive) + "; then\n" +
+        "  exec " + shlex.quote(shutil.which("git-receive-pack")) + " " + shlex.quote(str(repo)) + "\nfi\n" +
+        'test "$SSH_ORIGINAL_COMMAND" = ' + shlex.quote(upload) + "\n" +
+        "export GIT_PROTOCOL=version=2\n" +
         "exec " + shlex.quote(shutil.which("git-upload-pack")) + " " + shlex.quote(str(repo)) + "\n")
     config = root / "server.conf"
     config.write_text(f"""ListenAddress 127.0.0.1
@@ -89,7 +94,13 @@ ForceCommand {shutil.which("sh")} {root}/serve
                     run("git", "-C", target, "fsck", "--strict")
                 elif result.returncode == 0 or target.exists():
                     raise RuntimeError("Unexpected authentication success.")
-            print(f".NET {version} verified authentication, clone, mirror, prune, exact fetch, refusal and depth changes.")
+            git("fsck", "--strict")
+            print(f".NET {version} {algorithm} verified authentication, clone, fetch, depth, push, leases and deletion.")
     finally:
         server.terminate()
         server.wait(timeout=10)
+
+
+for algorithm in ("sha1", "sha256"):
+    with tempfile.TemporaryDirectory(prefix="lokad-sshd-", dir=pathlib.Path.home()) as directory:
+        verify(directory, algorithm)
