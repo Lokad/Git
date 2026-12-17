@@ -65,11 +65,8 @@ public sealed partial class Repository
 
         var next = previous.Where(id => !kinds.ContainsKey(id)).ToHashSet();
         next.UnionWith(boundaries.Where(kinds.ContainsKey));
-        if (!previous.SetEquals(next)) StageBoundaries(transaction, shallowPath, next, cancellationToken);
-        var primary = StageFetchHead(transaction, selection, options.WriteFetchHead, head, cancellationToken);
-        _refs.StageUpdates(transaction, this, changes, committer, "fetch", cancellationToken, next);
-        transaction.Publish(cancellationToken);
-        return new(changes.AsReadOnly(), primary, pack.Count, pack.Bytes);
+        return PublishFetch(transaction, selection, changes, options, committer, head, previous, next,
+            pack.Count, pack.Bytes, cancellationToken);
 
         void Transfer(GitObject obj)
         {
@@ -78,6 +75,18 @@ public sealed partial class Repository
                 cursor.TryRead(obj.Id, cancellationToken, retainSnapshot: false);
             if (existing == null) pack.Add(obj, cancellationToken);
         }
+    }
+
+    private GitFetchResult PublishFetch(ReferenceFiles transaction, FetchSelection selection,
+        List<GitReferenceUpdate> changes, GitFetchOptions options, GitIdentity committer, ObjectId? head,
+        IReadOnlySet<ObjectId> previous, IReadOnlySet<ObjectId> next, int objects, long bytes, CancellationToken token)
+    {
+        if (!previous.SetEquals(next))
+            StageBoundaries(transaction, Path.Combine(CommonDirectory, "shallow"), next, token);
+        var primary = StageFetchHead(transaction, selection, options.WriteFetchHead, head, token);
+        _refs.StageUpdates(transaction, this, changes, committer, "fetch", token, next);
+        transaction.Publish(token);
+        return new(changes.AsReadOnly(), primary, objects, bytes);
     }
 
     private List<GitReferenceUpdate> PlanFetch(Repository source, FetchSelection selection,

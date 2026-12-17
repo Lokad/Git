@@ -13,6 +13,7 @@ internal sealed class IncomingPack : IDisposable
 
     internal int Count => _writer.Count;
     internal long Bytes { get; private set; }
+    internal PackStore? VerifiedStore { get; private set; }
 
     internal IncomingPack(Repository destination)
     {
@@ -47,7 +48,9 @@ internal sealed class IncomingPack : IDisposable
         Bytes = new FileInfo(_temporary).Length;
         File.Move(_temporary, path + ".pack");
         _writer.WriteIndex(path + ".idx", checksum, token);
-        _writer.Verify(new PackStore(_directory, _format), token);
+        var store = new PackStore(_directory, _format);
+        _writer.Verify(store, token);
+        VerifiedStore = store;
         _base = path;
     }
 

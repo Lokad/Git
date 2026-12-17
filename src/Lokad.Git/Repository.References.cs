@@ -21,19 +21,21 @@ public sealed partial class Repository
     // belong to a different object store. Shallow commits still need trees.
     internal Dictionary<ObjectId, GitObjectKind> VisitObjects(IEnumerable<ObjectId> roots,
         IReadOnlySet<ObjectId> shallow, Action<GitObject>? visit, CancellationToken token,
-        Dictionary<ObjectId, GitObjectKind>? visited = null)
+        Dictionary<ObjectId, GitObjectKind>? visited = null, PackStore? quarantine = null)
     {
         var kinds = visited ?? new Dictionary<ObjectId, GitObjectKind>(ObjectId.DigestComparer.Instance);
         var pending = new Stack<(ObjectId Id, GitObjectKind? Expected)>();
         foreach (var id in roots) pending.Push((id, null));
         using var cursor = new PackStore.Cursor(_packs);
+        using var incoming = quarantine == null ? null : new PackStore.Cursor(quarantine);
         while (pending.TryPop(out var item))
         {
             token.ThrowIfCancellationRequested();
             if (!kinds.TryGetValue(item.Id, out var kind))
             {
                 CheckFormat(item.Id);
-                using var obj = _loose.TryRead(item.Id, token) ??
+                using var obj = incoming?.TryReadCurrent(item.Id, token) ?? incoming?.TryRead(item.Id, token) ??
+                    _loose.TryRead(item.Id, token) ??
                     cursor.TryReadCurrent(item.Id, token, allowSnapshot: false) ??
                     cursor.TryRead(item.Id, token, retainSnapshot: false) ?? throw new GitObjectNotFoundException(item.Id);
                 kind = obj.Kind;

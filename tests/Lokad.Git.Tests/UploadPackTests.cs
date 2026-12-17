@@ -5,6 +5,58 @@ namespace Lokad.Git.Tests;
 
 public sealed class UploadPackTests
 {
+    private static readonly GitIdentity Actor = new("Ada", "ada@example.org", DateTimeOffset.FromUnixTimeSeconds(1700001100));
+
+    [GitTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task PublishesAndRefreshesAProtocolMirror(bool sha256)
+    {
+        using var source = new ReaderFixture(sha256, false);
+        using var target = new ReaderFixture(sha256, false, empty: true);
+        var repo = Repository.Open(target.DirectoryPath);
+        repo.AddRemote("origin", "https://example.invalid/repository");
+        Task<GitFetchResult> Fetch() => repo.FetchOverProtocolAsync(new GitConnection(source.DirectoryPath),
+            repo.FindRemote("origin")!, Actor, new() { Prune = true }, null, default);
+        var result = await Fetch();
+        Assert.Equal(3, result.Updates.Count);
+        Assert.Equal(source.TagId, repo.Resolve("v1").ToString());
+        Assert.Equal(source.TipId, repo.Resolve("origin/main").ToString());
+        Assert.Equal(0, (await Fetch()).ReceivedBytes);
+        string id = source.Commit(source.TipTreeId, source.TipId, 1700000300, "incremental\n");
+        File.WriteAllText(Path.Combine(source.DirectoryPath, "refs/heads/main"), id + "\n");
+        var next = await Fetch();
+        Assert.Single(next.Updates);
+        Assert.Equal(1, next.ReceivedObjects);
+        Assert.Equal(id, repo.Resolve("origin/main").ToString());
+        await GitCli.RunAsync(target.DirectoryPath, "fsck", "--strict");
+    }
+
+    [GitTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task FetchesAndExtendsExactHistoryOverProtocol(bool sha256)
+    {
+        using var source = new ReaderFixture(sha256, false);
+        using var target = new ReaderFixture(sha256, false, empty: true);
+        var repo = Repository.Open(target.DirectoryPath);
+        repo.AddRemote("origin", "ssh://example.invalid/repository");
+        var tip = ObjectId.Parse(source.TipId);
+        Task<GitFetchResult> Fetch(GitFetchOptions options) => repo.FetchOverProtocolAsync(
+            new GitConnection(source.DirectoryPath), repo.FindRemote("origin")!, Actor, options, null, default);
+        var first = await Fetch(new() { ExactCommit = tip, Depth = 1 });
+        Assert.Equal(tip, first.FetchHead);
+        Assert.True(repo.IsShallow(tip));
+        Assert.Throws<ShallowHistoryException>(() => repo.Resolve("FETCH_HEAD~1"));
+        await Fetch(new() { ExactCommit = tip, Deepen = 1 });
+        Assert.True(repo.IsShallow(ObjectId.Parse(source.TaggedCommitId)));
+        Assert.Equal(source.TaggedCommitId, repo.Resolve("FETCH_HEAD~1").ToString());
+        await Fetch(new() { ExactCommit = tip, Unshallow = true });
+        Assert.Equal(source.FirstCommitId, repo.Resolve("FETCH_HEAD~2").ToString());
+        Assert.Empty(repo.EnumerateReferences());
+        await GitCli.RunAsync(target.DirectoryPath, "fsck", "--strict");
+    }
+
     internal sealed class ShortStream(byte[] bytes) : MemoryStream(bytes, writable: false)
     {
         public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken token = default) =>
