@@ -344,6 +344,12 @@ internal sealed class RefStore(RepositoryLayout layout)
             }
             if (cached != null && ReferenceEquals(bytes, cached.Bytes))
                 return cached.References;
+            if (cached != null && bytes.Length == cached.Bytes.Length &&
+                TryUpdateIds(cached, bytes, format, token) is { } updated)
+            {
+                _last = new Snapshot(bytes, updated);
+                return updated;
+            }
             var result = new Dictionary<string, GitReference>(StringComparer.Ordinal);
             GitReference? previous = null;
             var text = MetadataFile.Decode(bytes).AsSpan();
@@ -376,6 +382,42 @@ internal sealed class RefStore(RepositoryLayout layout)
             // Bound both the UTF-8 data and the number of decoded entries.
             _last = CacheableTable(format, bytes.Length, result.Count) ? new Snapshot(bytes, result) : null;
             return result;
+        }
+
+        // Only reuse names when every difference is inside an existing direct ID.
+        // The entire old table was validated. Rediscover line starts in that table,
+        // so newlines, names, comments and peeled records cannot move unnoticed.
+        private static Dictionary<string, GitReference>? TryUpdateIds(Snapshot prior, ReadOnlySpan<byte> bytes,
+            GitObjectFormat format, CancellationToken token)
+        {
+            ReadOnlySpan<byte> old = prior.Bytes;
+            int width = 2 * format.ByteLength();
+            Dictionary<string, GitReference>? updated = null;
+            Span<byte> digest = stackalloc byte[32];
+            for (int offset = 0; offset < old.Length;)
+            {
+                token.ThrowIfCancellationRequested();
+                int change = offset + old[offset..].CommonPrefixLength(bytes[offset..]);
+                if (change == old.Length) break;
+                int start = old[..change].LastIndexOf((byte)'\n') + 1;
+                int space = start + width;
+                if (change >= space || space >= old.Length || old[space] != ' ' ||
+                    !char.IsAsciiHexDigit((char)old[start]) ||
+                    Convert.FromHexString(bytes[start..space], digest, out _, out int count) != System.Buffers.OperationStatus.Done ||
+                    !digest[..count].ContainsAnyExcept((byte)0))
+                    return null;
+
+                var name = old[(space + 1)..];
+                int newline = name.IndexOf((byte)'\n');
+                if (newline >= 0) name = name[..newline];
+                var key = MetadataFile.Decode(name.TrimEnd((byte)'\r'));
+                if (!prior.References.TryGetValue(key, out var reference)) return null;
+                // Other operations may still be enumerating the prior dictionary.
+                updated ??= new Dictionary<string, GitReference>(prior.References, StringComparer.Ordinal);
+                updated[reference.Name] = reference with { Id = new ObjectId(digest[..count]) };
+                offset = space;
+            }
+            return updated;
         }
     }
 }

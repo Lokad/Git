@@ -47,6 +47,51 @@ public sealed class RefTests
     }
 
     [Fact]
+    public void SameSizeNonIdEditsStillRequireACompleteParse()
+    {
+        using var fixture = new ReaderFixture(false, true);
+        string path = Path.Combine(fixture.DirectoryPath, "packed-refs");
+        var repo = Repository.Open(fixture.DirectoryPath);
+        string Line(string id, string name) => $"{id} refs/heads/{name}\n";
+        File.WriteAllText(path, Line(fixture.TipId, "a") + Line(fixture.TaggedCommitId, "b"));
+        Assert.NotNull(repo.FindReference("b"));
+        File.WriteAllText(path, Line(fixture.FirstCommitId, "a") + Line(fixture.TipId, "a"));
+        Assert.Throws<InvalidDataException>(() => repo.FindReference("b"));
+        File.WriteAllText(path, Line(fixture.FirstCommitId, "a") + Line(fixture.TipId, "c"));
+        Assert.Null(repo.FindReference("b"));
+        Assert.Equal(fixture.TipId, repo.FindReference("c")!.Id.ToString());
+        File.WriteAllText(path, Line(new string('#', 40), "a") + Line(fixture.TipId, "c"));
+        Assert.Null(repo.FindReference("a"));
+        File.WriteAllText(path, Line(new string('0', 40), "a") + Line(fixture.TipId, "c"));
+        Assert.Throws<InvalidDataException>(() => repo.FindReference("c"));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void UpdatedIdsPreservePeeledEntriesAndActiveEnumerations(bool sha256)
+    {
+        using var fixture = new ReaderFixture(sha256, true);
+        string path = Path.Combine(fixture.DirectoryPath, "packed-refs");
+        void Write(string id, string peeled) => File.WriteAllText(path,
+            $"# table\r\n\r\n{id} refs/heads/a\r\n{fixture.TagId} refs/tags/v1\r\n^{peeled}\r\n{id} refs/tags/été");
+        Write(fixture.TipId, fixture.TaggedCommitId);
+        var repo = Repository.Open(fixture.DirectoryPath);
+        using var previous = repo.EnumerateReferences().GetEnumerator();
+        Assert.True(previous.MoveNext());
+        Write(fixture.FirstCommitId, fixture.TaggedCommitId);
+        var current = repo.EnumerateReferences().ToArray();
+        Assert.Equal(fixture.FirstCommitId, current[0].Id.ToString());
+        Assert.Equal(fixture.FirstCommitId, current[2].Id.ToString());
+        Assert.Equal(fixture.TaggedCommitId, current[1].PeeledId.ToString());
+        Assert.True(previous.MoveNext());
+        Assert.True(previous.MoveNext());
+        Assert.Equal(fixture.TipId, previous.Current.Id.ToString());
+        Write(fixture.TipId, fixture.FirstCommitId);
+        Assert.Equal(fixture.FirstCommitId, repo.FindReference("v1")!.PeeledId.ToString());
+    }
+
+    [Fact]
     public async Task PackedSnapshotsRemainConsistentDuringAtomicReplacement()
     {
         using var fixture = new ReaderFixture(false, true);
