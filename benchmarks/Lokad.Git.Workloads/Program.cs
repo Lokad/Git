@@ -258,6 +258,62 @@ foreach (int count in new[] { 10, 1000 })
         names => names.SequenceEqual(expected));
 }
 
+if (Include("refs-prefix"))
+{
+    using var fixture = Empty();
+    var objects = Enumerable.Range(0, 2048).Select(i =>
+        PackFixture.Blob(System.Text.Encoding.ASCII.GetBytes($"blob {i}"), sha256)).ToArray();
+    PackFixture.Write(Path.Combine(fixture.DirectoryPath, "objects", "pack"), sha256, objects);
+    var groups = objects.GroupBy(o => o.Id[..4]).ToArray();
+    string ambiguous = groups.First(g => g.Count() > 1).Key;
+    var unique = groups.First(g => g.Count() == 1).Single();
+    var expected = ObjectId.Parse(unique.Id);
+    var reader = Repository.Open(fixture.DirectoryPath);
+    string prefix = unique.Id[..4];
+    Run("refs-prefix-unique", () => reader.Resolve(prefix), id => id == expected);
+    Run("refs-prefix-ambiguous", () =>
+    {
+        try { reader.Resolve(ambiguous); }
+        catch (AmbiguousRevisionException) { return true; }
+        return false;
+    }, rejected => rejected);
+}
+
+foreach (int count in new[] { 10, 10000 })
+{
+    string label = $"refs-live-{count}";
+    if (!Include(label)) continue;
+    using var fixture = new ReaderFixture(sha256, true);
+    int n = smoke ? Math.Min(count, 100) : count;
+    var path = Path.Combine(fixture.DirectoryPath, "packed-refs");
+    var stamp = File.GetLastWriteTimeUtc(path);
+    string suffix = " refs/heads/main\n" + string.Concat(Enumerable.Range(1, n - 1)
+        .Select(i => $"{fixture.TipId} refs/remotes/origin/feature{i:D6}\n"));
+    var versions = new[] { fixture.FirstCommitId, fixture.TaggedCommitId }.Select(ObjectId.Parse).ToArray();
+    var contents = versions.Select(id => System.Text.Encoding.ASCII.GetBytes(id + suffix)).ToArray();
+    void Publish(int i)
+    {
+        File.WriteAllBytes(path + ".lock", contents[i % 2]);
+        File.SetLastWriteTimeUtc(path + ".lock", stamp);
+        File.Move(path + ".lock", path, true);
+    }
+    Publish(0);
+    var reader = Repository.Open(fixture.DirectoryPath);
+    ObjectId? Read() => reader.FindReference("main")?.Id;
+    Run(label + "-stable", Read, value => value == versions[0]);
+    void Check(int i, ObjectId? value)
+    {
+        if (value != versions[i % 2]) throw new InvalidDataException("Stale packed ref.");
+    }
+    for (int i = 1; i <= 3; i++)
+    {
+        Publish(i);
+        Check(i, Read());
+    }
+    Console.WriteLine($"# verified {label}-changed");
+    Measure(label + "-changed", Read, Check, Publish);
+}
+
 if ((large || smoke) && Include("refs-100000"))
 {
     using var fixture = new ReaderFixture(sha256, true);
