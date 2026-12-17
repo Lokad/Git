@@ -73,6 +73,13 @@ branch using SHA-1. Set `Bare`, `InitialBranch` and `Format` with
 Existing working files stay in place. Initialization uses no templates,
 hooks or user configuration.
 
+`WriteObject` takes a kind and a raw payload, either a span or a stream
+with a declared length. It returns the full ID. Supply an expected ID to
+reject a mismatch. The writer verifies the compressed temporary file and
+checks the structure of trees, commits and tags before publishing. It
+leaves the input stream open. This low-level operation neither updates refs
+nor checks that referenced objects exist.
+
 ## Inspect tracking and remotes
 
 `FindUpstream()` looks up the current branch, including an unborn branch.

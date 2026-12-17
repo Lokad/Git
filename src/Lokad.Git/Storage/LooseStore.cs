@@ -3,7 +3,7 @@ using System.IO.Compression;
 
 namespace Lokad.Git;
 
-internal sealed class LooseStore(string objectsDirectory, GitObjectFormat format)
+internal sealed partial class LooseStore(string objectsDirectory, GitObjectFormat format)
 {
     // A hint only. In loose runs, open directly. After a miss, use a
     // metadata probe to avoid repeated exceptions for packed objects.

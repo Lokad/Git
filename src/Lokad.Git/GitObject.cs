@@ -51,7 +51,7 @@ public sealed class GitObject : IDisposable
         throw new InvalidDataException("Unknown Git object type.");
     }
 
-    private static int WriteHeader(Span<byte> header, GitObjectKind kind, long length)
+    internal static int WriteHeader(Span<byte> header, GitObjectKind kind, long length)
     {
         ReadOnlySpan<byte> type = kind switch
         {
@@ -216,7 +216,7 @@ public sealed class GitObject : IDisposable
         return bytes;
     }
 
-    private static void CopyAndHash(Stream source, Stream destination, long remaining,
+    internal static void CopyAndHash(Stream source, Stream destination, long remaining,
         IncrementalHash hash, CancellationToken cancellationToken)
     {
         byte[] buffer = ArrayPool<byte>.Shared.Rent((int)Math.Min(remaining, 65536));
