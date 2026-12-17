@@ -336,6 +336,14 @@ internal sealed partial class RefStore
             foreach (var range in name.Split('/'))
             {
                 path = Path.Join(path, name[range]);
+                // A missing parent makes the leaf probe miss as well. On
+                // Linux check just the link target of each intermediate
+                // component, as for the roots of short-name lookups.
+                if (OperatingSystem.IsLinux() && range.End.Value < name.Length)
+                {
+                    CheckLink(path);
+                    continue;
+                }
                 attributes = Attributes(path);
                 if (attributes is null) return null;
             }

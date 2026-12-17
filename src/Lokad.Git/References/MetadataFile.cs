@@ -47,7 +47,7 @@ internal static class MetadataFile
 
             byte[]? rental = null;
             Span<byte> buffer = length <= 1024 ? stackalloc byte[(int)length] :
-                (rental = ArrayPool<byte>.Shared.Rent((int)Math.Min(length, 65536)));
+                (rental = ArrayPool<byte>.Shared.Rent((int)Math.Min(length, 128 * 1024)));
             try
             {
                 for (int offset = 0; offset < length;)

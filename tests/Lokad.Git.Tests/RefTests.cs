@@ -211,6 +211,26 @@ public sealed class RefTests
         }
         Assert.Throws<NotSupportedException>(() => reader.ReadCommitPair("v1", "main"));
         Assert.Throws<NotSupportedException>(() => reader.ResolveCommit("main"));
+        Assert.Throws<NotSupportedException>(() => reader.ResolveCommit("refs/heads/main"));
+    }
+
+    [Fact]
+    public void FullNamesRecheckNestedDirectoriesAfterAMiss()
+    {
+        using var repo = new ReaderFixture(false, packed: true);
+        var reader = Repository.Open(repo.DirectoryPath);
+        const string name = "refs/heads/team/build/main";
+        Assert.Null(reader.FindReference(name));
+        string directory = Path.Combine(repo.DirectoryPath, "refs", "heads", "team");
+        Directory.CreateDirectory(Path.Combine(directory, "build"));
+        File.WriteAllText(Path.Combine(directory, "build", "main"), repo.TipId + "\n");
+        Assert.Equal(repo.TipId, reader.ResolveCommit(name).ToString());
+        if (OperatingSystem.IsWindows()) return;
+        Directory.Move(directory, directory + "-old");
+        Directory.CreateSymbolicLink(directory, directory + "-old");
+        Assert.Throws<NotSupportedException>(() => reader.ResolveCommit(name));
+        Directory.Delete(directory + "-old", recursive: true);
+        Assert.Throws<NotSupportedException>(() => reader.FindReference(name));
     }
 
     [Theory]
