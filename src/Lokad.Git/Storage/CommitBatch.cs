@@ -56,7 +56,6 @@ internal ref struct CommitBatch
         var h3 = Vector512.Create(0x10325476u);
         var h4 = Vector512.Create(0xc3d2e1f0u);
         Span<Words> words = stackalloc Words[80];
-        Span<byte> digest = stackalloc byte[20];
         var input = MemoryMarshal.Cast<byte, uint>(_buffer[..]);
         for (int offset = 0; offset < _max; offset += 64)
         {
@@ -94,12 +93,7 @@ internal ref struct CommitBatch
             for (int i = 0; i < _count; i++)
             {
                 if (_entries[i].End != offset + 64) continue;
-                BinaryPrimitives.WriteUInt32BigEndian(digest, h0[i]);
-                BinaryPrimitives.WriteUInt32BigEndian(digest[4..], h1[i]);
-                BinaryPrimitives.WriteUInt32BigEndian(digest[8..], h2[i]);
-                BinaryPrimitives.WriteUInt32BigEndian(digest[12..], h3[i]);
-                BinaryPrimitives.WriteUInt32BigEndian(digest[16..], h4[i]);
-                if (new ObjectId(digest) != _entries[i].Id)
+                if (!_entries[i].Id.MatchesSha1(h0[i], h1[i], h2[i], h3[i], h4[i]))
                     throw new InvalidDataException("Git object hash mismatch.");
             }
 

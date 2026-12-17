@@ -125,6 +125,11 @@ public readonly struct ObjectId : IEquatable<ObjectId>
     // Pack index order within a single object format.
     internal ulong LeadingWord => _a;
 
+    // SHA-1 produces five words in Git digest order.
+    internal bool MatchesSha1(uint a, uint b, uint c, uint d, uint e) =>
+        Format == GitObjectFormat.Sha1 && _a == ((ulong)a << 32 | b) &&
+        _b == ((ulong)c << 32 | d) && _c == e;
+
     internal int CompareDigest(ObjectId other)
     {
         int order = _a.CompareTo(other._a);

@@ -80,6 +80,26 @@ public sealed class SmallObjectTests
         }
     }
 
+    [Fact]
+    public void CommitBatchChecksEveryBitOfTheExpectedDigest()
+    {
+        byte[] bytes = "commit contents"u8.ToArray();
+        var digest = new byte[20];
+        CommitId(bytes).CopyTo(digest);
+        for (int bit = 0; bit < 160; bit++)
+        {
+            digest[bit / 8] ^= (byte)(1 << (bit % 8));
+            var id = new ObjectId(digest);
+            Assert.Throws<InvalidDataException>(() =>
+            {
+                var batch = new CommitBatch();
+                batch.Add(id, bytes);
+                batch.Flush();
+            });
+            digest[bit / 8] ^= (byte)(1 << (bit % 8));
+        }
+    }
+
     private static ObjectId CommitId(byte[] bytes)
     {
         var header = Encoding.ASCII.GetBytes(FormattableString.Invariant($"commit {bytes.Length}\0"));
