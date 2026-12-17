@@ -10,7 +10,6 @@ namespace Lokad.Git;
 internal sealed class PackWriter : IDisposable
 {
     internal readonly record struct Member(ObjectId Id, long Offset, uint Crc);
-    private static readonly uint[] CrcTable = BuildTable();
     private readonly List<Member> _members = [];
     private readonly GitObjectFormat _format;
     private readonly FileStream _stream;
@@ -82,7 +81,7 @@ internal sealed class PackWriter : IDisposable
         for (int i = 0; i < Count; i++)
         {
             long limit = i + 1 == Count ? end : _members[i + 1].Offset;
-            uint crc = uint.MaxValue;
+            uint crc = 0;
             while (_stream.Position < limit)
             {
                 token.ThrowIfCancellationRequested();
@@ -90,9 +89,9 @@ internal sealed class PackWriter : IDisposable
                 var part = _buffer.AsSpan(0, n);
                 _stream.ReadExactly(part);
                 hash.AppendData(part);
-                foreach (byte value in part) crc = CrcTable[(byte)(crc ^ value)] ^ (crc >> 8);
+                crc = Crc32.Append(crc, part);
             }
-            _members[i] = _members[i] with { Crc = ~crc };
+            _members[i] = _members[i] with { Crc = crc };
         }
         byte[] checksum = hash.GetHashAndReset();
         _stream.Write(checksum);
@@ -160,19 +159,6 @@ internal sealed class PackWriter : IDisposable
             BinaryPrimitives.WriteUInt32BigEndian(bytes, value);
             index.Write(bytes);
         }
-    }
-
-    private static uint[] BuildTable()
-    {
-        var table = new uint[256];
-        for (uint i = 0; i < table.Length; i++)
-        {
-            uint state = i;
-            for (int bit = 0; bit < 8; bit++)
-                state = (state >> 1) ^ ((state & 1) == 0 ? 0 : 0xedb88320u);
-            table[i] = state;
-        }
-        return table;
     }
 
     internal void Verify(PackStore store, CancellationToken token)

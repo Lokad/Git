@@ -86,7 +86,7 @@ internal sealed partial class RefStore
 
     // UTF-8 byte order is Unicode scalar order. The only difference from UTF-16
     // ordinal order is that supplementary characters follow all BMP characters.
-    private static int CompareNames(string left, string right)
+    internal static int CompareNames(string left, string right)
     {
         int i = left.AsSpan().CommonPrefixLength(right);
         if (i == left.Length || i == right.Length)
