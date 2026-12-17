@@ -7,6 +7,11 @@ using Lokad.Git.Benchmarks;
 using Lokad.Git.Fixtures;
 
 CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
+if (args is ["--startup-request", var directory])
+{
+    StartupWorkload.Request(directory);
+    return;
+}
 bool compare = false, reverse = false, parallel = false, smoke = false, sha256 = false, git = false, large = false;
 int seed = 1729, samples = 32;
 string? snapshot = null;
@@ -143,6 +148,12 @@ if (parallel || smoke)
         if (selected == 0) throw new ArgumentException("No matching workloads.");
         return;
     }
+}
+
+if (Include("startup"))
+{
+    using var fixture = new ReaderFixture(sha256, true);
+    StartupWorkload.Run(fixture, samples, smoke);
 }
 
 foreach (bool bare in new[] { true, false })
