@@ -6,7 +6,7 @@ namespace Lokad.Git;
 // still be loading the old list while a compactor retires its files.
 internal sealed class ReftableStack(string root, GitObjectFormat format)
 {
-    private const int MaxTable = 32 << 20;
+    internal const int MaxTable = 32 << 20;
     private const int MaxStack = 64 << 20;
     private const int MaxList = 1 << 20;
     private readonly string _directory = Path.Combine(root, "reftable");
