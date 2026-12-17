@@ -12,6 +12,13 @@ internal sealed class PackIndexCache(long capacity)
     private long _used, _protected;
     private Dictionary<ObjectId, string>? _locations;
 
+    internal PackIndex? Find(ReadOnlySpan<char> path)
+    {
+        lock (_gate)
+            return _entries.GetAlternateLookup<ReadOnlySpan<char>>().TryGetValue(path, out var node) ?
+                node.Value.Index : null;
+    }
+
     internal PackIndex? Find(string path)
     {
         lock (_gate)

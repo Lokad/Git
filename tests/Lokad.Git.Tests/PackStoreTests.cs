@@ -646,6 +646,32 @@ public sealed class PackStoreTests : IDisposable
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RepeatedMissesCheckSameLengthIndexReplacementsAndSkipUnrelatedEntries(bool sha256)
+    {
+        var before = PackFixture.Blob("before"u8.ToArray(), sha256);
+        var after = PackFixture.Blob("after"u8.ToArray(), sha256);
+        string pack = PackFixture.Write(Packs, sha256, [before]);
+        string index = Path.ChangeExtension(pack, ".idx");
+        var stamp = File.GetLastWriteTimeUtc(index);
+        var length = new FileInfo(index).Length;
+        var store = new PackStore(_objects.FullName, sha256 ? GitObjectFormat.Sha256 : GitObjectFormat.Sha1);
+        var wanted = ObjectId.Parse(after.Id);
+        Directory.CreateDirectory(Path.Combine(Packs, "pack-unrelated.idx"));
+        File.WriteAllBytes(Path.Combine(Packs, "pack-temp.idx.lock"), [0]);
+        Assert.Null(store.TryRead(wanted, default));
+        Assert.Null(store.TryRead(wanted, default));
+
+        string replacement = PackFixture.Write(Packs, sha256, [after]);
+        File.Move(replacement, pack, true);
+        File.Move(Path.ChangeExtension(replacement, ".idx"), index, true);
+        Assert.Equal(length, new FileInfo(index).Length);
+        File.SetLastWriteTimeUtc(index, stamp.AddMinutes(1));
+        Verify(store, wanted, after.Data);
+    }
+
+    [Theory]
     [InlineData(false, "remove")]
     [InlineData(true, "remove")]
     [InlineData(false, "replace")]

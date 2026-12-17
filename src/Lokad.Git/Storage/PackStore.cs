@@ -1,4 +1,5 @@
 using System.IO.Compression;
+using System.IO.Enumeration;
 using Microsoft.Win32.SafeHandles;
 
 namespace Lokad.Git;
@@ -223,7 +224,9 @@ internal sealed class PackStore(string objectsDirectory, GitObjectFormat format,
             IEnumerable<string> paths;
             try
             {
-                paths = attempt < 0 ? [candidate!] : Directory.EnumerateFiles(_directory, "pack-*.idx");
+                paths = attempt < 0 ? [candidate!] :
+                    OperatingSystem.IsLinux() && id.HasValue ? SearchPaths(id.Value, token) :
+                    Directory.EnumerateFiles(_directory, "pack-*.idx");
             }
             catch (DirectoryNotFoundException)
             {
@@ -233,7 +236,8 @@ internal sealed class PackStore(string objectsDirectory, GitObjectFormat format,
             foreach (string path in paths)
             {
                 token.ThrowIfCancellationRequested();
-                if (attempt >= 0 && id.HasValue && KnownMiss(path, id.Value)) continue;
+                if (!OperatingSystem.IsLinux() && attempt >= 0 && id.HasValue && KnownMiss(path, id.Value))
+                    continue;
                 var index = GetIndex(path, token);
                 if (index == null)
                 {
@@ -277,6 +281,27 @@ internal sealed class PackStore(string objectsDirectory, GitObjectFormat format,
     // Enumerate the live directory even on a repeated miss. An unchanged
     // validated index can exclude a pack using the same metadata checks as
     // GetIndex. A possible hit still reopens both files through that path.
+    private IEnumerable<string> SearchPaths(ObjectId id, CancellationToken token)
+    {
+        // Linux uses case-sensitive names. Check the directory entry
+        // directly, without allocating a path and FileInfo for each miss.
+        return new FileSystemEnumerable<string>(_directory, static (ref FileSystemEntry entry) => entry.ToFullPath(),
+            new EnumerationOptions { AttributesToSkip = 0, IgnoreInaccessible = false })
+        {
+            ShouldIncludePredicate = (ref FileSystemEntry entry) =>
+            {
+                var name = entry.FileName;
+                if (!name.StartsWith("pack-") || !name.EndsWith(".idx") || entry.IsDirectory) return false;
+                token.ThrowIfCancellationRequested();
+                Span<char> path = stackalloc char[512];
+                if (!Path.TryJoin(entry.Directory, name, path, out int length)) return true;
+                var cached = _indexes.Find(path[..length]);
+                return cached == null || cached.FindOffset(id) >= 0 || entry.Length != cached.IndexLength ||
+                    entry.LastWriteTimeUtc.UtcDateTime != cached.LastWriteTimeUtc;
+            }
+        };
+    }
+
     private bool KnownMiss(string path, ObjectId id)
     {
         var cached = _indexes.Find(path);
