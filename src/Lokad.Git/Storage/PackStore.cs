@@ -11,17 +11,60 @@ internal sealed class PackStore(string objectsDirectory, GitObjectFormat format,
     private readonly Lock _loadIndex = new();
     private sealed record Snapshot(PackIndex Index, byte[] Contents);
     private volatile Snapshot? _snapshot;
+    private sealed record DeltaRange(ObjectId Id, WeakReference<PackIndex> Index, long Length,
+        long Start, int Size, GitObjectKind Kind, byte[]? Encoded = null, byte[]? Payload = null);
+    private volatile DeltaRange? _delta;
 
     internal void ForgetPack(string indexPath)
     {
         _indexes.Forget(indexPath);
         _snapshot = null;
+        _delta = null;
     }
 
     internal GitObject? TryRead(ObjectId id, CancellationToken cancellationToken)
     {
-        using var cursor = new Cursor(this);
-        return cursor.TryRead(id, cancellationToken, retainSnapshot: false);
+        foreach (var (index, pack, offset) in OpenPacks(id, cancellationToken))
+        {
+            try
+            {
+                if (_delta is { } range && range.Id == id && range.Length == pack.Length &&
+                    range.Index.TryGetTarget(out var prior) && prior == index)
+                {
+                    if (range.Encoded is null)
+                        return Capture(range, index, pack, offset, cancellationToken);
+                    if (pack.Matches(range.Start, range.Encoded, cancellationToken))
+                        return GitObject.CopyVerified(id, range.Kind, range.Payload!);
+                }
+                return Read(index, pack, offset, cancellationToken, rememberDelta: true);
+            }
+            catch (EndOfStreamException error)
+            {
+                throw new InvalidDataException("Truncated pack entry.", error);
+            }
+        }
+        return null;
+    }
+
+    // On the second raw read, verify the entire chain from the exact bytes
+    // that will be compared on later reads. The range includes every entry
+    // header, delta program and base. Never retain the caller's own buffer.
+    private GitObject Capture(DeltaRange range, PackIndex index, PackReader pack, long offset, CancellationToken token)
+    {
+        byte[] bytes = GC.AllocateUninitializedArray<byte>(range.Size);
+        pack.Position = range.Start;
+        pack.ReadExactly(bytes);
+        using var view = new PackReader(bytes, range.Start, pack.Length);
+        GitObject result;
+        try { result = Read(index, view, offset, token); }
+        catch (EndOfStreamException)
+        {
+            // A changed delta can refer to an object outside the old range.
+            return Read(index, pack, offset, token, rememberDelta: true);
+        }
+        if (result.Content is MemoryStream stream && result.Kind == range.Kind)
+            _delta = range with { Encoded = bytes, Payload = stream.ToArray() };
+        return result;
     }
 
     // One operation owns the enumerator, and thus the open pack, until it
@@ -245,8 +288,10 @@ internal sealed class PackStore(string objectsDirectory, GitObjectFormat format,
 
     private readonly record struct Entry(ObjectId Id, long Start, long End, long Length);
 
-    private GitObject Read(PackIndex index, PackReader pack, long offset, CancellationToken token)
+    private GitObject Read(PackIndex index, PackReader pack, long offset, CancellationToken token,
+        bool rememberDelta = false)
     {
+        long start = offset, limit = offset;
         HashSet<long>? seen = null;
         Stack<Entry>? deltas = null;
         Span<byte> reference = stackalloc byte[format.ByteLength()];
@@ -255,6 +300,8 @@ internal sealed class PackStore(string objectsDirectory, GitObjectFormat format,
         {
             token.ThrowIfCancellationRequested();
             var (id, end) = index.GetEntry(offset, pack.Length);
+            start = Math.Min(start, offset);
+            limit = Math.Max(limit, end);
             pack.Position = offset;
             int first = ReadByte(pack);
             int type = (first >> 4) & 7;
@@ -289,6 +336,8 @@ internal sealed class PackStore(string objectsDirectory, GitObjectFormat format,
             token.ThrowIfCancellationRequested();
             current = Extract(pack, entry, basis.Kind, basis.Content, token, verifier, intermediate: deltas.Count != 0);
         }
+        if (rememberDelta && current.Content is MemoryStream && limit - start <= Scratch.MemoryLimit)
+            _delta = new DeltaRange(current.Id, new(index), pack.Length, start, (int)(limit - start), current.Kind);
         return current;
     }
 

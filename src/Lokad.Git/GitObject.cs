@@ -116,6 +116,9 @@ public sealed class GitObject : IDisposable
     private static GitObject Buffered(ObjectId id, GitObjectKind kind, ArraySegment<byte> bytes) =>
         new(id, kind, new MemoryStream(bytes.Array!, bytes.Offset, bytes.Count, writable: true, publiclyVisible: true));
 
+    internal static GitObject CopyVerified(ObjectId id, GitObjectKind kind, ReadOnlySpan<byte> payload) =>
+        Buffered(id, kind, payload.ToArray());
+
     // One delta chain has a single kind and hash algorithm. Equal-length
     // versions share a canonical header. Reuse a digest state only after
     // comparing the entire prefix with the immediately preceding verified

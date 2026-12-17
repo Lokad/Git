@@ -64,7 +64,11 @@ traversed range of up to 1,024 commit IDs, reusable only
 without shallow boundaries. A later range can skip the older history if
 every path from both endpoints reaches a previously verified tip.
 Snapshots can outlive their storage files.
-Use `ReadObject` to check the current stored bytes. Reopen after external
+Use `ReadObject` to check the current stored bytes. A repeated raw delta
+read can retain one verified chain spanning up to 1 MiB of pack data
+and its decoded payload of up to 1 MiB. Later calls reopen storage and
+compare all encoded bytes against that chain under the same validated
+index before returning a private copy. Reopen after external
 changes to the repository configuration or storage format.
 
 Dispose every `GitObject` and every stream returned by

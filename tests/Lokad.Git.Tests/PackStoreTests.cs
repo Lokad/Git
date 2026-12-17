@@ -647,6 +647,63 @@ public sealed class PackStoreTests : IDisposable
     }
 
     [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void RepeatedDeltaReadsRequireEveryCurrentByteAndOwnTheirBuffers(bool sha256, bool forward)
+    {
+        var source = new byte[65536];
+        new Random(217).NextBytes(source);
+        var middle = source.ToArray();
+        middle[^1] ^= 1;
+        var tip = source.ToArray();
+        tip[^1] ^= 2;
+        var rows = new[] { source, middle, tip }.Select(b => PackFixture.Blob(b, sha256)).ToArray();
+        int[] order = forward ? [2, 1, 0] : [0, 1, 2];
+        var offsets = new int[3];
+        string path = PackFixture.Write(Packs, sha256, order.Select(i => rows[i]).ToArray(), (file, pos) =>
+        {
+            int i = order[pos];
+            offsets[i] = (int)file.Position;
+            if (i == 0) PackFixture.WriteEntry(file, 3, source);
+            else PackFixture.WriteEntry(file, 7,
+                [128, 128, 4, 128, 128, 4, 0xb0, 255, 255, 1, rows[i].Data[^1]],
+                Convert.FromHexString(rows[i - 1].Id));
+        });
+        var store = new PackStore(_objects.FullName, sha256 ? GitObjectFormat.Sha256 : GitObjectFormat.Sha1);
+        var id = ObjectId.Parse(rows[^1].Id);
+        for (int i = 0; i < 4; i++)
+        {
+            using var obj = store.TryRead(id, default);
+            Assert.NotNull(obj);
+            var bytes = Assert.IsType<MemoryStream>(obj.Content).GetBuffer();
+            Assert.Equal(tip, bytes);
+            bytes[0] ^= 1;
+        }
+
+        var original = File.ReadAllBytes(path);
+        var stamp = File.GetLastWriteTimeUtc(path);
+        // Keep the index, length and pack trailer intact. Change the
+        // basis, an overwritten intermediate, and the final program.
+        foreach (int position in new[] { offsets[0] + 32768, offsets[1], offsets[2] })
+        {
+            var damaged = original.ToArray();
+            damaged[position] ^= 16;
+            File.WriteAllBytes(path, damaged);
+            File.SetLastWriteTimeUtc(path, stamp);
+            Assert.Throws<InvalidDataException>(() => store.TryRead(id, default));
+            File.WriteAllBytes(path, original);
+            Verify(store, id, tip);
+        }
+        File.Delete(path);
+        Assert.Null(store.TryRead(id, default));
+        File.Delete(Path.ChangeExtension(path, ".idx"));
+        PackFixture.Write(Packs, sha256, [rows[^1]]);
+        Verify(store, id, tip);
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void WarmIndexHitReopensStorageAndFallsBackAfterRepacking(bool sha256)

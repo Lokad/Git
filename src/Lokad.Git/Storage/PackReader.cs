@@ -14,10 +14,14 @@ internal sealed class PackReader : Stream
     private int _count;
     private bool _returned;
 
-    internal PackReader(byte[] snapshot)
+    internal PackReader(byte[] snapshot) : this(snapshot, 0, snapshot.Length) { }
+
+    internal PackReader(byte[] snapshot, long start, long packLength)
     {
         _buffer = snapshot;
-        Length = _count = snapshot.Length;
+        _start = start;
+        _count = snapshot.Length;
+        Length = packLength;
     }
 
     // The caller owns the handle. Reads of nearby entries (including backwards
@@ -35,6 +39,20 @@ internal sealed class PackReader : Stream
         if (Position < _start || Position - _start > _count - count)
             Fill(count);
         return _buffer.AsSpan((int)(Position - _start), count);
+    }
+
+    internal bool Matches(long start, ReadOnlySpan<byte> bytes, CancellationToken token)
+    {
+        Position = start;
+        while (!bytes.IsEmpty)
+        {
+            token.ThrowIfCancellationRequested();
+            int n = Math.Min(bytes.Length, _buffer.Length);
+            if (!Peek(n).SequenceEqual(bytes[..n])) return false;
+            Position += n;
+            bytes = bytes[n..];
+        }
+        return true;
     }
 
     private void Fill(int count)

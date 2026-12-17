@@ -630,19 +630,44 @@ foreach (var blob in BlobCase.Cases.Where(b => b.Depth == 50 || b is { Depth: > 
     .Append(binaryChain with { Name = "mixed50last", EditAt = ^1 }))
 {
     string label = "delta-" + blob.Name;
-    if (!Include(label)) continue;
+    bool warm = Include(label);
+    bool stages = (large || smoke) && Include("delta-stages-" + blob.Name);
+    if (!warm && !stages) continue;
     using var fixture = Empty();
     var input = smoke ? blob with { Size = blob.Size > 1048576 ? 1048577 : 4096, Depth = 4 } : blob;
     var (id, expected) = input.Prepare(fixture, sha256, seed);
     var reader = Repository.Open(fixture.DirectoryPath);
     byte[] buffer = new byte[expected.Length];
-    Run(label, () =>
+    (long Length, bool Spilled) Read()
     {
         using var obj = reader.ReadObject(id);
         obj.Content.ReadExactly(buffer);
-        return (obj.Length, Spilled: obj.Content is FileStream);
-    }, value => value.Length == expected.Length && value.Spilled == (expected.Length > 1048576) &&
-        expected.AsSpan().SequenceEqual(buffer));
+        return (obj.Length, obj.Content is FileStream);
+    }
+    bool Valid((long Length, bool Spilled) value) => value.Length == expected.Length &&
+        value.Spilled == (expected.Length > 1048576) && expected.AsSpan().SequenceEqual(buffer);
+    if (warm) Run(label, Read, Valid);
+    if (stages)
+    foreach (bool second in new[] { false, true })
+    {
+        string name = label + (second ? "-second" : "-first");
+        void Check(int _, (long Length, bool Spilled) value)
+        {
+            if (!Valid(value)) throw new InvalidDataException($"Incorrect result for {name}.");
+        }
+        void Prepare(int i)
+        {
+            reader = Repository.Open(fixture.DirectoryPath);
+            if (second) Check(i, Read());
+        }
+        for (int i = 0; i < 3; i++)
+        {
+            Prepare(i);
+            Check(i, Read());
+        }
+        Console.WriteLine($"# verified {name}");
+        Measure(name, Read, Check, Prepare);
+    }
 }
 
 foreach (int boundary in new[] { 47, 8192, 16384, 65536, 1048576 })

@@ -146,4 +146,7 @@ missing-path outcomes. A successful empty diff has zero output bytes.
   insert and delete. A second 50-deep chain edits byte zero of a 256 KiB
   binary file every time. An eight-deep chain edits 2 MiB versions that
   use temporary storage. Each intermediate object is verified before
-  timing. The smaller deltas also have fresh `OpenBlob` comparisons.
+  timing. Warm `ReadObject` calls can reuse a verified chain after
+  reopening storage and matching all encoded bytes. The smaller deltas
+  also have fresh `OpenBlob` comparisons. The [managed runner](../Lokad.Git.Workloads/README.md)
+  separates the first and second raw reads from subsequent reads.
