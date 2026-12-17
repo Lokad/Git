@@ -65,6 +65,16 @@ Objects over 1 MiB use temporary files deleted on disposal. A delta may
 need space for both the base and result. Pass a cancellation token to
 interrupt long reads.
 
+## Inspect remotes
+
+`FindRemote("origin")` returns null for an unknown remote. `EnumerateRemotes()`
+lists configured remotes. `StoredUrls` preserves every configured URL, including
+empty values that clear earlier entries. `FetchUrls[0]` gives Git's default
+fetch URL. Each fetch URL uses the longest matching `insteadOf` prefix once.
+With no URL configured, Git uses the remote name as the input. Lookup is
+local and uses only the configuration scopes selected at open. Treat URLs
+as sensitive. Expanded URLs are limited to 4,194,304 characters per remote.
+
 ## Compare files and detect moves
 
 `Compare` streams changes in Git path order. Pass `null` as the first commit
