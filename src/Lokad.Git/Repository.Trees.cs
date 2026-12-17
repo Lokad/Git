@@ -14,14 +14,19 @@ public enum GitChangeKind
     /// <summary>Only the executable bit changed.</summary>
     ModeChanged,
     /// <summary>A switch between a file, symbolic link and gitlink.</summary>
-    TypeChanged
+    TypeChanged,
+    /// <summary>A move with the old and new paths in Before and After.</summary>
+    Renamed
 }
 
 /// <summary>A change between snapshots. An absent side indicates an addition or deletion.</summary>
 public sealed record GitChange(GitChangeKind Kind, GitTreeEntry? Before, GitTreeEntry? After)
 {
-    /// <summary>The full relative path in the repository.</summary>
+    /// <summary>The destination path, or the source path for deletions.</summary>
     public GitPath Path => (After ?? Before)!.Value.Path;
+
+    /// <summary>Content similarity from 0 to 100 for a rename, otherwise null.</summary>
+    public int? Similarity { get; internal init; }
 }
 
 public sealed partial class Repository
@@ -146,14 +151,23 @@ public sealed partial class Repository
             yield return change.After!.Value;
     }
 
-    /// <summary>Compares two commits in Git path order. Skips equal subtrees, with no blob reads or rename detection.</summary>
-    public IEnumerable<GitChange> Compare(ObjectId oldCommitId, ObjectId newCommitId, CancellationToken cancellationToken = default)
+    /// <summary>
+    /// Compares commits in Git path order. A null old commit means the empty tree.
+    /// The default streams changes without reading blobs. Rename detection buffers
+    /// the comparison and reports moves at their destination paths.
+    /// </summary>
+    public IEnumerable<GitChange> Compare(ObjectId? oldCommitId, ObjectId newCommitId,
+        GitCompareOptions? options = null, CancellationToken cancellationToken = default)
     {
-        var before = ReadCommit(oldCommitId, cancellationToken).TreeId;
+        options?.Validate();
+        ObjectId? before = oldCommitId is { } id ? ReadCommit(id, cancellationToken).TreeId : null;
         var after = ReadCommit(newCommitId, cancellationToken).TreeId;
         // An unchanged root needs no traversal state, even for two
         // different commits. Both commit IDs have already been checked.
-        return before == after ? [] : WalkTrees(before, after, cancellationToken);
+        if (before == after) return [];
+        var changes = WalkTrees(before, after, cancellationToken);
+        return before.HasValue && options is { Renames: not GitRenameDetection.None }
+            ? DetectRenames(changes, options, cancellationToken) : changes;
     }
 
     private IEnumerable<GitChange> WalkTrees(ObjectId? before, ObjectId after, CancellationToken token)

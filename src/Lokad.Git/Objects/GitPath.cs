@@ -43,6 +43,8 @@ public readonly struct GitPath : IEquatable<GitPath>, IComparable<GitPath>
         return new GitPath(path.AsMemory(), validated: true);
     }
 
+    internal GitPath FileName => new(_bytes[(Bytes.LastIndexOf((byte)'/') + 1)..], validated: true);
+
     internal static void CheckLength(int length)
     {
         if (length > Limit) throw new NotSupportedException("Repository path exceeds 1 MiB.");

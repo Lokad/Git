@@ -65,6 +65,38 @@ Objects over 1 MiB use temporary files deleted on disposal. A delta may
 need space for both the base and result. Pass a cancellation token to
 interrupt long reads.
 
+## Compare files and detect moves
+
+`Compare` streams changes in Git path order. Pass `null` as the first commit
+to compare a root commit with an empty tree. The default reports moves as
+deletions and additions. For rename detection, select a mode explicitly.
+
+```csharp
+var options = new GitCompareOptions
+{
+    Renames = GitRenameDetection.Similarity,
+    SimilarityThreshold = 70
+};
+foreach (var change in repo.Compare(release.Id, tip.Id, options))
+    if (change.Kind == GitChangeKind.Renamed)
+        Console.WriteLine($"{change.Before!.Value.Path} -> {change.Path} ({change.Similarity}%)");
+```
+
+`Exact` pairs compatible entries with identical IDs without opening blobs.
+`Similarity` also scores edited regular files by shared bytes in line
+fragments of up to 64 bytes. The default threshold is 50%. Both modes
+buffer changes and report moves at the destination path. Each side
+retains its own raw path, mode and ID. Exceeding the memory, candidate
+pair or blob read budget throws `GitRenameLimitException` before the
+first result.
+
+For identical sources, the reader prefers a matching basename and then
+the first available source in path order. For example, moving identical
+`a` and `b` to `folder/b` and `folder/c` pairs `b` with `folder/b`,
+as Git does. LibGit2Sharp 0.31.0 paired `a` with `folder/b` on this fixture.
+All three returned the same destination order. Similarity scores and
+pairings can differ when several edited files compete.
+
 ## Reader support
 
 | Area | Available | Boundaries |
@@ -73,7 +105,7 @@ interrupt long reads.
 | Discovery | Bare and working repositories, gitfiles, linked worktrees, common directories, UTF-8 config and multivalued settings | Configuration is read at open. User config and unconditional includes require explicit `RepositoryOptions`. Enable includes only for trusted input. Conditional includes are unsupported. Config is limited to 4 MiB. |
 | Revisions | Files and packed refs, detached and symbolic HEAD, branch and remote names, lightweight and annotated tags, unique hex prefixes of at least four digits, `^`, `~`, `^{}` and typed peeling | Reftable, alternates, promisor remotes, replacement objects and grafts are unsupported. Packed refs and shallow metadata are limited to 32 MiB each. |
 | History | Bounded first-parent walks, full ancestry in time or topological order, ancestor tests, merge bases, two-dot and symmetric ranges, tag globs, merged tags and nearest tag | A fresh two-dot range in time order tracks reachable IDs. Topological and symmetric queries retain graph edges. Description considers ten candidates. Renamed annotations requiring a long description are unsupported. |
-| Trees | Point lookup, recursive file enumeration, executable bits, symlinks, gitlinks, raw blobs, text and path-only diffs in Git order | Symlinks and submodules are never followed. Renames appear as delete/add. No text hunks or diffstat yet. Limits are 64 MiB per metadata object or text read, 128 MiB of active tree data, 1,024 directory levels and 1 MiB per path. |
+| Trees | Point lookup, recursive file enumeration, executable bits, symlinks, gitlinks, raw blobs, text and diffs with optional rename detection | Symlinks and submodules are never followed. No copy detection, text hunks or diffstat yet. Limits are 64 MiB per metadata object or text read, 128 MiB of active tree data, 1,024 directory levels and 1 MiB per path. |
 | Platform | Both targets run in the Windows and Linux CI matrix | Development measurements use Linux x64. Writes, checkout, fetch, push and SSH remain future work. |
 
 Missing revisions raise `KeyNotFoundException`. A missing named object raises

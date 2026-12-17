@@ -17,7 +17,12 @@ public sealed class ReleaseReportTests
         Assert.Equal("v1", repo.DescribeTag(tip));
         Assert.Equal([graph.Revert, graph.Rename, graph.Bump],
             repo.WalkRange(release, tip).Where(c => c.Parents.Count < 2).Select(c => c.Id));
-        Assert.Equal(["new name", "old name"], repo.Compare(release, tip).Select(c => c.Path.ToString()));
+        Assert.Equal(["new name", "new path\t\nü", "old name", "old path\t\nü"],
+            repo.Compare(release, tip).Select(c => c.Path.ToString()));
+        var exact = repo.Compare(release, tip, new GitCompareOptions { Renames = GitRenameDetection.Exact });
+        Assert.Equal([GitChangeKind.Renamed, GitChangeKind.Added, GitChangeKind.Deleted], exact.Select(c => c.Kind));
+        var edited = repo.Compare(release, tip, new GitCompareOptions { Renames = GitRenameDetection.Similarity });
+        Assert.Equal([100, 75], edited.Select(c => c.Similarity!.Value));
         Assert.Equal(graph.Rename, repo.ResolveCommit("main^2"));
 
         // The tip and release have the same version but an intervening bump
@@ -59,16 +64,26 @@ public sealed class ReleaseReportTests
         await GitCli.RunAsync(directory, "repack", "-adf");
         var tip = repo.ResolveCommit("main");
         var release = repo.ResolveCommit("v1");
-        var report = await GitCli.RunAsync(directory, "log", "--no-merges", "--no-renames", "--format=%H",
-            "--name-only", "v1..main");
-        var rows = new StringBuilder();
-        foreach (var commit in repo.WalkRange(release, tip).Where(c => c.Parents.Count == 1))
+        foreach (var start in new[] { release, graph.Revert })
         {
-            rows.Append(commit.Id).Append("\n\n");
-            foreach (var change in repo.Compare(commit.Parents[0], commit.Id))
-                rows.Append(change.Path).Append('\n');
+            graph.SetTag(start);
+            Assert.Equal(start, repo.ResolveCommit("v1"));
+            var ids = await GitCli.RunAsync(directory, "log", "--no-merges", "--format=%H", "v1..main");
+            var commits = repo.WalkRange(start, tip).Where(c => c.Parents.Count == 1).ToArray();
+            Assert.Equal(Encoding.ASCII.GetString(ids).Split('\n', StringSplitOptions.RemoveEmptyEntries),
+                commits.Select(c => c.Id.ToString()));
+            foreach (var commit in commits.Append(repo.ReadCommit(release)))
+            {
+                ObjectId? parent = commit.Parents.Count == 0 ? null : commit.Parents[0];
+                await RenameTests.AssertRaw(graph.Fixture, repo, parent, commit.Id, null, "--no-renames");
+                await RenameTests.AssertRaw(graph.Fixture, repo, parent, commit.Id,
+                    new GitCompareOptions { Renames = GitRenameDetection.Exact }, "-M100%");
+                await RenameTests.AssertRaw(graph.Fixture, repo, parent, commit.Id,
+                    new GitCompareOptions { Renames = GitRenameDetection.Similarity }, "-M50%");
+            }
         }
-        Assert.Equal(report, Encoding.UTF8.GetBytes(rows.ToString()));
+        File.WriteAllText(Path.Combine(directory, "shallow"), graph.Rename + "\n");
+        Assert.Throws<ShallowHistoryException>(() => repo.WalkRange(release, tip).ToArray());
     }
 
     private sealed class Releases : IDisposable
@@ -82,6 +97,8 @@ public sealed class ReleaseReportTests
             var first = Fixture.WriteLoose("blob", "1\n"u8.ToArray());
             var second = Fixture.WriteLoose("blob", "2\n"u8.ToArray());
             var content = Fixture.WriteLoose("blob", "content\n"u8.ToArray());
+            var source = Fixture.WriteLoose("blob", "1\n2\n3\n4\n"u8.ToArray());
+            var edited = Fixture.WriteLoose("blob", "1\n2\n3\n5\n"u8.ToArray());
             var original = Tree("old name", first);
             var renamed = Tree("new name", first);
             var release = Commit("Release", original, 100);
@@ -94,6 +111,8 @@ public sealed class ReleaseReportTests
 
             string Tree(string name, string version) => Fixture.WriteLoose("tree", [
                 .. Encoding.UTF8.GetBytes($"100644 {name}\0"), .. Convert.FromHexString(content),
+                .. Encoding.UTF8.GetBytes($"100644 {name[..3]} path\t\nü\0"),
+                .. Convert.FromHexString(name == "old name" ? source : edited),
                 .. "100644 version\0"u8, .. Convert.FromHexString(version)
             ]);
         }
