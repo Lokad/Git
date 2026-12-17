@@ -358,6 +358,37 @@ foreach (string name in new[] { "push-first", "push-noop", "push-incremental" })
     if (!smoke) Console.WriteLine($"# {name} pack_bytes_including_preflight={fixture.Bytes} calls={samples + 3}");
 }
 
+if (large || smoke)
+{
+    int size = smoke ? 8192 : 8 << 20;
+    foreach (string name in new[] { "bulk-clone", "bulk-fetch", "bulk-push" })
+    {
+        if (!Include(name)) continue;
+        using var fixture = Empty();
+        using var workload = new BulkWorkload(Generate(fixture), name, size);
+        Run(name, workload.Run, workload.Check);
+        Console.WriteLine($"# {name} payload_B={size} pack_B={workload.PackBytes}");
+    }
+    if (Include("bulk-binary"))
+    {
+        using var fixture = Empty();
+        var input = Generate(fixture);
+        var old = input.BinaryFile(size);
+        var next = input.BinaryFile(size);
+        var reader = Repository.Open(fixture.DirectoryPath);
+        var expected = new GitChange(GitChangeKind.Modified, old.Entry, next.Entry);
+        if (git)
+        {
+            var stat = GitCli.RunAsync(fixture.DirectoryPath, "diff", "--numstat", old.Tip.ToString(), next.Tip.ToString())
+                .GetAwaiter().GetResult();
+            if (!stat.AsSpan().SequenceEqual("-\t-\tdata.bin\n"u8)) throw new InvalidDataException("Expected a binary diff.");
+        }
+        Run("bulk-binary-path", () => reader.Compare(old.Tip, next.Tip).Single(), change => change == expected);
+        Run("bulk-binary-patch", () => reader.Diff(old.Tip, next.Tip).Single(),
+            patch => patch is { IsBinary: true, Additions: null, Deletions: null, Hunks.Count: 0 } && patch.Change == expected);
+    }
+}
+
 foreach (string name in new[] { "diff-hunks", "merge-text", "merge-conflict", "rebase-one" })
 {
     if (!Include(name)) continue;
