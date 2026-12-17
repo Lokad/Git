@@ -1,4 +1,6 @@
 using System.Buffers;
+using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
 using System.Text;
 using Microsoft.Win32.SafeHandles;
 
@@ -55,7 +57,7 @@ internal static class MetadataFile
                     token.ThrowIfCancellationRequested();
                     var chunk = buffer[..Math.Min(buffer.Length, previous.Length - offset)];
                     ReadExactly(file, chunk, offset);
-                    if (!chunk.SequenceEqual(previous.AsSpan(offset, chunk.Length)))
+                    if (!Matches(chunk, previous.AsSpan(offset, chunk.Length)))
                     {
                         var updated = GC.AllocateUninitializedArray<byte>(previous.Length);
                         previous.AsSpan(0, offset).CopyTo(updated);
@@ -77,6 +79,28 @@ internal static class MetadataFile
         {
             return null;
         }
+    }
+
+    // Both spans have the same length. On an unchanged table, check four
+    // vectors per branch. No differing byte can cancel another.
+    private static bool Matches(ReadOnlySpan<byte> current, ReadOnlySpan<byte> previous)
+    {
+        if (Vector512.IsHardwareAccelerated && current.Length >= 256)
+        {
+            var a = MemoryMarshal.Cast<byte, Vector512<ulong>>(current);
+            var b = MemoryMarshal.Cast<byte, Vector512<ulong>>(previous);
+            int i = 0;
+            for (; i <= a.Length - 4; i += 4)
+            {
+                var x = (a[i] ^ b[i]) | (a[i + 1] ^ b[i + 1]);
+                var y = (a[i + 2] ^ b[i + 2]) | (a[i + 3] ^ b[i + 3]);
+                if ((x | y) != Vector512<ulong>.Zero) return false;
+            }
+            int consumed = i * Vector512<byte>.Count;
+            current = current[consumed..];
+            previous = previous[consumed..];
+        }
+        return current.SequenceEqual(previous);
     }
 
     private static void ReadExactly(SafeFileHandle file, Span<byte> bytes, int offset)

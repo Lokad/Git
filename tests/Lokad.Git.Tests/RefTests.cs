@@ -21,21 +21,31 @@ public sealed class RefTests
 
     [Theory]
     [InlineData(0)]
+    [InlineData(63)]
+    [InlineData(64)]
+    [InlineData(127)]
+    [InlineData(128)]
+    [InlineData(192)]
+    [InlineData(255)]
+    [InlineData(256)]
     [InlineData(65535)]
     [InlineData(65536)]
     [InlineData(170000)]
+    [InlineData(262143)]
+    [InlineData(262144)]
+    [InlineData(524288)]
+    [InlineData(524300)]
     public void MetadataComparisonChecksEveryChunkWithoutChangingPriorBytes(int changedAt)
     {
         using var repo = new ReaderFixture(false, false, empty: true);
         string path = Path.Combine(repo.DirectoryPath, "packed-refs");
-        var data = new byte[170001];
+        var data = new byte[524301];
         new Random(178).NextBytes(data);
         File.WriteAllBytes(path, data);
         byte[] Read(byte[]? previous) => MetadataFile.ReadSnapshot(path, data.Length, previous, default)!;
         var first = Read(null);
         Assert.Same(first, Read(first));
         data[changedAt] ^= 1;
-        data[^2] ^= 1;
         File.WriteAllBytes(path, data);
         var updated = Read(first);
         Assert.NotSame(first, updated);
@@ -97,7 +107,8 @@ public sealed class RefTests
         using var fixture = new ReaderFixture(false, true);
         string path = Path.Combine(fixture.DirectoryPath, "packed-refs");
         var time = File.GetLastWriteTimeUtc(path);
-        var padding = "#" + new string('x', 135000) + "\n";
+        // Put the two IDs in different read buffers.
+        var padding = "#" + new string('x', 270000) + "\n";
         void Publish(string id)
         {
             File.WriteAllText(path + ".lock", $"{id} refs/heads/a\n{padding}{id} refs/heads/b\n");

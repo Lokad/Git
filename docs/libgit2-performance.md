@@ -50,7 +50,7 @@ second run’s median ratio. The target is 1.10 or lower in each run.
 | Loose release, independent, warm | 35.876 | 36.810 | 0.973 | 0.958–0.984 | 0.962 | 8,568 |
 | Packed release, independent, warm | 32.488 | 21.593 | 1.494 | 1.479–1.512 | 1.483 | 7,576 |
 | Packed release, paired, warm | 21.284 | 21.447 | 0.992 | 0.978–0.997 | 0.978 | 6,464 |
-| Short branch, 10,000 refs, warm | 47.614 | 8.716 | 5.470 | 5.450–5.569 | 5.394 | 2,528 |
+| Short branch, 10,000 refs, warm | 47.201 | 8.729 | 5.407 | 5.312–5.558 | 5.264 | 2,528 |
 | 1,000 commits, first-parent walk, warm | 28.475 | 28.553 | 0.992 | 0.988–1.004 | 0.994 | 368 |
 | 1,000 commits, first-parent walk, fresh | 1,210.033 | 2,145.021 | 0.564 | 0.561–0.569 | 0.556 | 1,280,577 |
 | Same IDs, Git level 1, fresh | 1,208.095 | 2,147.750 | 0.558 | 0.551–0.570 | 0.550 | 1,280,580 |
@@ -113,29 +113,29 @@ it verifies and copies one object.
 | `refs10-branch-Resolve-warm` | 15.960 | 8.545 | 1.868 | 1.861–1.876 | 1.810 | 3,160 |
 | `refs10-tag-Reference-warm` | 14.807 | 5.562 | 2.660 | 2.650–2.667 | 2.612 | 2,488 |
 | `refs10-tag-Resolve-warm` | 15.868 | 5.797 | 2.735 | 2.720–2.741 | 2.671 | 3,064 |
-| `refs10-full-branch-Reference-warm` | 10.253 | 2.836 | 3.618 | 3.591–3.636 | 3.586 | 1,360 |
+| `refs10-full-branch-Reference-warm` | 10.405 | 2.855 | 3.628 | 3.520–3.706 | 3.590 | 1,360 |
 | `refs10-full-branch-Resolve-warm` | 11.289 | 3.047 | 3.707 | 3.701–3.718 | 3.640 | 1,992 |
 | `refs10-full-tag-Reference-warm` | 10.266 | 2.851 | 3.612 | 3.591–3.625 | 3.554 | 1,344 |
 | `refs10-full-tag-Resolve-warm` | 11.250 | 3.073 | 3.668 | 3.640–3.744 | 3.620 | 1,952 |
 | `refs10-override-Reference-warm` | 21.011 | 10.440 | 2.013 | 2.011–2.090 | 1.988 | 2,976 |
 | `refs10-override-Resolve-warm` | 21.965 | 10.623 | 2.068 | 2.064–2.071 | 2.041 | 3,584 |
-| `refs10-miss-Reference-warm` | 14.896 | 13.792 | 1.084 | 1.078–1.122 | 1.075 | 2,576 |
+| `refs10-miss-Reference-warm` | 15.362 | 14.237 | 1.078 | 1.059–1.089 | 1.076 | 2,576 |
 | `refs10-Commit-warm` | 0.028 | 0.030 | 0.911 | 0.909–0.912 | 0.882 | 0 |
 | `refs10-Endpoints-warm` | 29.659 | 14.383 | 2.061 | 2.053–2.066 | 2.025 | 5,144 |
 | `refs10-EndpointPair-warm` | 18.705 | 14.393 | 1.300 | 1.279–1.306 | 1.269 | 4,032 |
-| `refs10000-branch-Resolve-warm` | 49.175 | 8.901 | 5.508 | 5.486–5.640 | 5.454 | 3,160 |
-| `refs10000-tag-Reference-warm` | 47.878 | 5.855 | 8.170 | 8.121–8.262 | 8.052 | 2,488 |
-| `refs10000-tag-Resolve-warm` | 49.286 | 6.039 | 8.126 | 8.062–8.232 | 8.018 | 3,064 |
-| `refs10000-full-branch-Reference-warm` | 43.095 | 2.950 | 14.682 | 14.571–14.820 | 14.310 | 1,360 |
-| `refs10000-full-branch-Resolve-warm` | 44.595 | 3.151 | 14.212 | 14.095–14.601 | 13.990 | 1,992 |
-| `refs10000-full-tag-Reference-warm` | 43.481 | 3.019 | 14.439 | 14.322–14.478 | 14.273 | 1,344 |
-| `refs10000-full-tag-Resolve-warm` | 44.636 | 3.213 | 13.827 | 13.588–14.054 | 13.733 | 1,952 |
-| `refs10000-override-Reference-warm` | 53.907 | 10.739 | 4.974 | 4.964–5.078 | 5.004 | 2,976 |
-| `refs10000-override-Resolve-warm` | 54.111 | 10.930 | 4.948 | 4.883–4.956 | 5.059 | 3,584 |
-| `refs10000-miss-Reference-warm` | 47.988 | 14.338 | 3.349 | 3.327–3.370 | 3.242 | 2,576 |
-| `refs10000-Commit-warm` | 0.027 | 0.030 | 0.878 | 0.873–0.882 | 0.849 | 0 |
-| `refs10000-Endpoints-warm` | 96.307 | 15.131 | 6.361 | 6.330–6.440 | 6.296 | 5,144 |
-| `refs10000-EndpointPair-warm` | 52.201 | 15.129 | 3.417 | 3.377–3.473 | 3.431 | 4,032 |
+| `refs10000-branch-Resolve-warm` | 47.981 | 8.943 | 5.366 | 5.347–5.428 | 5.316 | 3,160 |
+| `refs10000-tag-Reference-warm` | 47.203 | 5.856 | 8.058 | 8.034–8.193 | 7.960 | 2,488 |
+| `refs10000-tag-Resolve-warm` | 47.684 | 6.069 | 7.883 | 7.821–7.960 | 7.751 | 3,064 |
+| `refs10000-full-branch-Reference-warm` | 42.235 | 2.960 | 14.324 | 14.250–14.388 | 14.072 | 1,360 |
+| `refs10000-full-branch-Resolve-warm` | 43.763 | 3.159 | 13.850 | 13.789–13.925 | 13.502 | 1,992 |
+| `refs10000-full-tag-Reference-warm` | 42.488 | 2.970 | 14.314 | 14.031–14.484 | 14.028 | 1,344 |
+| `refs10000-full-tag-Resolve-warm` | 43.977 | 3.222 | 13.673 | 13.635–13.918 | 13.382 | 1,952 |
+| `refs10000-override-Reference-warm` | 53.219 | 10.744 | 4.951 | 4.919–5.003 | 4.913 | 2,976 |
+| `refs10000-override-Resolve-warm` | 54.751 | 10.898 | 5.027 | 5.008–5.107 | 4.917 | 3,584 |
+| `refs10000-miss-Reference-warm` | 47.151 | 14.280 | 3.308 | 3.273–3.337 | 3.218 | 2,576 |
+| `refs10000-Commit-warm` | 0.025 | 0.030 | 0.833 | 0.832–0.842 | 0.830 | 0 |
+| `refs10000-Endpoints-warm` | 94.770 | 15.212 | 6.225 | 6.131–6.314 | 6.064 | 5,144 |
+| `refs10000-EndpointPair-warm` | 51.475 | 15.197 | 3.395 | 3.383–3.418 | 3.320 | 4,032 |
 | `linear10000-History-fresh` | 14,712.212 | 24,066.900 | 0.613 | 0.603–0.619 | 0.605 | 14,031,896 |
 | `linear10000-100-History-fresh` | 879.068 | 23,103.360 | 0.038 | 0.038–0.038 | 0.042 | 1,478,500 |
 | `linear10000-Range-fresh` | 6,337.821 | 323.966 | 19.566 | 19.503–19.687 | 19.364 | 1,516,837 |
@@ -168,8 +168,9 @@ The 1,000-commit walks use commit lookups and first parents on both sides.
 Two additional processes measured 0.996 and 0.985 for the warm walk.
 Fresh walks gave ratios of 0.559 and 0.558 at level 1, 0.636 and 0.634
 at default compression without delta search, and 0.632 and 0.637 with
-delta search. The missing name among ten references measured 1.076
-in both runs.
+delta search. Two extra runs put the missing name among ten references
+at 1.085 and 1.094. Full branch names on the 10,000-reference fixture
+measured 14.006 and 13.310 for the direct ID.
 
 The 10,000-commit cases compare Lokad.Git's decoded commits with libgit2
 revwalk IDs. Limiting a walk to 100 results and excluding all ancestors
@@ -267,8 +268,8 @@ column gives bytes on the calling thread in the first run.
 | Same files, similarity at 50% | 517.6 | 519.9 | 269,384 |
 | Unique four-digit prefix | 47.5 | 47.5 | 7,752 |
 | Ambiguous four-digit prefix, including exception | 33.7 | 33.9 | 6,656 |
-| Short name, 10,000 stable packed refs | 38.1 | 38.7 | 2,528 |
-| Same lookup after replacing one ID | 116.5 | 106.1 | 1,035,768 |
+| Short name, 10,000 stable packed refs | 42.7 | 48.4 | 2,528 |
+| Same lookup after replacing one ID | 127.2 | 120.4 | 1,035,768 |
 | 256 shuffled raw reads, 256 packs | 6,876.8 | 7,006.1 | 942,080 |
 | Absent ID in those packs | 934.6 | 938.2 | 147,312 |
 | Initialize a bare repository | 10,423.4 | 9,097.4 | 21,776 |
@@ -653,20 +654,20 @@ SHA-1. Percentiles use nearest ranks in the first process.
 
 | Names | Calls | Table | Median | p95 | p99 | Repeat median | Allocated B |
 | --- | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| Short | Independent | Stable | 81.3 | 89.6 | 94.0 | 80.6 | 5,144 |
-| Short | Independent | Changed | 349.1 | 937.2 | 1,101.3 | 346.2 | 1,038,368 |
-| Short | Pair | Stable | 43.0 | 50.6 | 57.0 | 45.7 | 4,032 |
-| Short | Pair | Changed | 311.0 | 907.7 | 1,055.2 | 311.2 | 1,037,256 |
-| Full | Independent | Stable | 68.7 | 76.3 | 78.0 | 67.3 | 2,864 |
-| Full | Independent | Changed | 340.4 | 891.4 | 1,071.3 | 339.1 | 1,036,088 |
-| Full | Pair | Stable | 37.7 | 44.8 | 49.5 | 37.7 | 2,560 |
-| Full | Pair | Changed | 304.5 | 981.6 | 1,038.1 | 311.2 | 1,035,784 |
+| Short | Independent | Stable | 77.9 | 85.9 | 90.6 | 78.7 | 5,144 |
+| Short | Independent | Changed | 346.6 | 1,013.8 | 1,117.9 | 348.4 | 1,038,368 |
+| Short | Pair | Stable | 42.2 | 49.7 | 54.8 | 42.0 | 4,032 |
+| Short | Pair | Changed | 307.6 | 968.6 | 1,037.9 | 309.0 | 1,037,256 |
+| Full | Independent | Stable | 65.7 | 73.5 | 74.7 | 65.4 | 2,864 |
+| Full | Independent | Changed | 339.0 | 906.3 | 1,082.1 | 338.8 | 1,036,088 |
+| Full | Pair | Stable | 37.2 | 44.6 | 48.0 | 36.8 | 2,560 |
+| Full | Pair | Changed | 303.9 | 864.0 | 1,039.8 | 303.9 | 1,035,784 |
 
 After replacement, either approach allocates about 1 MiB to refresh
 the table. For the full-name pair, 115 requests in each SHA-1 run
 included a generation 2 collection. No stable request did. With
-SHA-256, the same changed pair took 97.7 and 97.9 µs at the median
-and allocated 1,275,784 B. The first run's p99 was 680.1 µs.
+SHA-256, the same changed pair took 99.2 and 95.9 µs at the median
+and allocated 1,275,784 B. The first run's p99 was 681.3 µs.
 
 Local .NET 11 Linux system call traces counted two complete table reads
 per independent request and one per pair, even after replacement. Each
@@ -815,9 +816,12 @@ bytes of the four largest distinct blobs up to 8 MiB each at the tip,
   three link checks and four metadata probes on loose paths, then one
   link check, one open and two metadata checks on the packed table.
   Each lookup read 749,982 bytes for SHA-1 or 989,982 for SHA-256,
-  even after an equal-length replacement.
-  On 100,000 refs, a remote lookup took 349 and 351 µs for SHA-1 and 556 µs for
-  SHA-256 on .NET 11.
+  even after an equal-length replacement. The reader compares up to
+  128 KiB per read. On the benchmark VM it checks 256 bytes per
+  iteration using four 512-bit vectors.
+  On 100,000 refs, two .NET 11 processes measured 55 remote lookups
+  each. Medians were 351 and 353 µs for SHA-1 and 510 and 535 µs for
+  SHA-256.
 - A 10,000-commit walk checked one pack index. The 64 shuffled raw reads
   across 64 packs checked 64 indexes. A miss searches the pack directory.
 - The 3,000-path sequence exceeds the 2,048-entry path cache. A bounded
@@ -835,12 +839,12 @@ in a fresh process for each row.
 
 | Format | Repositories | Retained B | ms/pass | Repeat ms | Allocated B/pass |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| SHA-1 | 1 | 3,400,544 | 0.054 | 0.055 | 2,528 |
-| SHA-1 | 8 | 27,233,696 | 0.431 | 0.431 | 20,224 |
-| SHA-1 | 32 | 108,947,360 | 2.975 | 3.385 | 80,896 |
-| SHA-256 | 1 | 3,644,920 | 0.064 | 0.065 | 2,528 |
-| SHA-256 | 8 | 29,155,168 | 0.535 | 0.542 | 20,224 |
-| SHA-256 | 32 | 116,633,248 | 4.357 | 4.185 | 80,896 |
+| SHA-1 | 1 | 3,400,552 | 0.052 | 0.048 | 2,528 |
+| SHA-1 | 8 | 27,233,760 | 0.421 | 0.426 | 20,224 |
+| SHA-1 | 32 | 108,947,616 | 2.849 | 2.909 | 80,896 |
+| SHA-256 | 1 | 3,644,928 | 0.062 | 0.064 | 2,528 |
+| SHA-256 | 8 | 29,155,232 | 0.514 | 0.520 | 20,224 |
+| SHA-256 | 32 | 116,633,504 | 4.083 | 3.884 | 80,896 |
 
 ### Scaling reads across cores
 
@@ -880,7 +884,7 @@ Handles count the whole process after warmup and at the end.
 
 | Concurrent read | p50 µs | p95 µs | p99 µs | Median B | Handles |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Resolve main during packed-ref replacement | 42.1 | 49.9 | 94.7 | 2,528 | 50 / 50 |
+| Resolve main during packed-ref replacement | 37.4 | 45.8 | 113.2 | 2,528 | 52 / 52 |
 | Verify a raw commit during repack | 17.9 | 21.2 | 35.6 | 2,240 | 54 / 54 |
 
 ### Concurrent spills and cancellation
@@ -942,9 +946,9 @@ on .NET 10.0.15 and exercised SHA-256. The native adapter is SHA-1 only.
 The tables combine two full runs with focused runs on the same VM
 using the same controls and Git 2.54 packs. We remeasured 35 cases
 in two processes, including all history and Git repack cases. A second
-pair of processes covered 16 of those cases. We timed the two fresh
-ranges separately and ran the release report on both seeds. The tables
-use the most specific run for each case.
+pair of processes covered 16 of those cases. Separate runs measured
+the two fresh ranges, 16 reference cases and both release report seeds.
+The tables use the most specific run for each case.
 
 Five load samples before and after each run showed at most 0.75% busy
 CPU time. During each reader comparison the other three vCPUs were
