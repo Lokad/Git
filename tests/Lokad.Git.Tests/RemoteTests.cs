@@ -18,6 +18,14 @@ public sealed class RemoteTests
             url = file:///other
         [remote "noUrl"]
             fetch = refs/heads/main
+        [remote "publish"]
+            url = work:team/repo
+            url = unmatched
+            url = here
+        [remote "explicit"]
+            url = here
+            pushurl = work:team/override
+            pushurl = here
         [url "short/"]
             insteadOf = work:
         [url "https://example.invalid/"]
@@ -26,6 +34,10 @@ public sealed class RemoteTests
             insteadOf = work:team/
             insteadOf = short/
             pushInsteadOf = here
+        [url "ssh://example.invalid/"]
+            pushInsteadOf = work:
+        [url "ssh://example.invalid/private/"]
+            pushInsteadOf = work:team/
         """;
 
     [Fact]
@@ -38,7 +50,10 @@ public sealed class RemoteTests
         Assert.Equal(["old", "", "work:team/first", "work:second", "here"], origin.StoredUrls);
         Assert.Equal(["https://example.invalid/first", "short/second", "here"], origin.FetchUrls);
         Assert.Equal(["+refs/heads/*:refs/remotes/origin/*"], origin.FetchRefSpecs);
-        Assert.Equal(["Origin", "noUrl", "origin"], repo.EnumerateRemotes().Select(r => r.Name));
+        Assert.Equal(["elsewhere"], origin.PushUrls);
+        Assert.Equal(["ssh://example.invalid/private/repo", "other/"], repo.FindRemote("publish")!.PushUrls);
+        Assert.Equal(["https://example.invalid/override", "here"], repo.FindRemote("explicit")!.PushUrls);
+        Assert.Equal(["Origin", "explicit", "noUrl", "origin", "publish"], repo.EnumerateRemotes().Select(r => r.Name));
         Assert.Null(repo.FindRemote("ORIGIN"));
         var fallback = Assert.IsType<GitRemote>(repo.FindRemote("noUrl"));
         Assert.Empty(fallback.StoredUrls);
@@ -86,7 +101,7 @@ public sealed class RemoteTests
     [GitTheory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task FetchUrlsMatchGitInIsolatedConfiguration(bool sha256)
+    public async Task FetchAndPushUrlsMatchGitInIsolatedConfiguration(bool sha256)
     {
         using var fixture = new ReaderFixture(sha256, false, empty: true);
         var dir = fixture.DirectoryPath;
@@ -95,6 +110,8 @@ public sealed class RemoteTests
         {
             var output = await GitCli.RunAsync(dir, "remote", "get-url", "--all", remote.Name);
             Assert.Equal(Encoding.UTF8.GetBytes(string.Join("\n", remote.FetchUrls) + "\n"), output);
+            var push = await GitCli.RunAsync(dir, "remote", "get-url", "--push", "--all", remote.Name);
+            Assert.Equal(Encoding.UTF8.GetBytes(string.Join("\n", remote.PushUrls) + "\n"), push);
             var first = await GitCli.RunAsync(dir, "remote", "get-url", remote.Name);
             Assert.Equal(Encoding.UTF8.GetBytes(remote.FetchUrls[0] + "\n"), first);
         }
