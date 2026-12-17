@@ -5,6 +5,50 @@ namespace Lokad.Git.Tests;
 public sealed class FixedInflaterTests
 {
     [Fact]
+    public void FixedBlocksShareHistoryAtEveryBitAlignment()
+    {
+        for (int prefix = 0; prefix < 8; prefix++)
+        {
+            // Write the bits in transmission order. A nine-bit literal
+            // shifts the next header by one. The final length/distance
+            // pair reaches across an empty block and overlaps its copy.
+            byte[] expected = [.. Enumerable.Repeat((byte)255, prefix), .. "ABABABAB"u8];
+            string start = "010" + new string('1', 9 * prefix) + "01110001" + "01110010" + "0000000";
+            string empty = "010" + "0000000";
+            string copy = "0000100" + "00001" + "0000000"; // length 6, distance 2, end
+            byte[] Encode(string bits)
+            {
+                var data = new byte[2 + (bits.Length + 7) / 8 + 4];
+                data[0] = 0x78;
+                data[1] = 1;
+                for (int i = 0; i < bits.Length; i++)
+                    data[2 + i / 8] |= (byte)((bits[i] - '0') << (i % 8));
+                System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(data.AsSpan(^4), Checksum(expected));
+                return data;
+            }
+
+            var input = Encode(start + empty + "110" + copy);
+            var actual = new byte[expected.Length];
+            using (var stream = new ZLibStream(new MemoryStream(input), CompressionMode.Decompress))
+            {
+                stream.ReadExactly(actual);
+                Assert.Equal(-1, stream.ReadByte());
+            }
+            Assert.Equal(expected, actual);
+            actual.AsSpan().Clear();
+            Assert.True(FixedInflater.TryDecode(input, actual));
+            Assert.Equal(expected, actual);
+            Assert.False(FixedInflater.TryDecode(Encode(start + empty + "010" + copy), actual));
+            Assert.False(FixedInflater.TryDecode(Encode(start + empty + "111" + copy), actual));
+            Assert.False(FixedInflater.TryDecode(Encode(start + empty + "101" + copy), actual));
+            Assert.False(FixedInflater.TryDecode(Encode(start + empty + "100" + copy), actual));
+            Assert.False(FixedInflater.TryDecode(Encode(start + "110" + copy + empty), actual));
+            input[^1] ^= 1;
+            Assert.False(FixedInflater.TryDecode(input, actual));
+        }
+    }
+
+    [Fact]
     public void LiteralRunsMayStartAtEveryBitOffsetAndEndWithANineBitCode()
     {
         // Emit one fixed block directly. A nine-bit literal changes the
@@ -123,7 +167,7 @@ public sealed class FixedInflaterTests
             random.NextBytes(data);
             data[0] = 0x78;
             data[1] = 0x01;
-            data[2] = (byte)((data[2] & 248) | 3);
+            data[2] = (byte)((data[2] & 249) | 2);
             // A zero trailer cannot be the Adler-32 of at most 257 bytes.
             data.AsSpan(^4).Clear();
             Assert.False(FixedInflater.TryDecode(data, buffer.AsSpan(0, random.Next(buffer.Length))));

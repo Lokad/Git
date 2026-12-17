@@ -5,8 +5,8 @@ using System.Runtime.Intrinsics.X86;
 
 namespace Lokad.Git;
 
-// Small Git objects and delta programs often use one fixed-Huffman DEFLATE
-// block. Avoid creating a stream and inflater per entry in this case. Any
+// Small Git objects and delta programs often use fixed-Huffman DEFLATE
+// blocks. Avoid creating a stream and inflater per entry in this case. Any
 // unsupported encoding or failed check goes through the normal zlib reader.
 internal static class FixedInflater
 {
@@ -41,11 +41,12 @@ internal static class FixedInflater
 
     internal static bool CanDecode(ReadOnlySpan<byte> data) =>
         data.Length >= 8 && data[0] == 0x78 && (data[1] & 32) == 0 &&
-        (0x7800 + data[1]) % 31 == 0 && (data[2] & 7) == 3;
+        (0x7800 + data[1]) % 31 == 0 && (data[2] & 6) == 2;
 
     internal static bool TryDecode(ReadOnlySpan<byte> data, Span<byte> output)
     {
         if (!CanDecode(data) || data.Length > 65536) return false;
+        bool final = (data[2] & 1) != 0;
         int bit = 19; // zlib header, BFINAL, BTYPE
         int end = (data.Length - 4) * 8;
         int written = 0;
@@ -68,8 +69,20 @@ internal static class FixedInflater
             }
 
             if (symbol == 256)
-                return (bit + 7) / 8 == data.Length - 4 && written == output.Length &&
-                    Adler32(output) == BinaryPrimitives.ReadUInt32BigEndian(data[^4..]);
+            {
+                if (final)
+                    return (bit + 7) / 8 == data.Length - 4 && written == output.Length &&
+                        Adler32(output) == BinaryPrimitives.ReadUInt32BigEndian(data[^4..]);
+
+                // Blocks share the output window, including matches that
+                // cross a block boundary. Only the final block is padded.
+                if (end - bit < 3) return false;
+                int header = Peek(data, bit);
+                if ((header & 6) != 2) return false;
+                final = (header & 1) != 0;
+                bit += 3;
+                continue;
+            }
 
             if (symbol > 285 || bit >= end) return false;
             int index = symbol - 257;
