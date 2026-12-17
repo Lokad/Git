@@ -690,6 +690,55 @@ foreach (int count in new[] { 65534, 65535, 65536 })
     }, length => length == buffer.Length && buffer.AsSpan().SequenceEqual(rows[^1].Data));
 }
 
+if (Include("history-shapes"))
+{
+    using var fixture = Empty();
+    var g = Generate(fixture).CrossingHistory(smoke ? 16 : 2048);
+    Repository Open() => Repository.Open(fixture.DirectoryPath);
+    if (git)
+    {
+        ObjectId[] Git(params string[] args) =>
+            System.Text.Encoding.ASCII.GetString(GitCli.RunAsync(fixture.DirectoryPath, args).GetAwaiter().GetResult())
+                .Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(ObjectId.Parse).ToArray();
+        if (!Git("merge-base", "--all", g.Left.ToString(), g.Right.ToString()).ToHashSet().SetEquals([g.A, g.B]) ||
+            !Git("rev-list", $"{g.Left}...{g.Right}").SequenceEqual([g.Left, g.Right]) ||
+            !Git("rev-list", g.Left.ToString()).SequenceEqual([g.Left, g.A, .. g.Stem.Reverse(), g.B]) ||
+            !Git("rev-list", "--date-order", g.Left.ToString()).SequenceEqual([g.Left, g.A, g.B, .. g.Stem.Reverse()]))
+            throw new InvalidDataException("Git disagrees with the generated merge or skewed history.");
+    }
+    Run("history-ancestor-yes", () => Open().IsAncestor(g.Stem[0], g.Left), yes => yes);
+    Run("history-ancestor-no", () => Open().IsAncestor(g.Isolated, g.Left), yes => !yes);
+    Run("history-cross-bases", () => Open().MergeBases(g.Left, g.Right), ids => ids.SequenceEqual([g.A, g.B]));
+    Run("history-cross-symmetric", () => Open().WalkRange(g.Left, g.Right, symmetric: true).Select(c => c.Id).ToArray(),
+        ids => ids.SequenceEqual([g.Left, g.Right]));
+    Run("history-skew-first", () => Open().WalkHistory(g.Left).First().Id, id => id == g.Left);
+    Run("history-skew-time", () => Open().WalkHistory(g.Left).Select(c => c.Id).ToArray(),
+        ids => ids.SequenceEqual([g.Left, g.A, .. g.Stem.Reverse(), g.B]));
+    Run("history-skew-topological", () => Open().WalkHistory(g.Left, GitHistoryOrder.Topological).Select(c => c.Id).ToArray(),
+        ids => ids.SequenceEqual([g.Left, g.A, g.B, .. g.Stem.Reverse()]));
+    int cut = g.Stem.Length / 2;
+    File.WriteAllText(Path.Combine(fixture.DirectoryPath, "shallow"), g.Stem[cut] + "\n");
+    Run("history-shallow", () =>
+    {
+        var visible = new List<ObjectId>();
+        try { foreach (var commit in Open().WalkHistory(g.Left)) visible.Add(commit.Id); }
+        catch (ShallowHistoryException error) { return (visible, error.Id); }
+        throw new InvalidDataException("Shallow walk did not report the boundary.");
+    }, r => r.Id == g.Stem[cut] && r.visible.SequenceEqual([g.Left, g.A, .. g.Stem.Skip(cut).Reverse(), g.B]));
+}
+
+if (Include("shared-subtree"))
+{
+    using var fixture = Empty();
+    var (tips, first, last) = Generate(fixture).SharedSubtree(smoke ? 32 : 4096, smoke ? 4 : 128);
+    Run("subtree-first", () => Repository.Open(fixture.DirectoryPath).EnumerateFiles(tips[^1]).First(), e => e == first);
+    Run("subtree-rotating", () =>
+    {
+        var repo = Repository.Open(fixture.DirectoryPath);
+        return tips.Select(id => repo.FindEntry(id, last.Path)).ToArray();
+    }, entries => entries.Length == tips.Length && entries.All(e => e == last));
+}
+
 if (git && Include("multi-pack-index"))
 {
     using var fixture = Empty();
