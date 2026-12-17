@@ -290,6 +290,18 @@ if (Include("checkout-dirty"))
     finally { parent.Delete(recursive: true); }
 }
 
+foreach (string name in new[] { "fetch-first", "fetch-noop", "fetch-incremental", "fetch-reader" })
+{
+    if (!Include(name)) continue;
+    using var fixture = new FetchWorkload(name, sha256);
+    if (name == "fetch-reader") fixture.Readers(samples, smoke);
+    else
+    {
+        Run(name, fixture.Fetch, fixture.Check);
+        if (!smoke) Console.WriteLine($"# {name} pack_bytes_including_preflight={fixture.Bytes} calls={samples + 3}");
+    }
+}
+
 if (Include("write-refs"))
 {
     using var fixture = new ReaderFixture(sha256, true);
