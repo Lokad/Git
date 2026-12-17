@@ -80,6 +80,7 @@ internal static partial class LibGit2Comparison
         yield return new("trees", tree, tree + "-3000", Query.Paths, Capacity: 3000 * 20);
         yield return new("trees", tree, tree + "-scattered", Query.Diff);
         yield return new("trees", tree, tree + "-equal", Query.Equal);
+        yield return new("trees", "replace10000", "replace10000", Query.FullDiff, Capacity: 1 << 20);
     }
 
     private static Case[] Select(string[] args)
@@ -139,6 +140,11 @@ internal static partial class LibGit2Comparison
                                 var tree = workloads.DirectoryTree(10000, 3000);
                                 foreach (var item in group)
                                     Compare(item, workloads.DirectoryPath, tree.Tip, tree.Previous, smoke, tree.Paths);
+                            }
+                            else if (group.Key == "replace10000")
+                            {
+                                var replacement = workloads.Replacement(10000);
+                                Check(workloads.DirectoryPath, replacement.Tip, replacement.Previous);
                             }
                             else if (group.Key.StartsWith("packs", StringComparison.Ordinal))
                             {

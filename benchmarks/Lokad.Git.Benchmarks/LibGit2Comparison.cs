@@ -11,7 +11,7 @@ internal static partial class LibGit2Comparison
 {
     // Keep in sync with benchmarks/libgit2/reader.c.
     private enum Query { Open, Commit, Find, Diff, Walk, Blob, Release, Reference, Resolve, Endpoints,
-        History, Range, Topological, Paths, MissingPath, Equal, RawSeries, Missing, ReleasePair, EndpointPair }
+        History, Range, Topological, Paths, MissingPath, Equal, RawSeries, Missing, FullDiff, ReleasePair, EndpointPair }
 
     [DllImport("lokad_git_bench")]
     private static extern int lokad_git_init(out int major, out int minor, out int patch);
@@ -204,6 +204,13 @@ internal static partial class LibGit2Comparison
             case Query.Diff:
                 Diff(previous, tip);
                 break;
+            case Query.FullDiff:
+                foreach (var change in repo.Compare(previous, tip))
+                {
+                    Side(change.Before);
+                    Side(change.After);
+                }
+                break;
             case Query.Walk:
                 Walk(tip);
                 break;
@@ -264,6 +271,15 @@ internal static partial class LibGit2Comparison
         {
             foreach (var commit in repo.WalkFirstParent(start, int.MaxValue))
                 Id(commit.Id);
+        }
+
+        void Side(GitTreeEntry? side)
+        {
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt16BigEndian(buffer.AsSpan(position), (ushort)(side?.Mode ?? 0));
+            position += 2;
+            if (side is not { } entry) return;
+            Id(entry.Id);
+            Append(entry.Path.Bytes);
         }
 
         void Diff(ObjectId before, ObjectId after)

@@ -22,6 +22,8 @@ if (args is ["--smoke"])
             new Workloads(graph, sha256).Graph(100, merges: true);
         using (var tree = new Lokad.Git.Fixtures.ReaderFixture(sha256, false, empty: true))
             new Workloads(tree, sha256).DirectoryTree(200, 80);
+        using (var replaced = new Lokad.Git.Fixtures.ReaderFixture(sha256, false, empty: true))
+            new Workloads(replaced, sha256).Replacement(40);
         using (var objects = new Lokad.Git.Fixtures.ReaderFixture(sha256, false, empty: true))
             new Workloads(objects, sha256).Storage(8, 64);
     }

@@ -131,6 +131,10 @@ missing-path outcomes. A successful empty diff has zero output bytes.
   miss and 3,000 shuffled distinct paths among 10,000 files. This exceeds
   the reader's 2,048-entry path limit. Compare an equal root with 100
   scattered changes alternating between content and executable bits.
+  `replace10000` changes every entry. Its 12,500 changes include new
+  content, mode changes, regular files becoming symbolic links and
+  separate deletions and additions. Compare each side's mode, raw ID
+  and NUL-terminated path in order. A zero mode denotes an absent side.
 - `storage` splits the same 512 high-entropy 2 KiB blobs over 1, 8 or
   64 packs. Read 64 shuffled objects with `ReadObject` and `git_odb_read`,
   copying all 128 KiB. A separate query requests an absent ID. The
@@ -138,6 +142,8 @@ missing-path outcomes. A successful empty diff has zero output bytes.
 - `blobs` uses verified raw reads of source-like text and seeded
   high-entropy bytes from 64 KiB to 64 MiB. It includes a loose and packed
   pair at 2 MiB. OFS chains of depth 1 and 8 and alternating OFS/REF
-  chains of depth 8 and 32 edit the first, middle and last bytes, insert
-  and delete. Each intermediate object is verified before timing. The
-  smaller deltas also have fresh `OpenBlob` comparisons.
+  chains of depth 8, 32 and 50 edit the first, middle and last bytes,
+  insert and delete. A second 50-deep chain edits byte zero of a 256 KiB
+  binary file every time. An eight-deep chain edits 2 MiB versions that
+  use temporary storage. Each intermediate object is verified before
+  timing. The smaller deltas also have fresh `OpenBlob` comparisons.

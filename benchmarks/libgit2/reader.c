@@ -48,18 +48,32 @@ static int walk(output *out, git_repository *repo, git_oid id)
     }
 }
 
-static int diff(output *out, git_repository *repo, git_commit *before, git_commit *after)
+static int side(output *out, const git_diff_file *entry)
+{
+    unsigned char mode[2] = { (unsigned char)(entry->mode >> 8), (unsigned char)entry->mode };
+    return append(out, mode, sizeof(mode)) ||
+           (entry->mode && (oid(out, &entry->id) || append(out, entry->path, strlen(entry->path) + 1)));
+}
+
+static int diff(output *out, git_repository *repo, git_commit *before, git_commit *after, int full)
 {
     git_tree *a = NULL, *b = NULL;
     git_diff *changes = NULL;
+    git_diff_options options;
+    if (full) {
+        if (git_diff_options_init(&options, GIT_DIFF_OPTIONS_VERSION)) return -1;
+        options.flags |= GIT_DIFF_INCLUDE_TYPECHANGE;
+    }
     int result = git_commit_tree(&a, before) ||
                  git_commit_tree(&b, after) ||
-                 git_diff_tree_to_tree(&changes, repo, a, b, NULL);
+                 git_diff_tree_to_tree(&changes, repo, a, b, full ? &options : NULL);
     if (!result) {
         size_t count = git_diff_num_deltas(changes);
         for (size_t i = 0; i < count && !result; ++i) {
-            const char *path = git_diff_get_delta(changes, i)->new_file.path;
-            result = append(out, path, strlen(path) + 1);
+            const git_diff_delta *delta = git_diff_get_delta(changes, i);
+            const char *path = delta->new_file.path;
+            result = full ? (side(out, &delta->old_file) || side(out, &delta->new_file)) :
+                            append(out, path, strlen(path) + 1);
         }
     }
     git_diff_free(changes);
@@ -94,7 +108,7 @@ static int file(output *out, git_repository *repo, git_commit *commit, const cha
 
 // Matches LibGit2Comparison.Query. All queries return the same byte layout as the managed reader.
 enum query { OPEN, COMMIT, FIND, DIFF, WALK, BLOB, RELEASE, REFERENCE, RESOLVE, ENDPOINTS,
-             HISTORY, RANGE, TOPOLOGICAL, PATHS, MISSING_PATH, EQUAL, RAW_SERIES, MISSING };
+             HISTORY, RANGE, TOPOLOGICAL, PATHS, MISSING_PATH, EQUAL, RAW_SERIES, MISSING, FULL_DIFF };
 
 static int history(output *out, git_repository *repo, enum query query,
                    const git_oid *tip, const git_oid *base, int limit)
@@ -205,8 +219,9 @@ static int query_once(output *out, git_repository *repo, enum query query,
         base = tip;
         /* fall through */
     case DIFF:
+    case FULL_DIFF:
         result = git_commit_lookup(&a, repo, base) || git_commit_lookup(&b, repo, tip) ||
-                 diff(out, repo, a, b);
+                 diff(out, repo, a, b, query == FULL_DIFF);
         break;
     case WALK:
         return walk(out, repo, *tip);
@@ -230,7 +245,7 @@ static int query_once(output *out, git_repository *repo, enum query query,
         b = (git_commit *)head;
         result = commit_data(out, a) || commit_data(out, b);
         if (query == RELEASE && !result)
-            result = file(out, repo, b, path, 1) || diff(out, repo, a, b) ||
+            result = file(out, repo, b, path, 1) || diff(out, repo, a, b, 0) ||
                      walk(out, repo, *git_commit_id(b));
         break;
     default:
@@ -384,7 +399,7 @@ static int changes(output *out, git_repository *repo, const git_oid *start, cons
         status = git_commit_lookup(&commit, repo, &id);
         if (!status && git_commit_parentcount(commit) == 1) {
             status = git_commit_parent(&parent, commit, 0) || append(out, "\1", 1) ||
-                     oid(out, &id) || diff(out, repo, parent, commit) || append(out, "\0", 1);
+                     oid(out, &id) || diff(out, repo, parent, commit, 0) || append(out, "\0", 1);
         }
         git_commit_free(parent);
         git_commit_free(commit);

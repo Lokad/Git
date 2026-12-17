@@ -108,6 +108,45 @@ internal sealed partial class Workloads(ReaderFixture fixture, bool sha256 = fal
         return (tip, previous, paths);
     }
 
+    internal (ObjectId Tip, ObjectId Previous) Replacement(int count)
+    {
+        List<(string, ObjectId)> before = [], after = [];
+        List<GitChange> expected = [];
+        for (int i = 0; i < count; i++)
+        {
+            string key = FormattableString.Invariant($"file{i:D5}");
+            int kind = i % 4;
+            string oldName = kind == 3 ? key + "-a" : key;
+            string newName = kind == 3 ? key + "-b" : key;
+            var oldId = Add("blob", Encoding.UTF8.GetBytes("before/" + key));
+            var newId = kind == 1 ? oldId : Add("blob", Encoding.UTF8.GetBytes("after/" + key));
+            GitFileMode mode = kind switch
+            {
+                1 => GitFileMode.Executable, 2 => GitFileMode.SymbolicLink, _ => GitFileMode.Regular
+            };
+            before.Add(("100644 " + oldName, oldId));
+            after.Add((Convert.ToString((int)mode, 8) + " " + newName, newId));
+            var a = new GitTreeEntry(new GitPath(oldName), GitFileMode.Regular, oldId);
+            var b = new GitTreeEntry(new GitPath(newName), mode, newId);
+            if (kind == 3)
+            {
+                expected.Add(new(GitChangeKind.Deleted, a, null));
+                expected.Add(new(GitChangeKind.Added, null, b));
+            }
+            else
+                expected.Add(new(kind switch
+                {
+                    1 => GitChangeKind.ModeChanged, 2 => GitChangeKind.TypeChanged, _ => GitChangeKind.Modified
+                }, a, b));
+        }
+        var previous = Commit(Tree(before), 0);
+        var tip = Commit(Tree(after), 1, previous);
+        Publish(tip);
+        if (!Repository.Open(DirectoryPath).Compare(previous, tip).SequenceEqual(expected))
+            throw new InvalidDataException("Incorrect full replacement diff.");
+        return (tip, previous);
+    }
+
     internal ObjectId[] Storage(int packCount, int count = 512)
     {
         // Identical objects across layouts. Each of the 64 requests selects
