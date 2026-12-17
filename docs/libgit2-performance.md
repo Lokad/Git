@@ -175,7 +175,7 @@ An additional size sweep timed opening a reader and copying the last
 The last size exceeds the dense reverse map's 16-bit ordinal limit.
 Each size ran in one process.
 
-### Local clone and checkout
+### Local repository workflows
 
 Each column reports the median of 11 checked operations on .NET 11 with
 SHA-1. The two processes used the same quiet VM and separate fixtures.
@@ -201,6 +201,11 @@ Allocation is measured on the calling thread in the first process.
 | `push-first` | 17.36 | 17.95 | 232,984 |
 | `push-noop` | 0.08 | 0.08 | 18,352 |
 | `push-incremental` | 14.55 | 15.92 | 275,848 |
+| `diff-hunks` | 0.10 | 0.10 | 163,320 |
+| `merge-text` | 36.16 | 37.36 | 920,384 |
+| `merge-conflict` | 28.71 | 26.73 | 675,168 |
+| `rebase-one` | 36.56 | 35.76 | 883,384 |
+| `repack` | 10.62 | 10.45 | 157,752 |
 
 The clones copy three commits into a new pack. The checkout sizes count
 tracked files, with one content or executable-bit change every 100 paths.
@@ -229,6 +234,12 @@ The local push publishes a branch and annotated tag atomically. Its initial
 pack is 1,377 bytes. An unchanged push sends no pack. Each leased update
 replaces the tip with a sibling commit and sends about 222 bytes.
 Use `--samples 11 --filter 'push-*'`.
+
+The text fixture has 2,048 lines. A clean merge commits two independent
+edits. Overlapping edits leave conflict stages in the index. The rebase
+replays one commit. Abort and reset run outside the timer. Repacking
+combines an existing pack with eight loose commits and retains unreachable
+objects. Use `--samples 11 --filter 'diff-hunks,merge-*,rebase-one,repack'`.
 
 ### Optional Git indexes
 
