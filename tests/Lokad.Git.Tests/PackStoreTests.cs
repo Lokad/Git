@@ -251,6 +251,43 @@ public sealed class PackStoreTests : IDisposable
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public void DeltaHashRestartsWhenTheBasisCrossesTheSpillLimitAndReturns(bool sha256)
+    {
+        // The first and last edits share a prefix length, but the spilled
+        // version changes the first byte of that prefix.
+        var source = new byte[1 << 20];
+        byte[] first = [.. source.AsSpan(0, source.Length - 1), 1];
+        byte[] spilled = [2, .. first.AsSpan(1), 3];
+        byte[] restored = [.. spilled.AsSpan(0, source.Length - 1), 4];
+        byte[] final = [.. restored.AsSpan(0, source.Length - 1), 5];
+        byte[][] versions = [source, first, spilled, restored, final];
+        var rows = versions.Select(bytes => PackFixture.Blob(bytes, sha256)).ToArray();
+        PackFixture.Write(Packs, sha256, rows, (file, i) =>
+        {
+            if (i == 0)
+            {
+                PackFixture.WriteEntry(file, 3, source);
+                return;
+            }
+            // [128, 128, 64] encodes 1 MiB. Copy the first or last 1 MiB minus one byte.
+            byte[] program = i switch
+            {
+                2 => [128, 128, 64, 129, 128, 64, 1, 2, 0xf1, 1, 255, 255, 15, 1, 3],
+                3 => [129, 128, 64, 128, 128, 64, 0xf0, 255, 255, 15, 1, 4],
+                _ => [128, 128, 64, 128, 128, 64, 0xf0, 255, 255, 15, 1, versions[i][^1]]
+            };
+            PackFixture.WriteEntry(file, 7, program, Convert.FromHexString(rows[i - 1].Id));
+        });
+        var store = new PackStore(_objects.FullName, sha256 ? GitObjectFormat.Sha256 : GitObjectFormat.Sha1);
+        using var large = store.TryRead(ObjectId.Parse(rows[2].Id), default);
+        Assert.NotNull(large);
+        Assert.IsType<FileStream>(large.Content);
+        Verify(store, ObjectId.Parse(rows[^1].Id), final);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public void PackWindowsSupportBothDirectionsAndShortFinalWindows(bool sha256)
     {
         var random = new Random(932);
