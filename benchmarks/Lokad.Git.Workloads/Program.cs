@@ -165,6 +165,18 @@ if (Include("release-replay"))
         i => { if (i % interval == 0) replay.Publish(i / interval); }, updates * interval);
 }
 
+foreach (var mode in Enum.GetValues<GitRenameDetection>())
+{
+    string label = $"moves-{mode.ToString().ToLowerInvariant()}";
+    if (!Include(label)) continue;
+    using var fixture = Empty();
+    var moves = Generate(fixture).Moves(smoke ? 8 : 128);
+    var reader = Repository.Open(fixture.DirectoryPath);
+    var options = new GitCompareOptions { Renames = mode };
+    Run(label, () => reader.Compare(moves.Before, moves.After, options).ToArray(),
+        actual => moves.Matches(mode, actual));
+}
+
 foreach (int boundary in new[] { 47, 8192, 16384, 65536, 1048576 })
 foreach (int size in new[] { boundary - 1, boundary, boundary + 1 })
 {
