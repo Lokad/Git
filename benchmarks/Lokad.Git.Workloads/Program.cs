@@ -187,16 +187,20 @@ foreach (int size in new[] { 4096, 2 << 20 })
     });
 }
 
-if (Include("clone-bare"))
+foreach (bool bare in new[] { true, false })
 {
+    string label = bare ? "clone-bare" : "clone-working";
+    if (!Include(label)) continue;
     using var fixture = new ReaderFixture(sha256, true);
     var parent = Directory.CreateTempSubdirectory("lokad-clone-");
     try
     {
         string destination = Path.Combine(parent.FullName, "copy");
-        Run("clone-bare", () => Repository.CloneBare(fixture.DirectoryPath, destination), repo =>
+        Run(label, () => bare ? Repository.CloneBare(fixture.DirectoryPath, destination) :
+            Repository.Clone(fixture.DirectoryPath, destination), repo =>
         {
-            bool ok = repo.IsBare && repo.Resolve("HEAD") == ObjectId.Parse(fixture.TipId) &&
+            bool ok = repo.IsBare == bare && (bare || File.ReadAllBytes(Path.Combine(destination, ReaderFixture.FilePath))
+                .AsSpan().SequenceEqual(ReaderFixture.FileContent)) && repo.Resolve("HEAD") == ObjectId.Parse(fixture.TipId) &&
                 repo.Resolve("v1") == ObjectId.Parse(fixture.TagId) &&
                 repo.FindRemote("origin")?.FetchUrls.Single() == fixture.DirectoryPath;
             foreach (var (id, _, bytes) in fixture.Objects)
@@ -207,6 +211,79 @@ if (Include("clone-bare"))
                 ok &= bytes.AsSpan().SequenceEqual(copy.ToArray());
             }
             Directory.Delete(destination, recursive: true);
+            return ok;
+        });
+    }
+    finally { parent.Delete(recursive: true); }
+}
+
+foreach (int size in new[] { 64, 4096 })
+{
+    string label = $"checkout-{size}";
+    if (size > 64 && !(large || smoke) || !Include(label)) continue;
+    using var fixture = Empty();
+    int width = smoke ? 12 : size;
+    var (tip, previous, _) = Generate(fixture).DirectoryTree(width, 0);
+    var parent = Directory.CreateTempSubdirectory("lokad-checkout-");
+    try
+    {
+        string destination = Path.Combine(parent.FullName, "work");
+        var repo = Repository.Clone(fixture.DirectoryPath, destination);
+        var actor = new GitIdentity("Ada", "ada@example.org", DateTimeOffset.FromUnixTimeSeconds(1700001100));
+        string[] targets = [previous.ToString(), tip.ToString()];
+        int step = 0;
+        Run(label, () => repo.Checkout(targets[step++ % 2], actor), result =>
+        {
+            if (result != (step % 2 == 0 ? tip : previous) || repo.Resolve("HEAD") != result) return false;
+            for (int i = 0; i < width; i++)
+            {
+                string path = Path.Combine(destination, $"file{i:D5}.txt");
+                bool changed = result == tip;
+                if (File.ReadAllText(path) != $"line {(changed && i % 200 == 0 ? i + 1 : i)}\n") return false;
+                if (!OperatingSystem.IsWindows() &&
+                    File.GetUnixFileMode(path).HasFlag(UnixFileMode.UserExecute) != (changed && i % 200 == 100))
+                    return false;
+            }
+            return true;
+        });
+    }
+    finally { parent.Delete(recursive: true); }
+}
+
+if (Include("checkout-dirty"))
+{
+    using var fixture = new ReaderFixture(sha256, true);
+    var parent = Directory.CreateTempSubdirectory("lokad-dirty-");
+    try
+    {
+        string destination = Path.Combine(parent.FullName, "work");
+        var repo = Repository.Clone(fixture.DirectoryPath, destination);
+        var actor = new GitIdentity("Ada", "ada@example.org", DateTimeOffset.FromUnixTimeSeconds(1700001100));
+        var options = new GitCleanOptions { Delete = true, Directories = true, IncludeIgnored = true,
+            ExpectedOrigin = fixture.DirectoryPath };
+        string tracked = Path.Combine(destination, ReaderFixture.FilePath);
+        string build = Path.Combine(destination, "build");
+        void Dirty()
+        {
+            File.WriteAllText(tracked, "dirty");
+            Directory.CreateDirectory(build);
+            File.WriteAllText(Path.Combine(build, "artifact"), "stale");
+            File.WriteAllText(Path.Combine(destination, ".gitignore"), "build/\n");
+        }
+        Dirty();
+        int step = 0;
+        Run("checkout-dirty", () =>
+        {
+            repo.HardReset(repo.Resolve("HEAD"), actor, fixture.DirectoryPath);
+            repo.Clean(options);
+            return repo.Checkout(step++ % 2 == 0 ? fixture.TaggedCommitId : fixture.TipId, actor);
+        }, result =>
+        {
+            bool tip = step % 2 == 0;
+            bool ok = result == ObjectId.Parse(tip ? fixture.TipId : fixture.TaggedCommitId) &&
+                repo.Resolve("HEAD") == result && !Directory.Exists(build) &&
+                File.ReadAllBytes(tracked).AsSpan().SequenceEqual(tip ? ReaderFixture.FileContent : ReaderFixture.TaggedFileContent);
+            Dirty();
             return ok;
         });
     }

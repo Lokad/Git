@@ -35,7 +35,9 @@ Specify a comma-separated case-sensitive `--filter` on workload names.
 | `open-*` | Discover a bare repo, nested directory, gitfile or linked checkout. |
 | `write-init-*`, `write-blob-*`, `write-remote` | Initialize a bare or working repository. Publish 4 KiB or 2 MiB of high-entropy bytes as a new verified loose blob. Replace two URLs on a local remote. Include flushing and publication. Check HEAD, object bytes or settings and remove fixture output outside timing. |
 | `write-refs` | Alternate the checked-out branch and a remote-tracking ref between two packed commits. Include expected-value and connectivity checks, three reflogs, flushing and publication. Verify both refs and HEAD after each batch. |
-| `clone-bare` | Clone a packed three-commit repository to an absent directory. Check HEAD, the annotated tag, origin and every object payload before discarding each copy outside the timer. |
+| `clone-bare`, `clone-working` | Clone a packed three-commit repository to an absent directory. Check HEAD, the annotated tag, origin and every object payload before discarding each copy outside the timer. |
+| `checkout-64`, `checkout-4096` | Alternate between two commits with a content or mode change every 100th path. Validate every file and executable bit. Use `--large` for the larger tree. |
+| `checkout-dirty` | Hard-reset an edited file, clean an ignored build directory and detach at the other commit. Recreate local edits outside the timer. |
 | `refs-prefix` | Resolve a unique four-digit prefix in a pack of 2,048 blobs. Check an ambiguous prefix separately, including the cost of the exception. |
 | `refs-live-10`, `refs-live-10000` | Look up a short branch on a warm reader. Compare a stable table with atomic replacement before each call. Alternate the branch ID while preserving length and timestamp. Exclude publication time and allocations. |
 | `moves-*` | Compare two directories with 128 files, including 64 exact moves, 32 edited moves and 32 replacements. Check ordered raw paths, both modes, IDs and scores in each detection mode. Similarity scores 4,096 pairs after exact matching and reads 128 different blobs. |

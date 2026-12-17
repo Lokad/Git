@@ -20,15 +20,31 @@ foreach (bool sha256 in new[] { false, true })
     foreach (var (hex, type, data) in fixture.Objects)
         destination.WriteObject(Enum.Parse<GitObjectKind>(type, ignoreCase: true), data, ObjectId.Parse(hex));
     var value = new GitReferenceValue(ObjectId.Parse(fixture.TipId));
+    var actor = new GitIdentity("Ada", "ada@example.org", DateTimeOffset.FromUnixTimeSeconds(1700001100));
     destination.UpdateReferences([
         new("refs/heads/trunk", null, value), new("refs/remotes/origin/trunk", null, value)
-    ], new GitIdentity("Ada", "ada@example.org", DateTimeOffset.FromUnixTimeSeconds(1700001100)), "initialize");
+    ], actor, "initialize");
     if (destination.ResolveCommit("HEAD") != value.Id || destination.ResolveCommit("@{u}") != value.Id)
         throw new InvalidOperationException("The packaged reference transaction failed.");
     var repository = Repository.Open(fixture.DirectoryPath);
     Verify();
     fixture.Repack();
     Verify();
+    var copies = Directory.CreateTempSubdirectory("lokad-package-");
+    try
+    {
+        var bare = Repository.CloneBare(fixture.DirectoryPath, Path.Combine(copies.FullName, "bare"));
+        string path = Path.Combine(copies.FullName, "working");
+        var clone = Repository.Clone(bare.GitDirectory, path);
+        File.WriteAllText(Path.Combine(path, ReaderFixture.FilePath), "edited");
+        File.WriteAllText(Path.Combine(path, "temporary"), "remove");
+        clone.HardReset(clone.Resolve("HEAD"), actor, bare.GitDirectory);
+        var deleted = clone.Clean(new() { Delete = true, ExpectedOrigin = bare.GitDirectory });
+        if (deleted.Single() != new GitPath("temporary") || clone.Checkout("v1", actor).ToString() != fixture.TaggedCommitId ||
+            !File.ReadAllBytes(Path.Combine(path, ReaderFixture.FilePath)).SequenceEqual(ReaderFixture.TaggedFileContent))
+            throw new InvalidOperationException("The packaged checkout failed.");
+    }
+    finally { copies.Delete(recursive: true); }
 
     void Verify()
     {
@@ -45,4 +61,4 @@ foreach (bool sha256 in new[] { false, true })
     }
 }
 
-Console.WriteLine($"Verified packaged reader on {System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription}.");
+Console.WriteLine($"Verified packaged repository operations on {System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription}.");
