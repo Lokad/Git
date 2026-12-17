@@ -120,7 +120,7 @@ public sealed class CheckoutTests : IDisposable
         using var source = new ReaderFixture(false, true);
         var repo = Repository.Clone(source.DirectoryPath, Target);
         var index = WorktreeIndex.Read(At(".git/index"), repo.Format, default);
-        var added = new IndexEntry(new(new GitPath("added"), GitFileMode.Regular, ObjectId.Parse(source.BlobId)));
+        var added = new GitIndexEntry(new(new GitPath("added"), GitFileMode.Regular, ObjectId.Parse(source.BlobId)));
         using (var stream = File.Create(At(".git/index"))) WorktreeIndex.Write(stream, repo.Format, [added, .. index], default);
         File.WriteAllText(At("added"), "staged then changed");
         File.WriteAllText(At("untracked"), "mine");

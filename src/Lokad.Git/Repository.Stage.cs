@@ -1,0 +1,146 @@
+namespace Lokad.Git;
+
+/// <summary>Changes to one path relative to HEAD and the index. Untracked files have no
+/// index entry. For a conflict, read the individual stages with Repository.ReadIndex.</summary>
+public sealed record GitStatusEntry(GitPath Path, GitChange? Staged, GitChange? Unstaged, bool Untracked, bool Conflicted);
+
+public sealed partial class Repository
+{
+    private string IndexPath => Path.Combine(GitDirectory, "index");
+
+    /// <summary>Reads all index stages in Git path and stage order.</summary>
+    public IReadOnlyList<GitIndexEntry> ReadIndex(CancellationToken cancellationToken = default)
+    {
+        if (IsBare) throw new InvalidOperationException("A working tree is required.");
+        return WorktreeIndex.Read(IndexPath, Format, cancellationToken);
+    }
+
+    /// <summary>Compares HEAD, the index and tracked files. Optionally lists nonignored untracked files.
+    /// Unstaged IDs describe canonical file bytes and may be absent from the object store.</summary>
+    public IReadOnlyList<GitStatusEntry> Status(bool includeUntracked = true, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var repo = WorkingCopy(false, null);
+        var paths = new WorktreePaths(repo);
+        var entries = repo.ReadIndex(cancellationToken);
+        var index = paths.Validate(entries.DistinctBy(e => e.Path).Select(e => e.File), cancellationToken);
+        var conflicts = entries.Where(e => e.Stage != 0).Select(e => e.Path).ToHashSet();
+        var files = new WorktreeReader(repo, paths, new(repo, paths, index, cancellationToken, preferWorking: true));
+        var changes = new Dictionary<GitPath, GitStatusEntry>();
+        foreach (var staged in repo.StagedChanges(entries, cancellationToken))
+            changes.Add(staged.Path, new(staged.Path, staged, null, false, false));
+        foreach (var (name, entry) in index)
+        {
+            if (conflicts.Contains(entry.Path))
+            {
+                changes[entry.Path] = new(entry.Path, null, null, false, true);
+                continue;
+            }
+            var disk = files.Read(name, entry, false, cancellationToken);
+            if (disk == entry) continue;
+            var unstaged = new GitChange(Classify(entry, disk), entry, disk);
+            changes[entry.Path] = new(entry.Path, changes.GetValueOrDefault(entry.Path)?.Staged, unstaged, false, false);
+        }
+        if (includeUntracked)
+            foreach (var path in repo.Untracked(paths, index, false, cancellationToken))
+                changes[path] = new(path, changes.GetValueOrDefault(path)?.Staged, null, true, false);
+        return changes.Values.OrderBy(e => e.Path).ToArray();
+    }
+
+    /// <summary>Compares HEAD to resolved index entries without reading working files.</summary>
+    public IReadOnlyList<GitChange> CompareStaged(CancellationToken cancellationToken = default) =>
+        StagedChanges(ReadIndex(cancellationToken), cancellationToken).ToArray();
+
+    /// <summary>Compares resolved index entries to working files, excluding untracked files.</summary>
+    public IReadOnlyList<GitChange> CompareUnstaged(CancellationToken cancellationToken = default) =>
+        Status(false, cancellationToken).Select(e => e.Unstaged).OfType<GitChange>().ToArray();
+
+    private IEnumerable<GitChange> StagedChanges(IReadOnlyList<GitIndexEntry> index, CancellationToken token)
+    {
+        var head = FindReference("HEAD") ?? throw new InvalidDataException("Missing HEAD.");
+        IEnumerable<GitTreeEntry> files = head.Id is { } id ? EnumerateFiles(id, token) : [];
+        using var tree = files.GetEnumerator();
+        bool more = tree.MoveNext();
+        int i = 0;
+        while (more || i < index.Count)
+        {
+            token.ThrowIfCancellationRequested();
+            int order = !more ? 1 : i == index.Count ? -1 : tree.Current.Path.CompareTo(index[i].Path);
+            GitTreeEntry? before = order <= 0 ? tree.Current : null;
+            GitIndexEntry? entry = order >= 0 ? index[i++] : null;
+            if (order <= 0) more = tree.MoveNext();
+            if (entry is { Stage: not 0 } || before == entry?.File) continue;
+            yield return new(Classify(before, entry?.File), before, entry?.File);
+        }
+    }
+
+    private IEnumerable<GitPath> Untracked(WorktreePaths paths, Dictionary<string, GitTreeEntry> tracked,
+        bool force, CancellationToken token)
+    {
+        var scan = new WorktreeClean(this, paths, tracked,
+            new() { Directories = true, IncludeIgnored = force }, scanReplacements: true);
+        return scan.Plan(token).Where(item => item.Kind != DiskKind.Directory).Select(item => item.Path);
+    }
+
+    /// <summary>Stages one exact file or the files under a directory. Force includes ignored files.</summary>
+    public void Stage(GitPath path, bool force = false, CancellationToken cancellationToken = default) =>
+        StageSelected(WorktreePaths.Name(path), null, force, cancellationToken);
+
+    /// <summary>Stages paths matching a slash-separated wildcard pattern. A basename matches at any depth.</summary>
+    public void StagePattern(string pattern, bool force = false, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(pattern);
+        StageSelected(null, pattern, force, cancellationToken);
+    }
+
+    /// <summary>Stages additions, modifications and deletions. Force includes ignored files.</summary>
+    public void StageAll(bool force = false, CancellationToken cancellationToken = default) =>
+        StageSelected(null, null, force, cancellationToken);
+
+    private void StageSelected(string? exact, string? pattern, bool force, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var repo = WorkingCopy(false, null);
+        using var index = new GitLockFile(IndexPath);
+        var selected = repo.StageFiles(repo.ReadIndex(token), exact, pattern, force, false, token);
+        WorktreeIndex.Write(index.Content, Format, selected, token);
+        token.ThrowIfCancellationRequested();
+        index.Commit(overwrite: true);
+    }
+
+    private GitIndexEntry[] StageFiles(IReadOnlyList<GitIndexEntry> entries, string? exact,
+        string? pattern, bool force, bool trackedOnly, CancellationToken token)
+    {
+        var paths = new WorktreePaths(this);
+        var glob = pattern == null ? null : new WorktreePattern(pattern, paths.IgnoreCase);
+        var tracked = paths.Validate(entries.DistinctBy(e => e.Path).Select(e => e.File), token);
+        var reader = new WorktreeReader(this, paths, new(this, paths, tracked, token, preferWorking: true));
+        var names = new HashSet<string>(paths.Comparer);
+        foreach (string name in tracked.Keys)
+            if (Matches(name)) names.Add(name);
+        if (!trackedOnly)
+            foreach (var path in Untracked(paths, tracked, force, token))
+            {
+                string name = WorktreePaths.Name(path);
+                if (Matches(name) && !names.Add(name)) throw new InvalidDataException("Colliding working files.");
+            }
+        if (names.Count == 0 && (exact != null || pattern != null))
+            throw new FileNotFoundException("No eligible path matched the staging request.");
+        var result = entries.Where(e => !names.Contains(e.Path.ToString())).ToList();
+        foreach (var name in names)
+        {
+            GitTreeEntry? previous = tracked.TryGetValue(name, out var old) ? old : null;
+            if (reader.Read(name, previous, true, token) is { } file) result.Add(new(file));
+        }
+        paths.Validate(result.DistinctBy(e => e.Path).Select(e => e.File), token);
+        return result.OrderBy(e => e.Path).ThenBy(e => e.Stage).ToArray();
+
+        bool Matches(string name)
+        {
+            token.ThrowIfCancellationRequested();
+            if (exact == null) return glob?.Matches(name, false, token) ?? true;
+            return paths.Comparer.Equals(name, exact) || name.Length > exact.Length && name[exact.Length] == '/' &&
+                paths.Comparer.Equals(name[..exact.Length], exact);
+        }
+    }
+}

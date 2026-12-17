@@ -10,7 +10,7 @@ internal sealed class WorktreeWriter(Repository repo, WorktreePaths paths, Workt
         var attributes = new WorktreeAttributes(repository, paths, entries, token);
         var writer = new WorktreeWriter(repository, paths, attributes);
         using var index = new GitLockFile(Path.Combine(repository.GitDirectory, "index"));
-        WorktreeIndex.Write(index.Content, repository.Format, entries.Values.Select(x => new IndexEntry(x)).ToArray(), token);
+        WorktreeIndex.Write(index.Content, repository.Format, entries.Values.Select(x => new GitIndexEntry(x)).ToArray(), token);
         foreach (var (name, file) in entries)
         {
             token.ThrowIfCancellationRequested();

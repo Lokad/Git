@@ -12,17 +12,23 @@ internal sealed class WorktreeAttributes
     private readonly bool _auto;
     private readonly bool _crlf;
     private readonly bool _ignoreCase;
+    private readonly WorktreePaths? _working;
+    private readonly HashSet<string> _loaded;
     private int _budget = 4 << 20;
 
     internal WorktreeAttributes(Repository repo, WorktreePaths paths, Dictionary<string, GitTreeEntry> entries,
-        CancellationToken token)
+        CancellationToken token, bool preferWorking = false)
     {
         _ignoreCase = paths.IgnoreCase;
         _rules = new(paths.Comparer);
+        _working = preferWorking ? paths : null;
+        _loaded = new(paths.Comparer);
         GitConfigEntry? Core(string key) =>
             repo.Configuration.LastOrDefault(e => e.Section == "core" && e.Subsection == null && e.Name == key);
         if (Core("attributesfile") != null) throw new NotSupportedException("External attributes are unsupported.");
         var autocrlf = Core("autocrlf");
+        if (preferWorking && Core("safecrlf") is { } safe && safe.Value != "warn" && RepositoryLayout.Boolean(safe.Value))
+            throw new NotSupportedException("Strict core.safecrlf checks are unsupported.");
         bool input = autocrlf?.Value?.ToLowerInvariant() == "input";
         _auto = input || autocrlf != null && RepositoryLayout.Boolean(autocrlf.Value);
         _crlf = _auto ? !input : Core("eol")?.Value?.ToLowerInvariant() switch
@@ -38,6 +44,7 @@ internal sealed class WorktreeAttributes
             int slash = name.LastIndexOf('/');
             if (!paths.Comparer.Equals(name[(slash + 1)..], ".gitattributes") || entry.Mode == GitFileMode.GitLink)
                 continue;
+            if (LoadWorking(name[..(slash + 1)], token)) continue;
             using var blob = repo.OpenBlob(entry.Id, token);
             var rules = new List<Rule>();
             Load(blob, rules, token);
@@ -50,6 +57,20 @@ internal sealed class WorktreeAttributes
             using var stream = File.OpenRead(file);
             Load(stream, _info, token);
         }
+    }
+
+    private bool LoadWorking(string prefix, CancellationToken token)
+    {
+        if (_working == null || !_loaded.Add(prefix)) return false;
+        string name = prefix + ".gitattributes";
+        var kind = _working.Inspect(name);
+        if (kind == DiskKind.Link) throw new NotSupportedException("Linked attributes are unsupported.");
+        if (kind != DiskKind.File) return false;
+        using var stream = File.OpenRead(_working.Full(name));
+        var rules = new List<Rule>();
+        Load(stream, rules, token);
+        _rules.Add(prefix, rules);
+        return true;
     }
 
     private void Load(Stream stream, List<Rule> rules, CancellationToken token)
@@ -78,6 +99,7 @@ internal sealed class WorktreeAttributes
         bool filter = false, encoding = false, ident = false;
         for (int start = 0; start < name.Length;)
         {
+            LoadWorking(name[..start], token);
             if (_rules.TryGetValue(name[..start], out var local)) Apply(local, name[start..]);
             int slash = name.IndexOf('/', start);
             if (slash < 0) break;
@@ -133,6 +155,72 @@ internal sealed class WorktreeAttributes
 
 internal readonly record struct TextConversion(bool Automatic, bool Crlf, bool Text)
 {
+    // Return a private, rewound snapshot only when normalization changes bytes.
+    internal Stream? Clean(Stream input, Repository repo, GitTreeEntry? previous, CancellationToken token)
+    {
+        if (!Text) return null;
+        byte[] buffer = ArrayPool<byte>.Shared.Rent(65536);
+        Stream? clean = null;
+        try
+        {
+            clean = input.Length <= Scratch.MemoryLimit ? new MemoryStream((int)input.Length) : Scratch.CreateFile();
+            bool cr = false;
+            while (true)
+            {
+                token.ThrowIfCancellationRequested();
+                int count = input.Read(buffer);
+                if (count == 0) break;
+                int offset = 0;
+                if (cr && buffer[0] != 10) clean.WriteByte(13);
+                for (int i = 1; i < count; i++)
+                {
+                    if (buffer[i] == 10 && buffer[i - 1] == 13)
+                    {
+                        clean.Write(buffer, offset, i - 1 - offset);
+                        offset = i;
+                    }
+                }
+                cr = buffer[count - 1] == 13;
+                clean.Write(buffer, offset, count - offset - (cr ? 1 : 0));
+            }
+            if (cr) clean.WriteByte(13);
+            if (clean.Length == input.Length) return null;
+            clean.Position = 0;
+            if (Automatic)
+            {
+                if (!IsText(clean, buffer, token)) return null;
+                if (previous is { Mode: GitFileMode.Regular or GitFileMode.Executable } old)
+                {
+                    using var blob = repo.OpenBlob(old.Id, token);
+                    if (ContainsCrlf(blob, buffer, token)) return null;
+                }
+            }
+            var result = clean;
+            clean = null;
+            return result;
+        }
+        finally
+        {
+            clean?.Dispose();
+            ArrayPool<byte>.Shared.Return(buffer);
+            input.Position = 0;
+        }
+    }
+
+    private static bool ContainsCrlf(Stream input, byte[] buffer, CancellationToken token)
+    {
+        bool cr = false;
+        while (true)
+        {
+            token.ThrowIfCancellationRequested();
+            int count = input.Read(buffer);
+            if (count == 0) return false;
+            var block = buffer.AsSpan(0, count);
+            if (cr && block[0] == 10 || block.IndexOf("\r\n"u8) >= 0) return true;
+            cr = block[^1] == 13;
+        }
+    }
+
     internal void Checkout(Stream input, Stream output, CancellationToken token)
     {
         byte[] buffer = ArrayPool<byte>.Shared.Rent(65536);

@@ -50,6 +50,19 @@ internal sealed class WorktreePaths
         Kind(directory + "/HEAD") == DiskKind.File && Kind(directory + "/objects") == DiskKind.Directory &&
         Kind(directory + "/refs") == DiskKind.Directory;
 
+    // A symlink or file replacing a directory hides the old indexed
+    // children. Never follow it to discover what replaced them.
+    internal DiskKind Inspect(string name)
+    {
+        for (int end = name.IndexOf('/'); end > 0; end = name.IndexOf('/', end + 1))
+        {
+            string parent = name[..end];
+            if (Kind(parent) != DiskKind.Directory) return DiskKind.Missing;
+            if (Nested(parent)) throw new GitCheckoutConflictException(parent);
+        }
+        return Kind(name);
+    }
+
     internal void CheckParents(string name)
     {
         for (int end = name.IndexOf('/'); end > 0; end = name.IndexOf('/', end + 1))

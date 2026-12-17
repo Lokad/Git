@@ -20,7 +20,7 @@ public sealed class WorktreeIndexTests
         var id = ObjectId.Parse(fixture.BlobId);
         var path = Path.Combine(fixture.DirectoryPath, "index");
         var common = new string('a', 4500);
-        IndexEntry[] entries =
+        GitIndexEntry[] entries =
         [
             new(new(new GitPath(common + "01"), GitFileMode.Executable, id)),
             new(new(new GitPath(common + "02"), GitFileMode.Regular, id)),
@@ -44,11 +44,11 @@ public sealed class WorktreeIndexTests
         string path = Path.Combine(fixture.DirectoryPath, "index");
         var format = GitObjectFormat.Sha1;
         var entries = Repository.Open(fixture.DirectoryPath).EnumerateFiles(ObjectId.Parse(fixture.TipId))
-            .Select(f => new IndexEntry(f)).ToArray();
+            .Select(f => new GitIndexEntry(f)).ToArray();
         using var stream = new MemoryStream();
         WorktreeIndex.Write(stream, format, entries, default);
         byte[] body = stream.ToArray()[..^20];
-        IndexEntry[] Read() => WorktreeIndex.Read(path, format, default);
+        GitIndexEntry[] Read() => WorktreeIndex.Read(path, format, default);
         void Replace(byte[] bytes) => File.WriteAllBytes(path, [.. bytes, .. SHA1.HashData(bytes)]);
         File.WriteAllBytes(path, body);
         Assert.Throws<InvalidDataException>(Read);
@@ -81,7 +81,7 @@ public sealed class WorktreeIndexTests
         var repo = Repository.Open(root);
         await GitCli.RunAsync(root, "read-tree", "HEAD");
         await GitCli.RunAsync(root, "update-index", "--index-version", version.ToString());
-        var expected = repo.EnumerateFiles(ObjectId.Parse(source.TipId)).Select(x => new IndexEntry(x)).ToArray();
+        var expected = repo.EnumerateFiles(ObjectId.Parse(source.TipId)).Select(x => new GitIndexEntry(x)).ToArray();
         Assert.Equal(expected, WorktreeIndex.Read(path, repo.Format, default));
         var name = new string('t', 174);
         var input = Encoding.UTF8.GetBytes($"100644 {source.BlobId} 1\t{name}\n100755 {source.TaggedBlobId} 3\t{name}\n100644 {source.BlobId} 0\tz\n");

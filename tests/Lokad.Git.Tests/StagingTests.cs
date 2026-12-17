@@ -1,0 +1,162 @@
+using Lokad.Git.Fixtures;
+
+namespace Lokad.Git.Tests;
+
+public sealed class StagingTests : IDisposable
+{
+    private readonly DirectoryInfo _root = Directory.CreateTempSubdirectory("lokad-stage-");
+    private string Root => _root.FullName;
+    private string At(string name) => Path.Combine(Root, name);
+    private void Put(string name, string text) => File.WriteAllText(At(name), text);
+    public void Dispose() => _root.Delete(true);
+
+    [Theory]
+    [InlineData(GitObjectFormat.Sha1)]
+    [InlineData(GitObjectFormat.Sha256)]
+    public void TracksBothSidesOfRacyEditsAndSkipsIgnoredFiles(GitObjectFormat format)
+    {
+        var repo = Repository.Init(Root, new() { Format = format });
+        Directory.CreateDirectory(At("sub"));
+        Put("sub/file.txt", "aaaa");
+        Put(".gitignore", "*.log\n");
+        Put("sub/ignored.log", "hidden");
+        Assert.All(repo.Status(), e => Assert.True(e.Untracked));
+        Assert.Equal(2, repo.Status().Count);
+        Assert.Throws<FileNotFoundException>(() => repo.Stage(new("sub/ignored.log")));
+        repo.StagePattern("*.txt");
+        var entry = Assert.Single(repo.ReadIndex());
+        var time = File.GetLastWriteTimeUtc(At("sub/file.txt"));
+        Put("sub/file.txt", "bbbb");
+        File.SetLastWriteTimeUtc(At("sub/file.txt"), time);
+        var status = Assert.Single(repo.Status(false));
+        Assert.Equal(GitChangeKind.Added, status.Staged?.Kind);
+        Assert.Equal(GitChangeKind.Modified, status.Unstaged?.Kind);
+        Assert.Equal(entry.File, status.Unstaged?.Before);
+        Assert.Equal(status.Unstaged, Assert.Single(repo.CompareUnstaged()));
+        Assert.Equal(status.Staged, Assert.Single(repo.CompareStaged()));
+        Assert.Throws<GitObjectNotFoundException>(() => repo.OpenBlob(status.Unstaged!.After!.Value.Id));
+        repo.Stage(new("sub"));
+        Assert.Equal(status.Unstaged!.After, Assert.Single(repo.ReadIndex()).File);
+        Assert.Empty(repo.CompareUnstaged());
+        repo.StageAll();
+        Assert.Equal(2, repo.ReadIndex().Count);
+        repo.Stage(new("sub/ignored.log"), force: true);
+        Assert.Equal(3, repo.ReadIndex().Count);
+        File.Delete(At("sub/file.txt"));
+        Assert.Equal(GitChangeKind.Deleted, Assert.Single(repo.CompareUnstaged()).Kind);
+        repo.StageAll();
+        Assert.Equal(2, repo.ReadIndex().Count);
+    }
+
+    [Fact]
+    public void NormalizesSplitCrlfAndPreservesBinaryBytes()
+    {
+        var repo = Repository.Init(Root);
+        Put(".gitattributes", "*.txt text eol=lf\n*.bin text=auto\n");
+        string prefix = new('X', 65535);
+        Put("a.txt", prefix + "\r\n\r\n\t\r");
+        Put("b.bin", "a\0\r\nb");
+        repo.StagePattern("[ab].*");
+        var files = repo.ReadIndex();
+        Assert.Equal(2, files.Count);
+        Assert.Equal(repo.WriteObject(GitObjectKind.Blob, System.Text.Encoding.UTF8.GetBytes(prefix + "\n\n\t\r")), files[0].File.Id);
+        Assert.Equal(repo.WriteObject(GitObjectKind.Blob, "a\0\r\nb"u8), files[1].File.Id);
+        Assert.Empty(repo.CompareUnstaged());
+    }
+
+    [Fact]
+    public void HandlesDirectoryReplacementsWithoutReadingThroughLinks()
+    {
+        var repo = Repository.Init(Root);
+        Put("single", "old");
+        repo.StageAll();
+        File.Delete(At("single"));
+        Directory.CreateDirectory(At("single"));
+        Put("single/child", "inside");
+        Assert.Contains(repo.Status(), item => item.Untracked && item.Path.ToString() == "single/child");
+        repo.StageAll();
+        Assert.Equal("single/child", Assert.Single(repo.ReadIndex()).Path.ToString());
+        Directory.Delete(At("single"), true);
+        Put("single", "new");
+        repo.StageAll();
+        Assert.Equal("single", Assert.Single(repo.ReadIndex()).Path.ToString());
+        if (OperatingSystem.IsWindows()) return;
+        File.Delete(At("single"));
+        Directory.CreateSymbolicLink(At("single"), ".git");
+        Assert.Equal(GitChangeKind.TypeChanged, Assert.Single(repo.CompareUnstaged()).Kind);
+        Assert.Throws<InvalidDataException>(() => repo.StageAll());
+        Assert.Equal(GitFileMode.Regular, Assert.Single(repo.ReadIndex()).File.Mode);
+    }
+
+    [Fact]
+    public void StagingOnePathResolvesOnlyItsConflict()
+    {
+        var repo = Repository.Init(Root);
+        var ours = repo.WriteObject(GitObjectKind.Blob, "ours"u8);
+        var theirs = repo.WriteObject(GitObjectKind.Blob, "theirs"u8);
+        GitIndexEntry Stage(string name, int stage) =>
+            new(new(new GitPath(name), GitFileMode.Regular, stage == 2 ? ours : theirs), stage);
+        using (var stream = File.Create(At(".git/index")))
+            WorktreeIndex.Write(stream, repo.Format,
+                [Stage("a", 2), Stage("a", 3), Stage("b", 2), Stage("b", 3)], default, 4);
+        Put("a", "ours");
+        Assert.All(repo.Status(), e => Assert.True(e.Conflicted));
+        repo.Stage(new("a"));
+        Assert.Equal([0, 2, 3], repo.ReadIndex().Select(e => e.Stage));
+        Assert.Equal(ours, Assert.Single(repo.CompareStaged()).After?.Id);
+        Assert.True(repo.Status()[1].Conflicted);
+        repo.Stage(new("b"));
+        Assert.Equal("a", Assert.Single(repo.ReadIndex()).Path.ToString());
+    }
+
+    [Fact]
+    public void LocksCancellationAndFiltersDoNotPublishPartialIndex()
+    {
+        var repo = Repository.Init(Root);
+        Put("first", "a");
+        repo.StageAll();
+        byte[] before = File.ReadAllBytes(At(".git/index"));
+        Put(".git/index.lock", "busy");
+        Assert.Throws<GitLockException>(() => repo.StageAll());
+        Assert.Equal("busy", File.ReadAllText(At(".git/index.lock")));
+        File.Delete(At(".git/index.lock"));
+        Put("second", "b");
+        Put(".gitattributes", "second filter=unknown\n");
+        Assert.Throws<NotSupportedException>(() => repo.StageAll());
+        Assert.Throws<OperationCanceledException>(() => repo.StageAll(cancellationToken: new(true)));
+        Assert.False(File.Exists(At(".git/index.lock")));
+        Assert.Equal(before, File.ReadAllBytes(At(".git/index")));
+    }
+
+    [GitTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task MatchesGitAfterIndexV4ModeChangesDeletionsAndStagedEdits(bool sha256)
+    {
+        using var source = new ReaderFixture(sha256, false);
+        var repo = Repository.Clone(source.DirectoryPath, Root);
+        Assert.Empty(repo.Status());
+        File.Delete(At("data.bin"));
+        Put("docs/.gitattributes", "*.txt text eol=crlf\n");
+        Put(ReaderFixture.FilePath, "line\r\n");
+        Put(".gitignore", "skip*\n");
+        Put("skip.txt", "ignored");
+        Put("added.txt", "extra");
+        if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(At("run.sh"), UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        repo.StageAll();
+        byte[] expected = await GitCli.RunAsync(Root, "ls-files", "-s", "-z");
+        Assert.Empty(repo.CompareUnstaged());
+        await GitCli.RunAsync(Root, "reset", "--mixed", "HEAD");
+        await GitCli.RunAsync(Root, "add", "-A");
+        await GitCli.RunAsync(Root, "update-index", "--index-version", "4");
+        Assert.Equal(expected, await GitCli.RunAsync(Root, "ls-files", "-s", "-z"));
+        Put("added.txt", "changed");
+        var change = Assert.Single(repo.CompareUnstaged());
+        Assert.Equal("added.txt", change.Path.ToString());
+        repo.Stage(new("added.txt"));
+        Assert.Empty(await GitCli.RunAsync(Root, "diff", "--name-only"));
+        Assert.Empty(repo.CompareUnstaged());
+        Assert.Contains(repo.CompareStaged(), c => c.Kind == GitChangeKind.Deleted);
+        await GitCli.RunAsync(Root, "fsck", "--strict");
+    }
+}

@@ -20,7 +20,7 @@ internal sealed class WorktreeChanges(Repository repo, WorktreePaths paths, Canc
     private readonly List<(string Name, string? Source)> _put = [];
     private bool _created;
 
-    internal IndexEntry[] Prepare(ObjectId? current, ObjectId target, IndexEntry[] index, bool hard)
+    internal GitIndexEntry[] Prepare(ObjectId? current, ObjectId target, GitIndexEntry[] index, bool hard)
     {
         if (index.Any(e => e.Stage != 0) && !hard)
             throw new InvalidOperationException("Resolve index conflicts before switching branches.");
@@ -97,7 +97,7 @@ internal sealed class WorktreeChanges(Repository repo, WorktreePaths paths, Canc
             }
             _put.Add((name, source));
         }
-        return next.Values.OrderBy(e => e.Path).Select(e => new IndexEntry(e)).ToArray();
+        return next.Values.OrderBy(e => e.Path).Select(e => new GitIndexEntry(e)).ToArray();
     }
 
     private DiskKind Inspect(string name)

@@ -3,9 +3,11 @@ using System.Security.Cryptography;
 
 namespace Lokad.Git;
 
-internal readonly record struct IndexEntry(GitTreeEntry File, int Stage = 0)
+/// <summary>One staged file. Stage 0 is resolved. Stages 1, 2 and 3 hold the base, ours and theirs.</summary>
+public readonly record struct GitIndexEntry(GitTreeEntry File, int Stage = 0)
 {
-    internal GitPath Path => File.Path;
+    /// <summary>The repository-relative path.</summary>
+    public GitPath Path => File.Path;
 }
 
 // Stat fields are deliberately invalidated on write. Compare object bytes
@@ -15,7 +17,7 @@ internal static class WorktreeIndex
     private const int Limit = 128 << 20;
     private const int PathMask = 0xfff;
 
-    internal static IndexEntry[] Read(string path, GitObjectFormat format, CancellationToken token)
+    internal static GitIndexEntry[] Read(string path, GitObjectFormat format, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         var info = new FileInfo(path);
@@ -36,7 +38,7 @@ internal static class WorktreeIndex
         }
     }
 
-    private static IndexEntry[] Decode(ReadOnlySpan<byte> data, GitObjectFormat format, CancellationToken token)
+    private static GitIndexEntry[] Decode(ReadOnlySpan<byte> data, GitObjectFormat format, CancellationToken token)
     {
         int size = format.ByteLength();
         if (data.Length < 12 + size || !data.StartsWith("DIRC"u8)) throw Invalid();
@@ -48,7 +50,7 @@ internal static class WorktreeIndex
         int count = BinaryPrimitives.ReadInt32BigEndian(body[8..]);
         body = body[12..];
         if ((uint)count > body.Length / (44 + size)) throw Invalid();
-        var result = new IndexEntry[count];
+        var result = new GitIndexEntry[count];
         int budget = Limit;
         for (int i = 0; i < count; i++)
         {
@@ -90,7 +92,7 @@ internal static class WorktreeIndex
                     throw Invalid();
                 body = name[(suffix + padding)..];
             }
-            var entry = new IndexEntry(new(path, mode, id), (flags >> 12) & 3);
+            var entry = new GitIndexEntry(new(path, mode, id), (flags >> 12) & 3);
             Check(previous, entry, format);
             result[i] = entry;
         }
@@ -125,7 +127,7 @@ internal static class WorktreeIndex
         throw Invalid();
     }
 
-    private static void Check(IndexEntry previous, IndexEntry current, GitObjectFormat format)
+    private static void Check(GitIndexEntry previous, GitIndexEntry current, GitObjectFormat format)
     {
         if (current.Path.Bytes.IsEmpty || current.File.Id.Format != format ||
             current.File.Mode is not (GitFileMode.Regular or GitFileMode.Executable or GitFileMode.SymbolicLink or GitFileMode.GitLink)
@@ -137,7 +139,7 @@ internal static class WorktreeIndex
         if (order > 0 || order == 0 && (previous.Stage == 0 || current.Stage <= previous.Stage)) throw Invalid();
     }
 
-    internal static void Write(Stream output, GitObjectFormat format, IReadOnlyList<IndexEntry> entries,
+    internal static void Write(Stream output, GitObjectFormat format, IReadOnlyList<GitIndexEntry> entries,
         CancellationToken token, int version = 2)
     {
         token.ThrowIfCancellationRequested();
@@ -152,7 +154,7 @@ internal static class WorktreeIndex
         Span<byte> padding = stackalloc byte[8];
         padding.Clear();
         Span<byte> strip = stackalloc byte[4];
-        IndexEntry previous = default;
+        GitIndexEntry previous = default;
         int budget = Limit - 12 - format.ByteLength();
         foreach (var item in entries)
         {
