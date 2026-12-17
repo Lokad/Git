@@ -2,14 +2,49 @@ namespace Lokad.Git;
 
 public sealed partial class Repository
 {
+    /// <summary>Fetches a configured remote via a local path, HTTPS or application-provided SSH.
+    /// Network transfers negotiate Git protocol v2. The caller owns the transfer services.</summary>
+    public async Task<GitFetchResult> FetchAsync(string remote, GitIdentity committer, GitFetchOptions? options = null,
+        GitTransferOptions? transfer = null, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(committer);
+        cancellationToken.ThrowIfCancellationRequested();
+        options ??= new();
+        options.Validate(Format);
+        var settings = FindRemote(remote) ?? throw new KeyNotFoundException("Missing remote.");
+        var url = settings.FetchUrls[0];
+        var connection = await OpenConnectionAsync(url, transfer ?? new(), cancellationToken).ConfigureAwait(false);
+        if (connection == null) return Fetch(remote, committer, options, cancellationToken);
+        return await FetchOverProtocolAsync(connection, settings, committer, options, transfer?.Progress, cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    private static async Task<IUploadConnection?> OpenConnectionAsync(string url, GitTransferOptions options,
+        CancellationToken token)
+    {
+        if (GitSshRequest.IsSsh(url))
+            return await SshConnection.OpenAsync(options.SshTransport, GitSshRequest.Parse(url, GitSshService.UploadPack), token)
+                .ConfigureAwait(false);
+        if (url.StartsWith("https://", StringComparison.OrdinalIgnoreCase)) return new HttpsConnection(url, options);
+        return null;
+    }
+
     internal async Task<GitFetchResult> FetchOverProtocolAsync(IUploadConnection connection, GitRemote remote,
         GitIdentity committer, GitFetchOptions options, IProgress<long>? progress, CancellationToken token)
     {
         await using var lifetime = connection.ConfigureAwait(false);
-        var protocol = new UploadPack(connection);
-        var refs = await protocol.DiscoverAsync(token).ConfigureAwait(false);
-        return await ReceiveFetchAsync(connection, protocol, refs, remote, committer, options, progress, token)
-            .ConfigureAwait(false);
+        try
+        {
+            var protocol = new UploadPack(connection);
+            var refs = await protocol.DiscoverAsync(token).ConfigureAwait(false);
+            return await ReceiveFetchAsync(connection, protocol, refs, remote, committer, options, progress, token)
+                .ConfigureAwait(false);
+        }
+        catch (EndOfStreamException) when (connection is SshConnection)
+        {
+            await connection.CompleteAsync(token).ConfigureAwait(false);
+            throw;
+        }
     }
 
     private async Task<GitFetchResult> ReceiveFetchAsync(IUploadConnection connection, UploadPack protocol,

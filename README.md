@@ -36,8 +36,9 @@ Paths use slash-separated raw bytes. `GitPath.ToString()`, commit subjects
 and bodies use UTF-8 for display. Use `GitPath.Bytes`, `RawMessage` and
 `EncodingName` when exact bytes or a different encoding matter.
 
-Each operation runs on a single thread. To use multiple cores, run
+Each local operation runs on one thread. To use multiple cores, run
 independent reads in parallel on the same `Repository` instance.
+Network transfers use asynchronous I/O.
 
 `Repository` holds no open handles between operations. A history, tag or
 tree traversal can hold a pack open until its enumerator is disposed.
@@ -113,7 +114,7 @@ paths already changed if a write fails or cancellation interrupts it.
 Keep other processes from editing the worktree until the operation ends.
 Files change individually before index and ref publication.
 
-## Fetch from a local remote
+## Fetch from a remote
 
 `repo.Fetch("origin", actor)` uses the effective local path or `file://`
 URL and configured fetch mappings. It follows new reachable tags, verifies
@@ -140,6 +141,20 @@ repo.Checkout(result.FetchHead!.Value.ToString(), actor);
 
 Set `Deepen` to extend shallow history by a number of generations, or
 `Unshallow` to retrieve the remaining ancestors from a complete source.
+
+`FetchAsync` also supports smart HTTPS and SSH servers advertising Git
+protocol v2. Pass an application-owned `IGitSshTransport` through
+`GitTransferOptions.SshTransport` for SSH. The provider verifies the host,
+authenticates and opens the requested service. Lokad.Git owns each session,
+drains stderr separately and checks the exit status before publishing.
+HTTPS uses the platform trust store, disables redirects and accepts an
+optional `IGitCredentialProvider` for Basic authentication. Keep credentials
+out of URLs. No external commands or credential helpers are run.
+
+The receiver checks the pack checksum, reconstructs offset and reference
+deltas, verifies object IDs and traverses requested history in quarantine.
+Limits per transfer are 8 GiB of incoming pack bytes, 16 GiB of expanded
+scratch data and one million objects. Published packs contain whole objects.
 
 ## Publish refs
 
@@ -236,7 +251,7 @@ pairings can differ when several edited files compete.
 | Revisions | Files and packed refs, detached and symbolic HEAD, branch and remote names, lightweight and annotated tags, unique hex prefixes of at least four digits, `^`, `~`, `^{}` and typed peeling | Reftable, alternates, promisor remotes, replacement objects and grafts are unsupported. Packed refs and shallow metadata are limited to 32 MiB each. |
 | History | Bounded first-parent walks, full ancestry in time or topological order, ancestor tests, merge bases, two-dot and symmetric ranges, tag globs, merged tags and nearest tag | A fresh two-dot range in time order tracks reachable IDs. Topological and symmetric queries retain graph edges. Description considers ten candidates. Renamed annotations requiring a long description are unsupported. |
 | Trees | Point lookup, recursive file enumeration, executable bits, symlinks, gitlinks, raw blobs, text and diffs with optional rename detection | Symlinks and submodules are never followed. No copy detection, text hunks or diffstat yet. Limits are 64 MiB per metadata object or text read, 128 MiB of active tree data, 1,024 directory levels and 1 MiB per path. |
-| Platform | Both targets run in the Windows and Linux CI matrix | Development measurements use Linux x64. HTTPS, SSH and push remain future work. |
+| Platform | Both targets run in the Windows and Linux CI matrix | Development measurements use Linux x64. Push remains future work. |
 
 Missing revisions raise `KeyNotFoundException`. A missing named object raises
 `GitObjectNotFoundException`. Ambiguous references and prefixes raise
