@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Numerics;
+using System.Runtime.Intrinsics;
 
 namespace Lokad.Git;
 
@@ -26,7 +27,27 @@ internal static partial class SmallInflater
         codes.Clear();
         Span<ushort> symbols = stackalloc ushort[286];
         int used = 0, max = BitOperations.Log2((uint)table.Length);
-        for (int i = 0; i < lengths.Length; i++)
+        // Most literal symbols are absent. Enumerate the nonzero
+        // lengths in increasing symbol order, 32 positions at a time.
+        int p = 0;
+        if (Vector256.IsHardwareAccelerated)
+        {
+            for (; p <= lengths.Length - 32; p += 32)
+            {
+                var chunk = Vector256.Create(lengths[p..]);
+                uint pending = ~Vector256.Equals(chunk, Vector256<byte>.Zero).ExtractMostSignificantBits();
+                while (pending != 0)
+                {
+                    int i = p + BitOperations.TrailingZeroCount(pending);
+                    int length = lengths[i];
+                    if (length > max) return false;
+                    codes[length]++;
+                    symbols[used++] = (ushort)((length << 9) | i);
+                    pending &= pending - 1;
+                }
+            }
+        }
+        for (int i = p; i < lengths.Length; i++)
         {
             int length = lengths[i];
             if (length == 0) continue;
@@ -47,8 +68,17 @@ internal static partial class SmallInflater
         {
             int n = item >> 9;
             int start = Reversed[codes[n]++ << (8 - n)];
-            for (int j = start; j < table.Length; j += 1 << n)
-                table[j] = item;
+            // Shorter codes have a power-of-two number of copies.
+            int stride = 1 << n;
+            if (stride == table.Length) table[start] = item;
+            else
+            {
+                for (int j = start; j < table.Length; j += 2 * stride)
+                {
+                    table[j] = item;
+                    table[j + stride] = item;
+                }
+            }
         }
         return true;
     }
@@ -68,13 +98,33 @@ internal static partial class SmallInflater
         lengths[..19].Clear();
         for (int i = 0; i < codeCount; i++, bit += 3)
             lengths[Order[i]] = (byte)(Peek(data, bit) & 7);
-        Span<ushort> codeTable = stackalloc ushort[128];
+        // A five-bit lookup suffices for many small alphabets. Keep
+        // the seven-bit table available for the full DEFLATE range.
+        Span<ushort> storage = stackalloc ushort[128];
+        var codeTable = lengths[..19].ContainsAnyExceptInRange((byte)0, (byte)5) ? storage : storage[..32];
         if (!Build(lengths[..19], codeTable)) return false;
         int size = literalCount + distanceCount;
         for (int pos = 0; pos < size;)
         {
             if (bit >= end) return false;
-            int code = codeTable[Peek(data, bit) & 127];
+            // Eight codes fit in 56 bits. Stop before a repeat symbol
+            // (16..18) so the normal path can check its extra bits.
+            if (end - bit >= 56 && size - pos >= 8)
+            {
+                ulong window = BinaryPrimitives.ReadUInt64LittleEndian(data[(bit >> 3)..]) >> (bit & 7);
+                int run = 0;
+                do
+                {
+                    int item = codeTable[(int)window & (codeTable.Length - 1)];
+                    if ((item & 16) != 0) break;
+                    lengths[pos++] = (byte)item;
+                    int width = item >> 9;
+                    window >>= width;
+                    bit += width;
+                } while (++run < 8);
+                if (run == 8) continue;
+            }
+            int code = codeTable[Peek(data, bit) & (codeTable.Length - 1)];
             bit += code >> 9;
             int symbol = code & 511;
             if (symbol < 16)

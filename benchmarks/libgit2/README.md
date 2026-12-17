@@ -94,6 +94,14 @@ object set, `git fsck --strict`, the ordered walk and the observed DEFLATE
 block types. The level 1 compressor can select different encodings on
 different systems. Use the same prepared packs for both runs.
 
+The other three `repack` cases (`--filter 'compression-*'`) return the
+last 100 commits of a 10,000-commit merge graph on fresh readers.
+The `level1` and `default` layouts disable delta search and accept the
+[managed runner's prepared packs](../Lokad.Git.Workloads/README.md)
+via `LOKAD_GIT_RANGE_PACKS`. The `standard` layout runs Git's default
+compression and delta search locally. Check the printed pack names and
+block counts across runs. Setup compares the ordered IDs with Git.
+
 ```sh
 dotnet "$bin/Lokad.Git.Benchmarks.dll" --prepare-packs "$work/packs"
 export LOKAD_GIT_BENCH_PACKS="$work/packs"

@@ -38,6 +38,8 @@ internal static partial class LibGit2Comparison
 
         foreach (var layout in GitLayouts.Layouts)
             yield return new("repack", layout, layout, Query.Walk, true);
+        foreach (var layout in RangePacks.Layouts.Append("standard"))
+            yield return new("repack", "compression-" + layout, "compression-" + layout, Query.Range, true);
 
         foreach (var layout in new[] { "refs10", "refs10000" })
         {
@@ -180,6 +182,21 @@ internal static partial class LibGit2Comparison
                         {
                             PrepareRefs(fixture, int.Parse(group.Key.AsSpan(4)));
                             Check(fixture.DirectoryPath, ObjectId.Parse(fixture.TipId), ObjectId.Parse(fixture.TaggedCommitId));
+                        }
+                        break;
+                    case "repack" when group.Key.StartsWith("compression-", StringComparison.Ordinal):
+                        using (var fixture = new ReaderFixture(false, false, empty: true))
+                        {
+                            string layout = group.Key["compression-".Length..];
+                            var ids = RangePacks.Prepare(new Workloads(fixture), false, layout, false,
+                                Environment.GetEnvironmentVariable("LOKAD_GIT_RANGE_PACKS"));
+                            string directory = fixture.DirectoryPath;
+                            var answer = GitCli.RunAsync(directory, "rev-list", $"{ids[^101]}..{ids[^1]}")
+                                .GetAwaiter().GetResult();
+                            string expected = string.Join("\n", ids.TakeLast(100).Reverse()) + "\n";
+                            if (!answer.AsSpan().SequenceEqual(System.Text.Encoding.ASCII.GetBytes(expected)))
+                                throw new InvalidDataException("Unexpected Git range on the repacked graph.");
+                            Check(directory, ids[^1], ids[^101]);
                         }
                         break;
                     case "repack":

@@ -38,6 +38,64 @@ public sealed class SmallInflaterTests
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void LiteralLengthsUseNarrowAndFullWidthCodeTables(bool wide)
+    {
+        // A final dynamic block with 257 literal/length codes, two
+        // distance codes and 18 code lengths in RFC 1951 order.
+        var data = new byte[128];
+        data[0] = 0x78;
+        data[1] = 1;
+        int bit = 16;
+        void Bits(int n, int count)
+        {
+            for (int i = 0; i < count; i++, bit++)
+                data[bit >> 3] |= (byte)(((n >> i) & 1) << (bit & 7));
+        }
+
+        Bits(5, 3);
+        Bits(0, 5);
+        Bits(1, 5);
+        Bits(14, 4);
+        int[] widths = wide ? [1, 2, 3, 4, 5, 7, 6] : [2, 2, 0, 0, 0, 2, 0];
+        int[] order = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1];
+        foreach (int i in order)
+            Bits(i < widths.Length ? widths[i] : i == 18 ? (wide ? 7 : 2) : 0, 3);
+
+        // 0..30 and the end marker have five-bit codes. In wire
+        // order, the symbol for length 5 is 10 or 1111110.
+        void Five() => Bits(wide ? 63 : 1, wide ? 7 : 2);
+        for (int i = 0; i < 31; i++) Five();
+        foreach (int count in new[] { 138, 87 })
+        {
+            Bits(wide ? 127 : 3, wide ? 7 : 2);
+            Bits(count - 11, 7);
+        }
+        Five();
+        Bits(wide ? 1 : 2, 2);
+        Bits(wide ? 1 : 2, 2);
+
+        byte[] expected = Enumerable.Range(0, 31).Select(i => (byte)i).ToArray();
+        for (int value = 0; value <= 31; value++)
+            for (int i = 4; i >= 0; i--) Bits(value >> i, 1);
+        int size = (bit + 7) / 8;
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(data.AsSpan(size), Checksum(expected));
+        var input = data[..(size + 4)];
+
+        using var zlib = new ZLibStream(new MemoryStream(input), CompressionMode.Decompress);
+        var actual = new byte[expected.Length];
+        zlib.ReadExactly(actual);
+        Assert.Equal(-1, zlib.ReadByte());
+        Assert.Equal(expected, actual);
+        Array.Fill(actual, (byte)0xee);
+        Assert.True(SmallInflater.TryDecode(input, actual));
+        Assert.Equal(expected, actual);
+        for (int n = 0; n < input.Length; n++)
+            Assert.False(SmallInflater.TryDecode(input.AsSpan(0, n), actual));
+    }
+
     [Fact]
     public void SmallDynamicBlocksDecodeRandomLiteralRunsAndOverlappingMatches()
     {
