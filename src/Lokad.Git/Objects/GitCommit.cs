@@ -1,0 +1,209 @@
+using System.Buffers.Text;
+using System.Text;
+
+namespace Lokad.Git;
+
+/// <summary>A Git identity and the time recorded with it, including its original UTC offset.</summary>
+public sealed record GitIdentity(string Name, string Email, DateTimeOffset When)
+{
+    internal static GitIdentity Parse(ReadOnlySpan<byte> value)
+    {
+        int open = value.IndexOf((byte)'<');
+        int close = value.IndexOf((byte)'>');
+        if (open < 0 || close <= open || !value[(close + 1)..].StartsWith(" "u8))
+            throw new InvalidDataException("Malformed Git identity.");
+
+        var time = value[(close + 2)..];
+        if (!Utf8Parser.TryParse(time, out long seconds, out int end) ||
+            time.Length - end != 6 || time[end] != ' ' || time[end + 1] is not ((byte)'+' or (byte)'-') ||
+            time[(end + 2)..].IndexOfAnyExceptInRange((byte)'0', (byte)'9') >= 0)
+            throw new InvalidDataException("Malformed Git timestamp.");
+        int hours = (time[^4] - '0') * 10 + time[^3] - '0';
+        int minutes = (time[^2] - '0') * 10 + time[^1] - '0';
+        if (minutes > 59 || hours * 60 + minutes > 14 * 60)
+            throw new InvalidDataException("Invalid Git time zone.");
+        var offset = TimeSpan.FromMinutes((time[end + 1] == '-' ? -1 : 1) * (hours * 60 + minutes));
+        try
+        {
+            return new GitIdentity(Encoding.UTF8.GetString(value[..open].TrimEnd((byte)' ')),
+                Encoding.UTF8.GetString(value[(open + 1)..close]),
+                DateTimeOffset.FromUnixTimeSeconds(seconds).ToOffset(offset));
+        }
+        catch (ArgumentOutOfRangeException e)
+        {
+            throw new InvalidDataException("Git timestamp outside supported range.", e);
+        }
+    }
+}
+
+/// <summary>Commit metadata. Parent IDs remain in their original order, even at a shallow boundary.</summary>
+public sealed class GitCommit
+{
+    /// <summary>The commit object ID.</summary>
+    public ObjectId Id { get; }
+    /// <summary>The root tree ID.</summary>
+    public ObjectId TreeId { get; }
+    /// <summary>The ordered parent IDs.</summary>
+    public IReadOnlyList<ObjectId> Parents { get; }
+    private readonly ObjectId[] _parents;
+
+    internal bool TryGetFirstParent(out ObjectId id)
+    {
+        id = _parents.Length == 0 ? default : _parents[0];
+        return _parents.Length > 0;
+    }
+
+    /// <summary>The original author.</summary>
+    public GitIdentity Author { get; }
+    /// <summary>The committer.</summary>
+    public GitIdentity Committer { get; }
+    /// <summary>The optional encoding header, as recorded.</summary>
+    public string? EncodingName { get; }
+    /// <summary>The original message, including any final newline.</summary>
+    public ReadOnlyMemory<byte> RawMessage { get; }
+
+    /// <summary>First nonempty paragraph as a single UTF-8 line.</summary>
+    public string Subject => DecodeMessagePart(subject: true);
+
+    /// <summary>UTF-8 message following the subject and blank lines.</summary>
+    public string Body => DecodeMessagePart(subject: false);
+
+    private string DecodeMessagePart(bool subject)
+    {
+        var rest = RawMessage.Span;
+        var result = subject ? new StringBuilder() : null;
+        bool started = false, separator = false;
+        while (!rest.IsEmpty)
+        {
+            int end = rest.IndexOf((byte)'\n');
+            if (end < 0) end = rest.Length;
+            var line = rest[..end].TrimEnd(" \r\t"u8);
+            if (line.IsEmpty)
+            {
+                if (subject && started) break;
+                separator = started;
+            }
+            else
+            {
+                if (separator) return Encoding.UTF8.GetString(rest);
+                if (started) result?.Append(' ');
+                result?.Append(Encoding.UTF8.GetString(line));
+                started = true;
+            }
+            rest = rest[Math.Min(end + 1, rest.Length)..];
+        }
+        return result?.ToString() ?? string.Empty;
+    }
+
+    internal GitCommit(ObjectId id, byte[] bytes)
+    {
+        Id = id;
+        var header = new GitHeaders(bytes);
+        TreeId = ObjectId.FromHeader(header.Require("tree "u8), id.Format);
+        if (!header.Take("parent "u8, out var parent))
+            _parents = [];
+        else
+        {
+            var first = ObjectId.FromHeader(parent, id.Format);
+            if (!header.Take("parent "u8, out parent))
+                _parents = [first];
+            else
+            {
+                var parents = new List<ObjectId> { first };
+                do parents.Add(ObjectId.FromHeader(parent, id.Format));
+                while (header.Take("parent "u8, out parent));
+                _parents = parents.ToArray();
+            }
+        }
+        Parents = Array.AsReadOnly(_parents);
+        var author = header.Require("author "u8);
+        var committer = header.Require("committer "u8);
+        Author = GitIdentity.Parse(author);
+        Committer = committer.SequenceEqual(author) ? Author : GitIdentity.Parse(committer);
+        while (!header.AtMessage)
+        {
+            if (header.Take("encoding "u8, out var encoding))
+                EncodingName = Encoding.ASCII.GetString(encoding);
+            else
+                header.SkipExtra();
+        }
+        RawMessage = header.Message;
+    }
+}
+
+/// <summary>An annotated tag. Lightweight tags are ordinary refs.</summary>
+public sealed class GitTag
+{
+    /// <summary>The tag object ID.</summary>
+    public ObjectId Id { get; }
+    /// <summary>The immediate target, which may be another tag.</summary>
+    public ObjectId TargetId { get; }
+    /// <summary>The target's declared type.</summary>
+    public GitObjectKind TargetKind { get; }
+    /// <summary>The name recorded inside the tag object.</summary>
+    public string Name { get; }
+    /// <summary>The tagger, when present.</summary>
+    public GitIdentity? Tagger { get; }
+    /// <summary>Entire annotation including any signature.</summary>
+    public ReadOnlyMemory<byte> RawMessage { get; }
+
+    internal GitTag(ObjectId id, byte[] bytes)
+    {
+        Id = id;
+        var header = new GitHeaders(bytes);
+        TargetId = ObjectId.FromHeader(header.Require("object "u8), id.Format);
+        TargetKind = GitObject.ParseKind(header.Require("type "u8));
+        Name = Encoding.UTF8.GetString(header.Require("tag "u8));
+        if (Name.Length == 0) throw new InvalidDataException("Missing annotated tag name.");
+        if (header.Take("tagger "u8, out var tagger))
+            Tagger = GitIdentity.Parse(tagger);
+        while (!header.AtMessage)
+            header.SkipExtra();
+        RawMessage = header.Message;
+    }
+}
+
+internal ref struct GitHeaders(byte[] bytes)
+{
+    private int _offset;
+    private readonly ReadOnlySpan<byte> Remaining => bytes.AsSpan(_offset);
+    internal readonly bool AtMessage => Remaining.StartsWith("\n"u8);
+    internal readonly ReadOnlyMemory<byte> Message => bytes.AsMemory(_offset + 1);
+
+    internal ReadOnlySpan<byte> Require(ReadOnlySpan<byte> prefix) =>
+        Take(prefix, out var value) ? value : throw new InvalidDataException("Missing required Git header.");
+
+    internal bool Take(ReadOnlySpan<byte> prefix, out ReadOnlySpan<byte> value)
+    {
+        if (Remaining.StartsWith(prefix))
+        {
+            value = Line()[prefix.Length..];
+            return true;
+        }
+
+        value = default;
+        return false;
+    }
+
+    internal void SkipExtra()
+    {
+        var line = Line();
+        if (line.IndexOf((byte)' ') <= 0 ||
+            line.StartsWith("tree "u8) || line.StartsWith("parent "u8) ||
+            line.StartsWith("author "u8) || line.StartsWith("committer "u8) ||
+            line.StartsWith("object "u8) || line.StartsWith("type "u8) ||
+            line.StartsWith("tag "u8) || line.StartsWith("tagger "u8))
+            throw new InvalidDataException("Malformed or duplicate Git header.");
+        while (Remaining.StartsWith(" "u8)) Line();
+    }
+
+    private ReadOnlySpan<byte> Line()
+    {
+        var rest = Remaining;
+        int length = rest.IndexOf((byte)'\n');
+        if (length < 0 || rest[..length].Contains((byte)0))
+            throw new InvalidDataException("Invalid or unterminated Git header.");
+        _offset += length + 1;
+        return rest[..length];
+    }
+}

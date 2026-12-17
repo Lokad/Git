@@ -1,0 +1,329 @@
+using System.IO.Compression;
+
+namespace Lokad.Git;
+
+internal sealed class PackStore(string objectsDirectory, GitObjectFormat format)
+{
+    private const long CacheLimit = 256L * 1024 * 1024;
+    private const int MaxChainLength = 4096;
+    private readonly string _directory = Path.Combine(objectsDirectory, "pack");
+    private readonly Dictionary<string, PackIndex> _indexes = new();
+    private readonly Lock _gate = new();
+    private long _cachedBytes;
+    private sealed record Snapshot(PackIndex Index, byte[] Contents);
+    private volatile Snapshot? _snapshot;
+
+    internal GitObject? TryRead(ObjectId id, CancellationToken cancellationToken)
+    {
+        using var cursor = new Cursor(this);
+        return cursor.TryRead(id, cancellationToken, retainSnapshot: false);
+    }
+
+    // One operation owns the enumerator, and thus the open pack, until it
+    // switches packs or finishes. Never share stream positions across readers.
+    internal sealed class Cursor(PackStore store) : IDisposable
+    {
+        private IEnumerator<(PackIndex Index, PackReader Pack, long Offset)>? _active;
+
+        internal GitObject? TryReadCurrent(ObjectId id, CancellationToken token)
+        {
+            if (_active is not null)
+            {
+                long offset = _active.Current.Index.FindOffset(id);
+                if (offset >= 0) return Read(offset, token);
+            }
+            if (store._snapshot is { } snapshot)
+            {
+                long offset = snapshot.Index.FindOffset(id);
+                if (offset >= 0)
+                {
+                    using var reader = new PackReader(snapshot.Contents);
+                    return Read(snapshot.Index, reader, offset, token);
+                }
+            }
+            return null;
+        }
+
+        internal GitObject? TryRead(ObjectId id, CancellationToken token, bool retainSnapshot = true)
+        {
+            ClosePack();
+            _active = store.OpenPacks(id, token, retainSnapshot).GetEnumerator();
+            if (_active.MoveNext()) return Read(_active.Current.Offset, token);
+            ClosePack();
+            return null;
+        }
+
+        private GitObject Read(long offset, CancellationToken token)
+        {
+            var (index, pack, _) = _active!.Current;
+            return Read(index, pack, offset, token);
+        }
+
+        private GitObject Read(PackIndex index, PackReader pack, long offset, CancellationToken token)
+        {
+            try
+            {
+                return store.Read(index, pack, offset, token);
+            }
+            catch (EndOfStreamException error)
+            {
+                throw new InvalidDataException("Truncated pack entry.", error);
+            }
+        }
+
+        public void Dispose() => ClosePack();
+
+        private void ClosePack()
+        {
+            _active?.Dispose();
+            _active = null;
+        }
+    }
+
+    internal IEnumerable<ObjectId> Find(string lowercaseHexPrefix, CancellationToken cancellationToken)
+    {
+        foreach (var (index, _, _) in OpenPacks(null, cancellationToken))
+            foreach (var id in index.Find(lowercaseHexPrefix, cancellationToken))
+                yield return id;
+    }
+
+    // A cached index can suggest a filename, never supply the result of a
+    // raw read. Reopen the index and pack and verify the requested object.
+    private string? Candidate(ObjectId id, CancellationToken token)
+    {
+        lock (_gate)
+        {
+            foreach (var (path, index) in _indexes)
+            {
+                token.ThrowIfCancellationRequested();
+                if (index.FindOffset(id) >= 0) return path;
+            }
+        }
+        return null;
+    }
+
+    // Always enumerate on a miss, including a stale suggestion. Retry a
+    // race with an unlink once and retain the handle through extraction.
+    private IEnumerable<(PackIndex Index, PackReader Pack, long Offset)> OpenPacks(
+        ObjectId? id, CancellationToken token, bool retainSnapshot = false)
+    {
+        token.ThrowIfCancellationRequested();
+        string? candidate = id.HasValue ? Candidate(id.Value, token) : null;
+        for (int attempt = candidate is null ? 0 : -1; attempt < 2; attempt++)
+        {
+            IEnumerable<string> paths;
+            try
+            {
+                paths = attempt < 0 ? [candidate!] : Directory.EnumerateFiles(_directory, "pack-*.idx");
+            }
+            catch (DirectoryNotFoundException)
+            {
+                yield break;
+            }
+            bool missing = false;
+            foreach (string path in paths)
+            {
+                token.ThrowIfCancellationRequested();
+                var index = GetIndex(path, token);
+                if (index == null)
+                {
+                    missing = true;
+                    continue;
+                }
+                long offset = id.HasValue ? index.FindOffset(id.Value) : 0;
+                if (offset < 0) continue;
+
+                using var file = TryOpen(Path.ChangeExtension(path, ".pack"));
+                if (file == null)
+                {
+                    missing = true;
+                    continue;
+                }
+                long size = file.Length;
+                byte[]? snapshot = retainSnapshot && size <= PackReader.SnapshotLimit ? new byte[(int)size] : null;
+                using var pack = snapshot is null ? new PackReader(file.SafeFileHandle, size) : new PackReader(snapshot);
+                try
+                {
+                    if (snapshot is not null) file.ReadExactly(snapshot);
+                    index.ValidatePack(pack);
+                }
+                catch (EndOfStreamException error)
+                {
+                    throw new InvalidDataException("Truncated pack.", error);
+                }
+                // Only retain one small pack. Independent raw reads always
+                // reopen the storage files. Each extracted object is verified.
+                if (snapshot is not null && index.Size <= 256 * 1024 && id.HasValue && index.Matches(snapshot))
+                    _snapshot = new Snapshot(index, snapshot);
+                yield return (index, pack, offset);
+            }
+            if (attempt >= 0 && !missing) yield break;
+        }
+    }
+
+    private static FileStream? TryOpen(string path)
+    {
+        try
+        {
+            return new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+        }
+        catch (FileNotFoundException) { return null; }
+        catch (DirectoryNotFoundException) { return null; }
+    }
+
+    private PackIndex? GetIndex(string path, CancellationToken token)
+    {
+        using var file = TryOpen(path);
+        if (file == null) return null;
+        lock (_gate)
+        {
+            token.ThrowIfCancellationRequested();
+            if (_indexes.TryGetValue(path, out var cached) && cached.IndexLength == file.Length &&
+                cached.LastWriteTimeUtc == File.GetLastWriteTimeUtc(file.SafeFileHandle))
+                return cached;
+
+            PackIndex index;
+            try
+            {
+                index = new PackIndex(file, format, CacheLimit, token);
+            }
+            catch (EndOfStreamException error)
+            {
+                throw new InvalidDataException("Truncated pack index.", error);
+            }
+            if (_cachedBytes + index.Size > CacheLimit)
+            {
+                _indexes.Clear();
+                _cachedBytes = 0;
+            }
+            else if (cached != null) _cachedBytes -= cached.Size;
+            _indexes[path] = index;
+            _cachedBytes += index.Size;
+            return index;
+        }
+    }
+
+    private readonly record struct Entry(ObjectId Id, long Start, long End, long Length);
+
+    private GitObject Read(PackIndex index, PackReader pack, long offset, CancellationToken token)
+    {
+        HashSet<long>? seen = null;
+        Stack<Entry>? deltas = null;
+        Span<byte> reference = stackalloc byte[format.ByteLength()];
+        GitObject current;
+        while (true)
+        {
+            token.ThrowIfCancellationRequested();
+            var (id, end) = index.GetEntry(offset, pack.Length);
+            pack.Position = offset;
+            int first = ReadByte(pack);
+            int type = (first >> 4) & 7;
+            long length = ReadLength(pack, first);
+            if (type is >= 1 and <= 4)
+            {
+                current = Extract(pack, new Entry(id, pack.Position, end, length), (GitObjectKind)type, null, token);
+                if (deltas is null) return current;
+                break;
+            }
+
+            if (!(seen ??= []).Add(offset)) throw new InvalidDataException("Cyclic pack delta.");
+            if (seen.Count >= MaxChainLength)
+                throw new NotSupportedException("Pack delta chain exceeds 4096 objects.");
+            if (type == 6)
+                offset -= ReadDistance(pack);
+            else if (type == 7)
+            {
+                pack.ReadExactly(reference);
+                offset = index.FindOffset(new ObjectId(reference));
+            }
+            else throw new InvalidDataException("Unknown packed object type.");
+
+            (deltas ??= new Stack<Entry>()).Push(new Entry(id, pack.Position, end, length));
+        }
+
+        // Only the current base and the next result are live, regardless of chain depth.
+        using var verifier = deltas.Count > 1 ? new GitObject.DeltaVerifier(current.Kind, format) : null;
+        while (deltas.TryPop(out var entry))
+        {
+            using var basis = current;
+            token.ThrowIfCancellationRequested();
+            current = Extract(pack, entry, basis.Kind, basis.Content, token, verifier, intermediate: deltas.Count != 0);
+        }
+        return current;
+    }
+
+    private static GitObject Extract(PackReader pack, Entry entry, GitObjectKind kind, Stream? basis,
+        CancellationToken token, GitObject.DeltaVerifier? verifier = null, bool intermediate = false)
+    {
+        long size = entry.End - entry.Start;
+        if (size <= 0) throw new InvalidDataException("Missing packed object data.");
+        pack.Position = entry.Start;
+        if (size <= 16384 && entry.Length <= GitObject.BufferedLimit)
+        {
+            var compressed = pack.Peek((int)size);
+            if (FixedInflater.CanDecode(compressed))
+            {
+                var bytes = GC.AllocateUninitializedArray<byte>((int)entry.Length);
+                if (FixedInflater.TryDecode(compressed, bytes))
+                {
+                    if (basis is null) return GitObject.VerifyBuffer(entry.Id, kind, bytes);
+                    using var instructions = new MemoryStream(bytes, writable: false);
+                    using var delta = new PackDeltaStream(basis, instructions, entry.Length, token);
+                    if (verifier is not null && basis is MemoryStream memory && delta.Length <= GitObject.BufferedLimit)
+                        return verifier.Read(entry.Id, memory, delta, intermediate);
+                    return GitObject.ReadVerified(entry.Id, kind, delta.Length, delta, token, intermediate ? verifier : null);
+                }
+            }
+        }
+
+        using var source = new ZlibSource(pack, size);
+        using var inflated = new ZLibStream(source, CompressionMode.Decompress);
+        using var program = basis is null ? null : new PackDeltaStream(basis, inflated, entry.Length, token);
+        var result = GitObject.ReadVerified(entry.Id, kind, program?.Length ?? entry.Length,
+            (Stream?)program ?? inflated, token, intermediate ? verifier : null);
+        try
+        {
+            source.EnsureConsumed();
+            return result;
+        }
+        catch
+        {
+            result.Dispose();
+            throw;
+        }
+    }
+
+    private static int ReadByte(Stream input)
+    {
+        int value = input.ReadByte();
+        return value < 0 ? throw new InvalidDataException("Truncated pack entry header.") : value;
+    }
+
+    private static long ReadLength(Stream pack, int value)
+    {
+        long size = value & 15;
+        for (int shift = 4; value >= 128; shift += 7)
+        {
+            value = ReadByte(pack);
+            if (shift >= 63 || (value & 127) > (long.MaxValue >> shift))
+                throw new InvalidDataException("Packed object size overflow.");
+            size |= (long)(value & 127) << shift;
+        }
+        return size;
+    }
+
+    // Each continuation adds one before shifting, unlike the little-endian sizes.
+    private static long ReadDistance(Stream pack)
+    {
+        int value = ReadByte(pack);
+        long distance = value & 127;
+        while (value >= 128)
+        {
+            value = ReadByte(pack);
+            if (distance >= long.MaxValue >> 7)
+                throw new InvalidDataException("Delta offset overflow.");
+            distance = ((distance + 1) << 7) | (uint)(value & 127);
+        }
+        return distance;
+    }
+}

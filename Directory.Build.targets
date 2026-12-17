@@ -1,8 +1,8 @@
 <Project>
-  <ItemGroup Condition="'$(MSBuildProjectName)' == 'Lokad.NGit.Tests'">
+  <ItemGroup Condition="'$(MSBuildProjectName)' == 'Lokad.Git.Tests'">
     <AllowedPackageReference Include="Microsoft.NET.Test.Sdk;xunit;xunit.runner.visualstudio" />
   </ItemGroup>
-  <ItemGroup Condition="'$(MSBuildProjectName)' == 'Lokad.NGit.Benchmarks'">
+  <ItemGroup Condition="'$(MSBuildProjectName)' == 'Lokad.Git.Benchmarks'">
     <AllowedPackageReference Include="BenchmarkDotNet" />
   </ItemGroup>
 
@@ -12,7 +12,7 @@
     </ItemGroup>
     <Error Condition="'@(DisallowedPackageReference)' != ''"
            Text="Unexpected package references in $(MSBuildProjectName): @(DisallowedPackageReference)." />
-    <Error Condition="'$(MSBuildProjectName)' == 'Lokad.NGit' and '@(ProjectReference)' != ''"
+    <Error Condition="'$(MSBuildProjectName)' == 'Lokad.Git' and '@(ProjectReference)' != ''"
            Text="The library must have no project dependencies." />
   </Target>
 

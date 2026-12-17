@@ -1,6 +1,6 @@
-# Lokad.NGit
+# Lokad.Git
 
-Lokad.NGit reads local Git repositories from C# on .NET 10 and .NET 11.
+Lokad.Git reads local Git repositories from C# on .NET 10 and .NET 11.
 It uses only framework APIs and requires no Git installation or NuGet
 dependencies. The read-only API is under development.
 
@@ -10,7 +10,7 @@ Open a bare clone or a working tree. Resolve each moving name once, then
 use the commit IDs for all file and history queries.
 
 ```csharp
-using Lokad.NGit;
+using Lokad.Git;
 
 var repo = Repository.Open("/srv/project.git");
 var (release, tip) = repo.ReadCommitPair("refs/tags/v1", "main");
@@ -86,14 +86,14 @@ Install the .NET 11 SDK specified in `global.json` and the .NET 10 SDK.
 Run these commands from the repository root.
 
 ```sh
-dotnet restore Lokad.NGit.slnx --locked-mode
-dotnet build Lokad.NGit.slnx -c Release --no-restore
-dotnet test Lokad.NGit.slnx -c Release --no-build
+dotnet restore Lokad.Git.slnx --locked-mode
+dotnet build Lokad.Git.slnx -c Release --no-restore
+dotnet test Lokad.Git.slnx -c Release --no-build
 ```
 
 The ordinary xUnit suite uses disposable, deterministic repositories on
 both runtimes. To also compare against an independently installed Git
-with SHA-256 support, set `LOKAD_NGIT_TEST_GIT=1` for the test command.
+with SHA-256 support, set `LOKAD_GIT_TEST_GIT=1` for the test command.
 These checks run Git only in isolated temporary repositories, without
 network access or user configuration.
 
@@ -108,15 +108,15 @@ measure both warm queries and queries that include a fresh repository open.
 The OS filesystem cache is left intact.
 
 ```sh
-dotnet run -c Release --project benchmarks/Lokad.NGit.Benchmarks -- --smoke
-dotnet run -c Release --project benchmarks/Lokad.NGit.Benchmarks -- --filter '*'
+dotnet run -c Release --project benchmarks/Lokad.Git.Benchmarks -- --smoke
+dotnet run -c Release --project benchmarks/Lokad.Git.Benchmarks -- --filter '*'
 ```
 
 Use `--filter '*HistoryBenchmarks*' --job short` for a quick local sample
 of the larger fixture. The harness reports elapsed time and managed bytes
 per operation. Benchmark reports and generated projects are ignored.
 
-The [scenario runner](benchmarks/Lokad.NGit.Workloads/README.md) tests .NET
+The [scenario runner](benchmarks/Lokad.Git.Workloads/README.md) tests .NET
 10 and 11 with moving refs, merge histories, storage boundaries and
 concurrent readers. Its default inputs are disposable and deterministic.
 
@@ -128,7 +128,7 @@ run the optional comparison against the native C API.
 ## Packaging
 
 ```sh
-dotnet pack src/Lokad.NGit/Lokad.NGit.csproj -c Release --no-build --no-restore
+dotnet pack src/Lokad.Git/Lokad.Git.csproj -c Release --no-build --no-restore
 pwsh -File tools/VerifyPackage.ps1
 ```
 

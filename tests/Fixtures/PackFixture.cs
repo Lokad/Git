@@ -3,7 +3,7 @@ using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text;
 
-namespace Lokad.NGit.Fixtures;
+namespace Lokad.Git.Fixtures;
 
 // Independent in-memory writer for tiny packs. An optional entry encoder lets tests
 // supply deltas or malformed entries while keeping all outer checksums valid.

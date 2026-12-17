@@ -9,12 +9,12 @@ These are development samples on Linux x64 (NixOS 26.05, Intel Core i7-14700KF,
 workloads from a Release build with the commands below.
 
 ```sh
-dotnet run -c Release --project benchmarks/Lokad.NGit.Benchmarks --no-build -- --smoke
-dotnet run -c Release --project benchmarks/Lokad.NGit.Benchmarks --no-build -- --filter '*' --job short --iterationTime 200
+dotnet run -c Release --project benchmarks/Lokad.Git.Benchmarks --no-build -- --smoke
+dotnet run -c Release --project benchmarks/Lokad.Git.Benchmarks --no-build -- --filter '*' --job short --iterationTime 200
 ```
 
 Setup verifies the outputs and warms the reader. Each fresh-open operation
-creates a new repository and starts with empty NGit caches. The OS page
+creates a new repository and starts with empty Lokad.Git caches. The OS page
 cache stays warm. The table gives means and managed allocations per operation
 from three measurement iterations after three warmups. Process startup and
 fixture creation are outside the timed operations. Timings on this shared host
@@ -80,9 +80,9 @@ counts four changes and walks three first parents.
 For a separate path-only comparison on the packed SHA-1 graph, a local
 probe sent the same pair of commit IDs 3,000 times to one Git 2.54
 `diff-tree -r --stdin --no-renames --no-commit-id --name-only -z` process.
-NGit wrote each path and its NUL terminator to a memory stream. Both sides
+Lokad.Git wrote each path and its NUL terminator to a memory stream. Both sides
 returned the same 41 bytes. After a warmup query, the Git round trip
-averaged 5.52 µs and the in-process NGit query averaged 5.76 µs with
+averaged 5.52 µs and the in-process Lokad.Git query averaged 5.76 µs with
 2,432 B allocated per operation. This includes pipe I/O for Git and
-serialization for NGit. It excludes process startup and covers a single
+serialization for Lokad.Git. It excludes process startup and covers a single
 repeated comparison.

@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFrameworks>net10.0;net11.0</TargetFrameworks>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" />
+    <PackageReference Include="xunit" />
+    <PackageReference Include="xunit.runner.visualstudio" PrivateAssets="All" />
+    <Using Include="Xunit" />
+    <Compile Include="../Fixtures/*.cs" Link="Fixtures/%(Filename)%(Extension)" />
+    <ProjectReference Include="../../src/Lokad.Git/Lokad.Git.csproj" />
+  </ItemGroup>
+</Project>

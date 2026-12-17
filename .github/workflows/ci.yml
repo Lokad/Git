@@ -28,19 +28,19 @@ jobs:
           global-json-file: global.json
           dotnet-version: '10.0.x'
       - name: Restore locked dependencies
-        run: dotnet restore Lokad.NGit.slnx --locked-mode
+        run: dotnet restore Lokad.Git.slnx --locked-mode
       - name: Build Release
-        run: dotnet build Lokad.NGit.slnx -c Release --no-restore
+        run: dotnet build Lokad.Git.slnx -c Release --no-restore
       - name: Test Release
-        run: dotnet test Lokad.NGit.slnx -c Release --no-build --no-restore --logger trx --results-directory artifacts/test-results
+        run: dotnet test Lokad.Git.slnx -c Release --no-build --no-restore --logger trx --results-directory artifacts/test-results
       - name: Verify benchmark workload outputs
-        run: dotnet run --project benchmarks/Lokad.NGit.Benchmarks -c Release --no-build --no-restore -- --smoke
+        run: dotnet run --project benchmarks/Lokad.Git.Benchmarks -c Release --no-build --no-restore -- --smoke
       - name: Verify workload scenarios offline
         run: |
-          dotnet run --project benchmarks/Lokad.NGit.Workloads -c Release -f net10.0 --no-build --no-restore -- --smoke
-          dotnet run --project benchmarks/Lokad.NGit.Workloads -c Release -f net11.0 --no-build --no-restore -- --smoke --sha256
+          dotnet run --project benchmarks/Lokad.Git.Workloads -c Release -f net10.0 --no-build --no-restore -- --smoke
+          dotnet run --project benchmarks/Lokad.Git.Workloads -c Release -f net11.0 --no-build --no-restore -- --smoke --sha256
       - name: Pack Release
-        run: dotnet pack src/Lokad.NGit/Lokad.NGit.csproj -c Release --no-build --no-restore
+        run: dotnet pack src/Lokad.Git/Lokad.Git.csproj -c Release --no-build --no-restore
       - name: Verify package and symbols
         shell: pwsh
         run: ./tools/VerifyPackage.ps1 -ExpectedCommit '${{ github.sha }}'

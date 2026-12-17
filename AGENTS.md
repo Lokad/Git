@@ -1,4 +1,4 @@
-# Lokad.NGit
+# Lokad.Git
 
 Read the build and packaging commands in `README.md`. When a local `PLAN.md`
 is present, consult it for the intended scope and implementation order.

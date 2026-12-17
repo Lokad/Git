@@ -2,7 +2,7 @@
 
 This optional Linux benchmark calls libgit2 directly in C. Only the benchmark
 executables load the adapter, with `--compare-libgit2` or the separate
-[release replay](../Lokad.NGit.Workloads/README.md#paired-release-report-on-linux). Both sides
+[release replay](../Lokad.Git.Workloads/README.md#paired-release-report-on-linux). Both sides
 use the same deterministic bare SHA-1 repositories. The normal smoke test
 and BenchmarkDotNet jobs need no C compiler or native Git installation.
 
@@ -12,10 +12,10 @@ libgit2 v1.9.7. Install GCC, CMake, zlib development headers and the .NET
 
 ```sh
 set -eu
-bench=benchmarks/Lokad.NGit.Benchmarks
+bench=benchmarks/Lokad.Git.Benchmarks
 work="$PWD/tmp/libgit2"
 mkdir -p "$work/home" "$work/tmp"
-dotnet restore Lokad.NGit.slnx --locked-mode
+dotnet restore Lokad.Git.slnx --locked-mode
 dotnet build "$bench" -c Release --no-restore
 cmake -S "$LIBGIT2_SOURCE" -B "$work/build" -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_INSTALL_PREFIX="$work/prefix" -DCMAKE_INSTALL_LIBDIR=lib \
@@ -26,12 +26,12 @@ cmake --install "$work/build"
 bin="$bench/bin/Release/net11.0"
 cc -O3 -std=c11 -Wall -Wextra -Werror -fPIC -shared \
   -I"$work/prefix/include" -L"$work/prefix/lib" -Wl,-rpath,"$work/prefix/lib" \
-  -o "$bin/libngitbench.so" benchmarks/libgit2/reader.c -lgit2
+  -o "$bin/liblokad_git_bench.so" benchmarks/libgit2/reader.c -lgit2
 export HOME="$work/home" XDG_CONFIG_HOME="$work/home" TMPDIR="$work/tmp"
 export GIT_CONFIG_NOSYSTEM=1 DOTNET_EnableDiagnostics=0 DOTNET_TieredCompilation=0
 export DOTNET_gcServer=0 DOTNET_gcConcurrent=0
 compare() {
-  taskset -c "${CPU:-2}" dotnet "$bin/Lokad.NGit.Benchmarks.dll" --compare-libgit2 "$@"
+  taskset -c "${CPU:-2}" dotnet "$bin/Lokad.Git.Benchmarks.dll" --compare-libgit2 "$@"
 }
 compare --smoke
 compare > "$work/pairs.csv"
@@ -51,9 +51,9 @@ filesystem under test. Leave the OS page cache warm. Run alone on the host.
   the same bytes outside the timed interval. Both readers write to the same
   preallocated destination.
 - The CSV has comment lines starting with `#`. Times and managed thread
-  allocations are per operation. The ratio is NGit time divided by libgit2
+  allocations are per operation. The ratio is Lokad.Git time divided by libgit2
   time within a pair. Summarize the times, allocation and ratio independently
-  by their medians per case. A ratio above 1 means NGit took longer.
+  by their medians per case. A ratio above 1 means Lokad.Git took longer.
 
 | Query | Matched output |
 | --- | --- |
@@ -71,7 +71,7 @@ Both release variants resolve the same two short names on every operation.
 operation. Both call the same C function and require byte-identical output.
 
 The comparison includes each implementation's default verification and
-caching behavior. NGit verifies object hashes and returns seekable snapshots.
+caching behavior. Lokad.Git verifies object hashes and returns seekable snapshots.
 libgit2 exposes a contiguous blob buffer. The benchmark measures the total
 time to deliver the bytes. It does not measure native allocation or isolate
 the cost of hashing and temporary I/O.
@@ -94,8 +94,8 @@ block types. The level 1 compressor can select different encodings on
 different systems. Use the same prepared packs for both builds.
 
 ```sh
-dotnet "$bin/Lokad.NGit.Benchmarks.dll" --prepare-packs "$work/packs"
-export NGIT_BENCH_PACKS="$work/packs"
+dotnet "$bin/Lokad.Git.Benchmarks.dll" --prepare-packs "$work/packs"
+export LOKAD_GIT_BENCH_PACKS="$work/packs"
 compare --suite all --list > "$work/selected.txt"
 compare --suite all --smoke
 compare --suite all > "$work/all.csv"
@@ -104,7 +104,7 @@ python3 benchmarks/libgit2/summarize.py "$work/selected.txt" "$work/all.csv"
 python3 benchmarks/libgit2/summarize.py "$work/selected.txt" "$work/repeat.csv"
 ```
 
-Choose an empty export directory. Without `NGIT_BENCH_PACKS`, repacking
+Choose an empty export directory. Without `LOKAD_GIT_BENCH_PACKS`, repacking
 takes place during setup. Use `--filter 'git-*,history-Walk-fresh'` with
 `--suite all` for the four walk layouts. Apply the same case-sensitive
 patterns to `--list` and the timed run. Listing needs neither Git nor the
@@ -124,7 +124,7 @@ missing-path outcomes. A successful empty diff has zero output bytes.
   every ten commits. Both use distinct increasing dates, varied messages
   and a different tree per commit. Compare the first 100, a full walk
   (200,000 output bytes), the last 100 by two-dot range and a topological
-  walk with time as the tiebreaker. NGit returns decoded commits while
+  walk with time as the tiebreaker. Lokad.Git returns decoded commits while
   revwalk yields IDs. Keep this separate from the object API `Walk`.
 - `trees` checks first, middle and last reads from fresh opens, a warm
   miss and 3,000 shuffled distinct paths among 10,000 files. This exceeds

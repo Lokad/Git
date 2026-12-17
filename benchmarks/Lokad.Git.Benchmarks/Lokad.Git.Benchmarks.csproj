@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="BenchmarkDotNet" />
+    <Compile Include="../Fixtures/*.cs" Link="Fixtures/%(Filename)%(Extension)" />
+    <Compile Include="../../tests/Fixtures/*.cs" Link="Fixtures/%(Filename)%(Extension)" />
+    <ProjectReference Include="../../src/Lokad.Git/Lokad.Git.csproj" />
+  </ItemGroup>
+</Project>

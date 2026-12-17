@@ -1,8 +1,8 @@
 using System.Security.Cryptography;
 using System.Text;
-using Lokad.NGit.Fixtures;
+using Lokad.Git.Fixtures;
 
-namespace Lokad.NGit.Benchmarks;
+namespace Lokad.Git.Benchmarks;
 
 // Generate objects and expected results together. The fixture owns the directory
 // so a failed preflight also cleans up all packs.

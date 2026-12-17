@@ -1,0 +1,30 @@
+namespace Lokad.Git;
+
+/// <summary>Controls which configuration files are read when opening a repository.</summary>
+public sealed class RepositoryOptions
+{
+    /// <summary>
+    /// Optional user configuration file to read before the repository configuration.
+    /// No system or user configuration is read by default.
+    /// </summary>
+    public string? GlobalConfigPath { get; init; }
+
+    /// <summary>
+    /// Follow unconditional include.path directives. Only enable for trusted repositories,
+    /// since the repository can name files anywhere on the machine. Conditional includes
+    /// are unsupported and will cause opening to fail when this option is enabled.
+    /// </summary>
+    public bool FollowConfigIncludes { get; init; }
+}
+
+/// <summary>A setting in configuration file order. Repeated settings retain all their values.</summary>
+/// <param name="Section">Section name, folded to lower case.</param>
+/// <param name="Subsection">Case-sensitive subsection name, if present.</param>
+/// <param name="Name">Variable name, folded to lower case.</param>
+/// <param name="Value">Unescaped value, or null for a variable declared without an equals sign.</param>
+public sealed record GitConfigEntry(string Section, string? Subsection, string Name, string? Value)
+{
+    // Configuration values and subsection names may contain credentials.
+    /// <inheritdoc/>
+    public override string ToString() => $"{Section}.{Name}";
+}

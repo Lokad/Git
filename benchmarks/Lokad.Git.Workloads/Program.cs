@@ -1,0 +1,312 @@
+using System.Diagnostics;
+using System.Globalization;
+using System.IO.Enumeration;
+using System.Runtime.InteropServices;
+using Lokad.Git;
+using Lokad.Git.Benchmarks;
+using Lokad.Git.Fixtures;
+
+CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
+bool compare = false, reverse = false, parallel = false, smoke = false, sha256 = false, git = false, large = false;
+int seed = 1729, samples = 32;
+string? snapshot = null;
+string[] filters = ["*"];
+for (int i = 0; i < args.Length; i++)
+{
+    switch (args[i])
+    {
+        case "--smoke": smoke = true; break;
+        case "--sha256": sha256 = true; break;
+        case "--snapshot": snapshot = Path.GetFullPath(args[++i]); break;
+        case "--compare-replay": compare = true; break;
+        case "--reverse": reverse = true; break;
+        case "--git": git = true; break;
+        case "--parallel": parallel = true; break;
+        case "--large": large = true; break;
+        case "--samples": samples = int.Parse(args[++i]); break;
+        case "--seed": seed = int.Parse(args[++i]); break;
+        case "--filter": filters = args[++i].Split(','); break;
+        default: throw new ArgumentException($"Unknown argument {args[i]}.");
+    }
+}
+ArgumentOutOfRangeException.ThrowIfNegativeOrZero(samples);
+Console.WriteLine($"# v1 {RuntimeInformation.FrameworkDescription} {RuntimeInformation.RuntimeIdentifier} " +
+    $"seed={seed} sha256={sha256} processors={Environment.ProcessorCount}");
+if (compare)
+{
+    if (parallel || large || sha256 || snapshot != null || args.Contains("--filter") || args.Contains("--samples"))
+        throw new ArgumentException("Native replay uses SHA-1 and a fixed sequence.");
+    ReplayComparison.Run(seed, smoke, git, reverse);
+    return;
+}
+if (reverse) throw new ArgumentException("--reverse requires --compare-replay.");
+if (!smoke) Console.WriteLine("case,request,ns,allocated_B,gen0,gen1,gen2,working_set_B");
+int selected = 0;
+bool Include(string label)
+{
+    if (!filters.Any(f => FileSystemName.MatchesSimpleExpression(f, label, ignoreCase: false))) return false;
+    selected++;
+    return true;
+}
+
+ReaderFixture Empty() => new(sha256, false, empty: true);
+Workloads Generate(ReaderFixture fixture) => new(fixture, sha256, seed);
+
+void Measure<T>(string label, Func<T> read, Action<int, T> check, Action<int>? prepare = null, int? count = null)
+{
+    if (smoke) return;
+    var metrics = new (double Ns, long Bytes, int Gen0, int Gen1, int Gen2, long WorkingSet)[count ?? samples];
+    for (int i = 0; i < metrics.Length; i++)
+    {
+        prepare?.Invoke(i);
+        int gen0 = GC.CollectionCount(0), gen1 = GC.CollectionCount(1), gen2 = GC.CollectionCount(2);
+        long bytes = GC.GetAllocatedBytesForCurrentThread();
+        long start = Stopwatch.GetTimestamp();
+        var result = read();
+        double ns = (Stopwatch.GetTimestamp() - start) * (1e9 / Stopwatch.Frequency);
+        bytes = GC.GetAllocatedBytesForCurrentThread() - bytes;
+        metrics[i] = (ns, bytes, GC.CollectionCount(0) - gen0, GC.CollectionCount(1) - gen1,
+            GC.CollectionCount(2) - gen2, Environment.WorkingSet);
+        check(i, result);
+    }
+    for (int i = 0; i < metrics.Length; i++)
+    {
+        var m = metrics[i];
+        Console.WriteLine($"{label},{i},{m.Ns:F0},{m.Bytes},{m.Gen0},{m.Gen1},{m.Gen2},{m.WorkingSet}");
+    }
+}
+
+void Run<T>(string label, Func<T> read, Func<T, bool> matches)
+{
+    void Check(int _, T result)
+    {
+        if (!matches(result)) throw new InvalidDataException($"Incorrect result for {label}.");
+    }
+    for (int i = 0; i < 3; i++) Check(i, read());
+    Console.WriteLine($"# verified {label}");
+    Measure(label, read, Check);
+}
+
+if (snapshot != null)
+{
+    if (parallel || large || sha256 || git || args.Contains("--filter"))
+        throw new ArgumentException("Local snapshots use their own workloads, Git oracle and object format.");
+    var oracle = new LocalSnapshot(snapshot);
+    var tip = oracle.History[0];
+    Run("snapshot-history", () => Repository.Open(snapshot).WalkFirstParent(tip, int.MaxValue)
+        .Select(c => c.Id).ToArray(), actual => actual.SequenceEqual(oracle.History));
+    Run("snapshot-reachable", () => Repository.Open(snapshot).WalkHistory(tip)
+        .Select(c => c.Id).ToArray(), actual => actual.Length == oracle.Reachable.Count && oracle.Reachable.SetEquals(actual));
+    Run("snapshot-tree", () => Repository.Open(snapshot).EnumerateFiles(tip).ToArray(),
+        actual => actual.SequenceEqual(oracle.Files));
+    var shuffled = oracle.Files.ToArray();
+    new Random(seed).Shuffle(shuffled);
+    var lookups = shuffled.Take(4096).ToArray();
+    var entries = new GitTreeEntry?[lookups.Length];
+    var reader = Repository.Open(snapshot);
+    Run("snapshot-paths", () =>
+    {
+        for (int i = 0; i < lookups.Length; i++)
+            entries[i] = reader.FindEntry(tip, lookups[i].Path);
+        return entries;
+    }, actual => actual.SequenceEqual(lookups.Cast<GitTreeEntry?>()));
+    if (oracle.Blobs.Length > 0)
+    {
+        var buffers = oracle.Blobs.Select(b => new byte[b.Bytes.Length]).ToArray();
+        Run("snapshot-blobs", () =>
+        {
+            for (int i = 0; i < buffers.Length; i++)
+            {
+                using var obj = reader.ReadObject(oracle.Blobs[i].Id);
+                if (obj.Length != buffers[i].Length) throw new InvalidDataException("Incorrect snapshot blob length.");
+                obj.Content.ReadExactly(buffers[i]);
+            }
+            return buffers;
+        }, actual => actual.Select((bytes, i) => bytes.AsSpan().SequenceEqual(oracle.Blobs[i].Bytes)).All(ok => ok));
+    }
+    return;
+}
+
+if (parallel || smoke)
+{
+    foreach (int workers in new[] { 1, 2, 4 })
+    foreach (bool shared in new[] { false, true })
+    foreach (bool same in new[] { false, true })
+    {
+        string name = $"{(shared ? "shared" : "private")}-{(same ? "same" : "disjoint")}-{workers}";
+        if (!Include(name)) continue;
+        using var fixture = Empty();
+        SharedReaders.Run(name, Generate(fixture), workers, shared, same, smoke ? 8 : samples, smoke);
+    }
+    if (parallel && !smoke)
+    {
+        if (selected == 0) throw new ArgumentException("No matching workloads.");
+        return;
+    }
+}
+
+if (Include("release-replay"))
+{
+    using var fixture = Empty();
+    var source = Generate(fixture);
+    int updates = smoke ? 2 : 8;
+    var revisions = source.Releases(smoke ? 100 : 10000, updates);
+    var replay = new Workloads.Replay(source, revisions);
+    for (int i = 0; i < updates; i++)
+    {
+        replay.Publish(i);
+        replay.Check(i, replay.Read(), git);
+        replay.Check(i, replay.Read());
+    }
+    Console.WriteLine("# verified release-replay");
+    replay.Reset();
+    const int interval = 8;
+    Measure("release-replay", replay.Read, (i, report) => replay.Check(i / interval, report),
+        i => { if (i % interval == 0) replay.Publish(i / interval); }, updates * interval);
+}
+
+foreach (int boundary in new[] { 47, 8192, 16384, 65536, 1048576 })
+foreach (int size in new[] { boundary - 1, boundary, boundary + 1 })
+{
+    string label = $"payload-{size}";
+    if (!Include(label)) continue;
+    using var fixture = Empty();
+    var (id, expected) = new BlobCase(label, size, Entropy: true).Prepare(fixture, sha256, seed);
+    var reader = Repository.Open(fixture.DirectoryPath);
+    byte[] buffer = new byte[size];
+    Run(label, () =>
+    {
+        using var obj = reader.ReadObject(id);
+        obj.Content.ReadExactly(buffer);
+        return (obj.Length, Spilled: obj.Content is FileStream);
+    }, value => value.Length == size && value.Spilled == (size > 1048576) &&
+        expected.AsSpan().SequenceEqual(buffer));
+}
+
+foreach (int boundary in new[] { 16384, 65536 })
+foreach (int size in new[] { boundary - 1, boundary, boundary + 1 })
+{
+    bool pack = boundary == 65536;
+    string label = $"{(pack ? "pack" : "compressed")}-{size}";
+    if (!Include(label)) continue;
+    using var fixture = Empty();
+    var (id, expected) = StorageTransitions.Prepare(fixture, sha256, seed, size, pack);
+    var bytes = new byte[expected.Length];
+    Run(label, () =>
+    {
+        using var stream = Repository.Open(fixture.DirectoryPath).OpenBlob(id);
+        stream.ReadExactly(bytes);
+        return stream.Length;
+    }, n => n == bytes.Length && bytes.AsSpan().SequenceEqual(expected));
+}
+
+foreach (int size in new[] { 65535, 65536, 65537, 2 << 20 })
+{
+    string label = $"seek-{size}";
+    if (!Include(label)) continue;
+    using var fixture = Empty();
+    var (id, expected) = new BlobCase(label, size, Entropy: true).Prepare(fixture, sha256, seed);
+    var reader = Repository.Open(fixture.DirectoryPath);
+    byte[] buffer = new byte[128];
+    Run(label, () =>
+    {
+        using var stream = reader.OpenBlob(id);
+        stream.ReadExactly(buffer.AsSpan(0, 64));
+        stream.Seek(-64, SeekOrigin.End);
+        stream.ReadExactly(buffer.AsSpan(64));
+        return stream.Length;
+    }, n => n == size && buffer.AsSpan(0, 64).SequenceEqual(expected.AsSpan(0, 64)) &&
+        buffer.AsSpan(64).SequenceEqual(expected.AsSpan(size - 64)));
+}
+
+foreach (var layout in new[] { "bare", "nested", "gitfile", "linked" })
+{
+    string label = $"open-{layout}";
+    if (!Include(label)) continue;
+    using var fixture = Empty();
+    var (path, common) = Layout(fixture.DirectoryPath, layout);
+    Run(label, () => Repository.Open(path), repo => repo.CommonDirectory == common &&
+        repo.IsBare == (layout == "bare") && repo.Format == (sha256 ? GitObjectFormat.Sha256 : GitObjectFormat.Sha1));
+}
+
+foreach (int count in new[] { 10, 1000 })
+{
+    string label = $"tags-{count}";
+    if (!Include(label)) continue;
+    using var fixture = Empty();
+    int n = smoke ? Math.Min(count, 20) : count;
+    var ids = Generate(fixture).Tags(smoke ? 100 : 10000, n);
+    var reader = Repository.Open(fixture.DirectoryPath);
+    var expected = Enumerable.Range(0, n).Select(i => $"refs/tags/release/{i:D5}").ToArray();
+    if (reader.ResolveCommit("latest") != ids[^1] || reader.DescribeTag(ids[^1]) != "latest" ||
+        reader.EnumerateTags().Count() != n + 3 || reader.EnumerateTags(mergedInto: ids[^1]).Count() != n + 2)
+        throw new InvalidDataException("Tag oracle failed.");
+    Run(label + "-describe", () => reader.DescribeTag(ids[^1]), value => value == "latest");
+    Run(label + "-merged", () => reader.EnumerateTags(["release/*"], ids[^1]).Select(t => t.Name).ToArray(),
+        names => names.SequenceEqual(expected));
+}
+
+if ((large || smoke) && Include("refs-100000"))
+{
+    using var fixture = new ReaderFixture(sha256, true);
+    int n = smoke ? 100 : 100000;
+    var path = Path.Combine(fixture.DirectoryPath, "packed-refs");
+    using (var file = File.CreateText(path))
+    {
+        file.NewLine = "\n";
+        file.WriteLine("# pack-refs with: sorted ");
+        file.WriteLine($"{fixture.TipId} refs/heads/main");
+        for (int i = 0; i < n - 2; i++)
+            file.WriteLine($"{fixture.TaggedCommitId} refs/remotes/origin/feature{i:D6}");
+        file.WriteLine($"{fixture.TagId} refs/tags/v1");
+    }
+    File.WriteAllText(Path.Combine(fixture.DirectoryPath, "refs", "heads", "main"), fixture.FirstCommitId + "\n");
+    var reader = Repository.Open(fixture.DirectoryPath);
+    var expected = ObjectId.Parse(fixture.TaggedCommitId);
+    if (reader.ResolveCommit("HEAD") != ObjectId.Parse(fixture.FirstCommitId) ||
+        reader.ResolveCommit("v1") != expected || reader.ResolveCommit(fixture.TaggedCommitId[..10]) != expected)
+        throw new InvalidDataException("Reference oracle failed.");
+    string remote = $"origin/feature{n - 3:D6}";
+    Run("refs-100000-remote", () => reader.ResolveCommit(remote), id => id == expected);
+    Run("refs-100000-enumerate", () => reader.EnumerateReferences().Count(), actual => actual == n);
+}
+
+if (large && Include("graph-100000"))
+{
+    using var fixture = Empty();
+    var ids = Generate(fixture).Graph(100000, merges: true);
+    var buffer = new ObjectId[ids.Length];
+    Run("graph-100000", () =>
+    {
+        int n = 0;
+        foreach (var commit in Repository.Open(fixture.DirectoryPath).WalkHistory(ids[^1]))
+            buffer[n++] = commit.Id;
+        return n;
+    }, n => n == buffer.Length && buffer.SequenceEqual(ids.Reverse()));
+}
+
+if (selected == 0) throw new ArgumentException("No matching workloads.");
+
+static (string Start, string Common) Layout(string root, string layout)
+{
+    if (layout == "bare") return (root, root);
+    var checkout = Directory.CreateDirectory(Path.Combine(root, "checkout")).FullName;
+    var common = Path.Combine(checkout, ".git");
+    if (layout != "nested") common = Path.Combine(root, "store");
+    Directory.CreateDirectory(common);
+    foreach (string entry in new[] { "objects", "refs" })
+        Directory.Move(Path.Combine(root, entry), Path.Combine(common, entry));
+    File.Move(Path.Combine(root, "HEAD"), Path.Combine(common, "HEAD"));
+    File.WriteAllText(Path.Combine(common, "config"),
+        File.ReadAllText(Path.Combine(root, "config")).Replace("bare = true", "bare = false"));
+    string admin = common;
+    if (layout == "linked")
+    {
+        admin = Directory.CreateDirectory(Path.Combine(common, "worktrees", "one")).FullName;
+        File.WriteAllText(Path.Combine(admin, "commondir"), "../..\n");
+        File.WriteAllText(Path.Combine(admin, "gitdir"), Path.Combine(checkout, ".git") + "\n");
+        File.Copy(Path.Combine(common, "HEAD"), Path.Combine(admin, "HEAD"));
+    }
+    if (layout != "nested") File.WriteAllText(Path.Combine(checkout, ".git"), $"gitdir: {admin}\n");
+    return (Directory.CreateDirectory(Path.Combine(checkout, "src", "tests")).FullName, common);
+}

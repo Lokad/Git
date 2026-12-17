@@ -2,7 +2,7 @@ using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text;
 
-namespace Lokad.NGit.Fixtures;
+namespace Lokad.Git.Fixtures;
 
 // A disposable bare repository. Its byte-level oracle is shared by tests and
 // benchmarks, and checked independently by the opt-in Git suite.
@@ -12,7 +12,7 @@ internal sealed class ReaderFixture : IDisposable
     internal static byte[] FileContent => "Documentation\nSecond edition.\n"u8.ToArray();
     internal static byte[] TaggedFileContent => "Documentation\nFirst edition.\n"u8.ToArray();
 
-    internal string DirectoryPath { get; } = Directory.CreateTempSubdirectory("ngit-").FullName;
+    internal string DirectoryPath { get; } = Directory.CreateTempSubdirectory("lokad-git-").FullName;
     internal string FirstCommitId { get; } = "";
     internal string TaggedCommitId { get; } = "";
     internal string TaggedBlobId { get; } = "";

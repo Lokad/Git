@@ -1,6 +1,6 @@
 # Reader performance against libgit2
 
-The wider benchmark changes the answer. NGit met the 10% target on
+The wider benchmark changes the answer. Lokad.Git met the 10% target on
 **53 of 93 cases** in two runs. That includes **27 of the original 28**.
 A fresh full walk of 10,000 commits is competitive. Asking for the last
 100 via a two-dot range can be much more expensive because the reader
@@ -21,13 +21,13 @@ reference lookups. The success rate depends on that selection and says
 little about the mix of operations in any one application. We measured
 the moving release report separately.
 
-Compared with NGit's own baseline, 30 operations took at least 10% less
+Compared with Lokad.Git's own baseline, 30 operations took at least 10% less
 time in both runs. For 24 of those, elapsed time fell by at least half.
 The baseline had one run per case, so small changes merit a repeat.
 
 ## Selected measurements
 
-**Before** is NGit at `180b0d1` on the same fixtures. Both final runs
+**Before** is Lokad.Git at `180b0d1` on the same fixtures. Both final runs
 used `47db861`. All times are in **µs per operation**. A sequence of
 3,000 paths or 64 raw reads counts as one operation. Managed allocations
 are bytes on the calling thread, excluding the reusable destination.
@@ -35,13 +35,13 @@ Each reader performed three warmup batches and 11 timed batches per case.
 The order within each pair alternated. The second process reversed case
 order. We checked the full output, including every item in each sequence.
 
-Times, allocations and ratios are independent medians. **Ratio** is NGit
+Times, allocations and ratios are independent medians. **Ratio** is Lokad.Git
 time divided by libgit2 time within a pair. The middle nine exclude
 the highest and lowest paired ratios. The limit is a median of 1.10
 or lower in each run. Fresh includes opening a repository. Warm reuses
 a reader. The filesystem page cache stayed warm.
 
-| Operation | Before | NGit | libgit2 | Ratio | Middle nine | Repeat | Before B | NGit B |
+| Operation | Before | Lokad.Git | libgit2 | Ratio | Middle nine | Repeat | Before B | Lokad.Git B |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | Packed release, independent, warm | 32.720 | 32.530 | 21.662 | 1.502 | 1.495–1.510 | 1.501 | 10,360 | 9,288 |
 | Packed release, paired, warm | 21.476 | 21.290 | 21.767 | 0.980 | 0.977–0.987 | 0.986 | 7,960 | 7,424 |
@@ -64,10 +64,10 @@ a reader. The filesystem page cache stayed warm.
 | 8 mixed deltas, 256 KiB, verified, warm | 1,228.233 | 1,144.495 | 345.761 | 3.310 | 3.298–3.324 | 3.287 | 2,397,257 | 532,497 |
 
 The 1,000-commit walks use commit lookups and first parents on both sides.
-The 10,000-commit cases compare NGit's decoded commits with libgit2
+The 10,000-commit cases compare Lokad.Git's decoded commits with libgit2
 revwalk IDs. The fixture has unique increasing dates. The readers can
 order other graphs differently, especially with skewed clocks. A raw
-delta read verifies every intermediate version in NGit. Its native
+delta read verifies every intermediate version in Lokad.Git. Its native
 counterpart uses `git_odb_read` with libgit2's normal cache.
 
 The random 512 KiB read took 9.6% longer than the old reader on the
@@ -87,11 +87,11 @@ followed a pack publication, branch update and tag move. Each report
 resolved the names independently, described the tip, walked the range,
 skipped merges, compared paths and found where the current version began.
 The version file had been changed and reverted. Both callers cached its
-text by blob ID. The [replay](../benchmarks/Lokad.NGit.Workloads/README.md#paired-release-report-on-linux)
+text by blob ID. The [replay](../benchmarks/Lokad.Git.Workloads/README.md#paired-release-report-on-linux)
 checked both endpoints, every non-merge commit and path, the description,
 version, start of the run and caller cache size on every request.
 
-| Requests per pass | NGit µs | libgit2 µs | Ratio | Middle nine | Repeat | NGit B/request |
+| Requests per pass | Lokad.Git µs | libgit2 µs | Ratio | Middle nine | Repeat | Lokad.Git B/request |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | First report, 1 | 24,276 | 246 | 95.28 | 86.64–119.17 | 95.85 | 18,121,072 |
 | Later updates, 7 | 211 | 189 | 1.106 | 1.077–1.171 | 1.178 | 62,866 |
@@ -99,7 +99,7 @@ version, start of the run and caller cache size on every request.
 | All updates including first, 8 | 3,220 | 197 | 16.52 | 15.18–18.26 | 16.92 | 2,320,142 |
 
 The first request pays for checking the complete ancestry of 10,000
-commits. A prior verified tip lets NGit skip older history when all paths
+commits. A prior verified tip lets Lokad.Git skip older history when all paths
 from both endpoints reach it. A side branch that forked earlier can force
 a full traversal. A diagnostic build counted 10,018 objects read on the
 first request, 13 on the next update and zero on an unchanged request.
@@ -116,14 +116,14 @@ took 46.8 ms and 278 µs. These are single-run checks.
 
 ## Checks on real histories
 
-We compared the two NGit builds on complete public histories held back
+We compared the two Lokad.Git builds on complete public histories held back
 until after tuning. Here libgit2 is the *repository* being read. Git
 supplied the expected results. Each cell reports the median of 11
 requests in milliseconds or managed bytes. In the repeat we ran the
 new build first. The walks and recursive listings include opening the
 repository. Paths and blobs use an open reader.
 
-| Repository and operation | Before ms | NGit ms | Repeat before ms | Repeat NGit ms | Before B | NGit B |
+| Repository and operation | Before ms | Lokad.Git ms | Repeat before ms | Repeat Lokad.Git ms | Before B | Lokad.Git B |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | libgit2, first parents | 32.18 | 31.52 | 32.54 | 31.43 | 13,509,112 | 12,941,184 |
 | libgit2, all parents | 465.19 | 104.47 | 468.17 | 105.20 | 76,670,120 | 35,198,192 |
@@ -146,7 +146,7 @@ Two further checks with 33 requests each gave mixed results, from
 17.94 to 17.83 ms and from 17.73 to 18.87 ms. The listing consistently
 allocated about 41 KB more.
 
-The [snapshot runner](../benchmarks/Lokad.NGit.Workloads/README.md#opt-in-local-snapshots)
+The [snapshot runner](../benchmarks/Lokad.Git.Workloads/README.md#opt-in-local-snapshots)
 checked first-parent order, the full reachable set, every file's path,
 mode and ID, and shuffled lookups with seed 731204. It verified all
 bytes of the four largest distinct blobs up to 8 MiB each at the tip,
@@ -163,7 +163,7 @@ bytes of the four largest distinct blobs up to 8 MiB each at the tip,
   Rewriting the table still requires a full parse.
 - **Pack access.** In instrumented runs the 10,000-commit walk checked
   one index instead of 10,000. For 64 shuffled raw reads across 64 packs,
-  index checks fell from 2,080 to 64. NGit reopens storage and verifies
+  index checks fell from 2,080 to 64. Lokad.Git reopens storage and verifies
   the requested chain on each raw read. libgit2 uses its own caching policy.
   A miss still searches the pack directory.
 - **Paths.** A 3,000-path sequence exceeds the 2,048-entry path cache.
@@ -176,7 +176,7 @@ bytes of the four largest distinct blobs up to 8 MiB each at the tip,
   limit it took 3.62 ms and allocated 7.1 KB. In separate processes reading
   repeating loose blobs, peak RSS above the prefilled output buffer and
   runtime baseline increased by about 10 MiB for both 32 and 64 MiB inputs
-  in NGit. libgit2 used about 33 and 65 MiB extra. NGit wrote one payload
+  in Lokad.Git. libgit2 used about 33 and 65 MiB extra. Lokad.Git wrote one payload
   to temporary storage in each case and removed it on disposal. The memory
   figures include runtime startup effects. These separate diagnostics used
   `710b4bf`, before the equal-root and SHA-256 reference changes.
@@ -195,7 +195,7 @@ with four AMD EPYC 9V45 vCPUs, 16 GB of RAM and ext4 storage. The
 VM's benchmark locks. The CPU set for workers was 0–3. The controlled
 runs used .NET 11.0.0, workstation GC, background GC and tiering disabled,
 GCC 13.3 and libgit2 1.9.7 with its default SHA-1 verification. The
-[managed scenarios](../benchmarks/Lokad.NGit.Workloads/README.md) also ran
+[managed scenarios](../benchmarks/Lokad.Git.Workloads/README.md) also ran
 on .NET 10.0.15 and exercised SHA-256. The native adapter is SHA-1 only.
 
 Both full runs used the same binaries and prepared Git 2.54 packs.

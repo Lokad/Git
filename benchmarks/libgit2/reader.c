@@ -241,28 +241,28 @@ static int query_once(output *out, git_repository *repo, enum query query,
     return result;
 }
 
-int ngit_init(int *major, int *minor, int *patch)
+int lokad_git_init(int *major, int *minor, int *patch)
 {
     return git_libgit2_init() < 0 || git_libgit2_version(major, minor, patch);
 }
 
-void ngit_shutdown(void)
+void lokad_git_shutdown(void)
 {
     git_libgit2_shutdown();
 }
 
-git_repository *ngit_open(const char *directory)
+git_repository *lokad_git_open(const char *directory)
 {
     git_repository *repo = NULL;
     return git_repository_open_bare(&repo, directory) < 0 ? NULL : repo;
 }
 
-void ngit_close(git_repository *repo)
+void lokad_git_close(git_repository *repo)
 {
     git_repository_free(repo);
 }
 
-int ngit_run(git_repository *warm, const char *directory, enum query query,
+int lokad_git_run(git_repository *warm, const char *directory, enum query query,
              const char *tip_hex, const char *base_hex, const char *path, int limit,
              unsigned char *buffer, int capacity, int count)
 {
@@ -272,14 +272,14 @@ int ngit_run(git_repository *warm, const char *directory, enum query query,
         return -1;
     for (int i = 0; i < count; ++i) {
         out.used = 0;
-        git_repository *repo = warm ? warm : ngit_open(directory);
+        git_repository *repo = warm ? warm : lokad_git_open(directory);
         int failed = !repo || query_once(&out, repo, query, &tip, &base, path, limit);
         if (failed) {
             const git_error *error = git_error_last();
             fprintf(stderr, "libgit2 query %d failed: %s\n", query, error ? error->message : "invalid output");
         }
         if (!warm)
-            ngit_close(repo);
+            lokad_git_close(repo);
         if (failed)
             return -1;
     }
@@ -393,17 +393,17 @@ static int changes(output *out, git_repository *repo, const git_oid *start, cons
     return status == GIT_ITEROVER ? append(out, "\0", 1) : -1;
 }
 
-version_cache *ngit_versions(void)
+version_cache *lokad_git_versions(void)
 {
     return calloc(1, sizeof(version_cache));
 }
 
-void ngit_versions_free(version_cache *cache)
+void lokad_git_versions_free(version_cache *cache)
 {
     free(cache);
 }
 
-int ngit_report(git_repository *repo, version_cache *cache, unsigned char *buffer, int capacity)
+int lokad_git_report(git_repository *repo, version_cache *cache, unsigned char *buffer, int capacity)
 {
     output out = { buffer, 0, (size_t)capacity };
     git_object *release = NULL, *head = NULL;

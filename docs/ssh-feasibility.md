@@ -1,6 +1,6 @@
 # SSH feasibility
 
-Lokad.NGit has no SSH transport yet. An offline probe on Linux x64 (NixOS
+Lokad.Git has no SSH transport yet. An offline probe on Linux x64 (NixOS
 26.05) tested framework primitives using ephemeral keys on .NET 10.0.15 and
 11.0.0. The results apply to both runtimes except where indicated.
 

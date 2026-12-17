@@ -2,11 +2,11 @@
 
 These measurements predate the [expanded comparison](libgit2-performance.md).
 
-**NGit met the 10% threshold for all 24 workloads in both runs when
-release inspection used `ReadCommitPair`.** In each run NGit took over
+**Lokad.Git met the 10% threshold for all 24 workloads in both runs when
+release inspection used `ReadCommitPair`.** In each run Lokad.Git took over
 10% less time in 19 workloads and was within 10% in five. The largest
 slowdown was looking up a file 32 directories deep from a fresh open.
-NGit took 5.2% longer in the first run and 5.4% longer in the repeat.
+Lokad.Git took 5.2% longer in the first run and 5.4% longer in the repeat.
 Two of the 11 individual pairs in the first run exceeded 10% for that
 lookup. The threshold applies to the median.
 
@@ -27,7 +27,7 @@ The paired call checks both short names for ambiguity, follows tags and
 returns both commits. It checks common reference directories once and
 reads one current copy of `packed-refs` after looking for loose refs.
 Two independent `ResolveCommit` calls must each check for updates. A
-replacement can keep the same length and modification time, so NGit
+replacement can keep the same length and modification time, so Lokad.Git
 only reuses the parsed table after checking its contents.
 
 ## Other changes
@@ -53,7 +53,7 @@ only reuses the parsed table after checking its contents.
 
 On 16 December 2026 we ran the full comparison twice at `a5c9b5a` with
 libgit2 1.9.7. The table shows the first run and the median ratio from
-the repeat. **Before** is NGit at `f870c8c` from the previous report.
+the repeat. **Before** is Lokad.Git at `f870c8c` from the previous report.
 That version had no paired API. Each run checked 28 outputs against the
 same libgit2 C adapter. The [benchmark instructions](../benchmarks/libgit2/README.md)
 cover the build, fixtures, output checks and calculations.
@@ -74,13 +74,13 @@ about 105 MiB resident in both runs.
 the query on an open repository. The OS page cache stayed warm throughout.
 Each reader ran three warmup batches. We measured 11 pairs of timed batches
 per case, alternating which reader went first. Times and managed bytes per
-operation are independent medians. **Ratio** is the median of NGit time
-divided by libgit2 time within each pair. Lower favors NGit. **Range**
+operation are independent medians. **Ratio** is the median of Lokad.Git time
+divided by libgit2 time within each pair. Lower favors Lokad.Git. **Range**
 omits the lowest and highest ratios. The 0.90–1.10 band from the previous
 report is a practical threshold for these fixtures. It does not establish
 statistical equivalence or predict performance on other repositories.
 
-| SHA-1 query | Cache | Before µs | NGit µs | libgit2 µs | Ratio | Range | Repeat ratio | NGit B/op |
+| SHA-1 query | Cache | Before µs | Lokad.Git µs | libgit2 µs | Ratio | Range | Repeat ratio | Lokad.Git B/op |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | Loose, open | fresh | 28.90 | 16.85 | 28.84 | 0.582 | 0.564–0.601 | 0.589 | 6,400 |
 | Loose, read tip | warm | 0.033 | 0.020 | 0.030 | 0.662 | 0.661–0.663 | 0.664 | 0 |

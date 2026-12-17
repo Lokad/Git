@@ -1,5 +1,5 @@
-using Lokad.NGit;
-using Lokad.NGit.Fixtures;
+using Lokad.Git;
+using Lokad.Git.Fixtures;
 
 foreach (bool sha256 in new[] { false, true })
 {

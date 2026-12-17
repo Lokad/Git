@@ -2,18 +2,18 @@ param([string]$ExpectedCommit)
 
 $ErrorActionPreference = 'Stop'
 $root = Join-Path $PSScriptRoot '..'
-[xml]$project = Get-Content -Raw -LiteralPath (Join-Path $root 'src/Lokad.NGit/Lokad.NGit.csproj')
+[xml]$project = Get-Content -Raw -LiteralPath (Join-Path $root 'src/Lokad.Git/Lokad.Git.csproj')
 $version = $project.Project.PropertyGroup.Version
 $directory = Join-Path $root "artifacts/nuget/$version"
 
 foreach ($extension in 'nupkg', 'snupkg') {
-    $file = Join-Path $directory "Lokad.NGit.$version.$extension"
+    $file = Join-Path $directory "Lokad.Git.$version.$extension"
     $archive = [System.IO.Compression.ZipFile]::OpenRead($file)
     try {
-        $reader = [System.IO.StreamReader]::new($archive.GetEntry('Lokad.NGit.nuspec').Open())
+        $reader = [System.IO.StreamReader]::new($archive.GetEntry('Lokad.Git.nuspec').Open())
         try { [xml]$manifest = $reader.ReadToEnd() } finally { $reader.Dispose() }
         $metadata = $manifest.package.metadata
-        if ($metadata.id -ne 'Lokad.NGit' -or $metadata.version -ne $version) {
+        if ($metadata.id -ne 'Lokad.Git' -or $metadata.version -ne $version) {
             throw "Unexpected package identity in $file"
         }
         if ($ExpectedCommit -and $metadata.repository.commit -ne $ExpectedCommit) {
@@ -26,14 +26,14 @@ foreach ($extension in 'nupkg', 'snupkg') {
         $expected = if ($extension -eq 'nupkg') {
             'README.md', 'CHANGELOG.md', 'LICENSE.txt', 'icon.png'
             foreach ($target in 'net10.0', 'net11.0') {
-                "lib/$target/Lokad.NGit.dll"
-                "lib/$target/Lokad.NGit.xml"
+                "lib/$target/Lokad.Git.dll"
+                "lib/$target/Lokad.Git.xml"
             }
         } else {
-            'lib/net10.0/Lokad.NGit.pdb', 'lib/net11.0/Lokad.NGit.pdb'
+            'lib/net10.0/Lokad.Git.pdb', 'lib/net11.0/Lokad.Git.pdb'
         }
         $contents = $archive.Entries.FullName | Where-Object {
-            $_ -notmatch '^(_rels/|package/services/metadata/|\[Content_Types\]\.xml$|Lokad\.NGit\.nuspec$)'
+            $_ -notmatch '^(_rels/|package/services/metadata/|\[Content_Types\]\.xml$|Lokad\.Git\.nuspec$)'
         }
         $difference = Compare-Object -ReferenceObject $expected -DifferenceObject $contents -CaseSensitive
         if ($difference) { throw "Unexpected contents in $file`n$($difference | Out-String)" }
@@ -45,7 +45,7 @@ foreach ($extension in 'nupkg', 'snupkg') {
 
 # Use a fresh cache and only the local feed. This also catches stale packages with
 # the same version and accidental dependencies on internals or project outputs.
-$consumer = [System.IO.Directory]::CreateTempSubdirectory("ngit-consumer-")
+$consumer = [System.IO.Directory]::CreateTempSubdirectory("lokad-git-consumer-")
 try {
     $projectFile = Join-Path $consumer.FullName 'Consumer.csproj'
     @"
@@ -59,7 +59,7 @@ try {
     <NuGetAudit>false</NuGetAudit>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="Lokad.NGit" Version="[$version]" />
+    <PackageReference Include="Lokad.Git" Version="[$version]" />
   </ItemGroup>
 </Project>
 "@ | Set-Content -LiteralPath $projectFile
@@ -68,7 +68,7 @@ try {
     # Some SDK layouts restore the previous runtime's targeting packs from NuGet.
     # Reuse only those framework archives from the locked library restore.
     $feed = $consumer.CreateSubdirectory('frameworks')
-    $assets = Get-Content -Raw (Join-Path $root 'src/Lokad.NGit/obj/project.assets.json') | ConvertFrom-Json -AsHashtable
+    $assets = Get-Content -Raw (Join-Path $root 'src/Lokad.Git/obj/project.assets.json') | ConvertFrom-Json -AsHashtable
     foreach ($framework in $assets.project.frameworks.Values) {
         foreach ($pack in $framework.downloadDependencies) {
             $name = $pack.name.ToLowerInvariant()

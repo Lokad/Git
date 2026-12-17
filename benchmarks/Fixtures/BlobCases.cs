@@ -1,6 +1,6 @@
-using Lokad.NGit.Fixtures;
+using Lokad.Git.Fixtures;
 
-namespace Lokad.NGit.Benchmarks;
+namespace Lokad.Git.Benchmarks;
 
 internal sealed record BlobCase(string Name, int Size, bool Entropy = false, bool Loose = false,
     int Depth = 0, bool Mixed = false)

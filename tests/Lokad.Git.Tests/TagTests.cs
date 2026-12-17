@@ -1,0 +1,247 @@
+using System.Text;
+using Lokad.Git.Fixtures;
+
+namespace Lokad.Git.Tests;
+
+public sealed class TagTests
+{
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void MergedFilterPeelsNestedTagsAndOmitsTreesAndUnreachableCommits(bool sha256, bool packed)
+    {
+        using var fixture = new ReaderFixture(sha256, packed);
+        var repo = Repository.Open(fixture.DirectoryPath);
+        var target = ObjectId.Parse(fixture.TaggedCommitId);
+        Tag(fixture, "release/1", Annotation(fixture, "release/1", fixture.TagId, 500, "tag"));
+        Tag(fixture, "release/2", fixture.TipId);
+        Tag(fixture, "tree", fixture.TipTreeId);
+        Assert.Equal(["light", "release/1", "release/2", "tree", "v1"], Names(repo.EnumerateTags()));
+        Assert.Equal(["light", "release/1", "v1"], Names(repo.EnumerateTags(mergedInto: target)));
+        Assert.Equal(["release/1", "v1"], Names(repo.EnumerateTags(["v?", "release/[1-9]"], target)));
+        Assert.Equal("release/1", repo.DescribeTag(target));
+    }
+
+    [Theory]
+    [InlineData("release/*", "release/item-4")]
+    [InlineData("release/i*e?-?", "release/item-4")]
+    [InlineData("*[!x]em-4", "release/item-4")]
+    [InlineData("*[[:digit:]]", "release/item-4,v1")]
+    [InlineData("??", "v1,é")]
+    [InlineData("?", "")]
+    [InlineData("v\\1", "v1")]
+    [InlineData("v[^2]", "v1")]
+    [InlineData("V*", "")]
+    [InlineData("release", "")]
+    [InlineData("[", "")]
+    public void TagGlobsMatchUtf8BytesIncludingSlashes(string pattern, string names)
+    {
+        using var fixture = new ReaderFixture(false, false);
+        Tag(fixture, "release/item-4", fixture.TipId);
+        Tag(fixture, "é", fixture.TipId);
+        var repo = Repository.Open(fixture.DirectoryPath);
+        Assert.Equal(names, string.Join(",", Names(repo.EnumerateTags([pattern]))));
+    }
+
+    [Fact]
+    public void Utf8OrderingAlsoBreaksTiesBetweenLightweightTagsOnTheSameCommit()
+    {
+        using var fixture = new ReaderFixture(false, false);
+        Tag(fixture, "release/😀", fixture.TipId);
+        Tag(fixture, "release/\ue000", fixture.TipId);
+        var repo = Repository.Open(fixture.DirectoryPath);
+        Assert.Equal(["release/\ue000", "release/😀"], Names(repo.EnumerateTags(["release/*"])));
+        Assert.Equal("release/\ue000", repo.DescribeTag(ObjectId.Parse(fixture.TipId)));
+    }
+
+    [Fact]
+    public void DescribePrefersNewestAnnotationOnSameCommitAndSeesMovedTags()
+    {
+        using var fixture = new ReaderFixture(false, true);
+        var repo = Repository.Open(fixture.DirectoryPath);
+        var tip = ObjectId.Parse(fixture.TipId);
+        Assert.Equal("v1", repo.DescribeTag(tip));
+        Tag(fixture, "a-light", fixture.TipId);
+        Assert.Equal("a-light", repo.DescribeTag(tip));
+        Tag(fixture, "latest", Annotation(fixture, "latest", fixture.TipId, 600));
+        Tag(fixture, "old", Annotation(fixture, "old", fixture.TipId, 400));
+        Assert.Equal("latest", repo.DescribeTag(tip));
+        Tag(fixture, "latest", Annotation(fixture, "latest", fixture.FirstCommitId, 700));
+        Assert.Equal("old", repo.DescribeTag(tip));
+        Tag(fixture, "v1", fixture.TipId);
+        Assert.Equal(tip, Assert.Single(repo.EnumerateTags(["v1"])).Id);
+        Assert.DoesNotContain("v1", Names(repo.EnumerateTags(mergedInto: ObjectId.Parse(fixture.TaggedCommitId))));
+    }
+
+    [Fact]
+    public void ExternalRenameCannotBeExpressedAsAShortDescription()
+    {
+        using var fixture = new ReaderFixture(false, false);
+        Tag(fixture, "renamed", Annotation(fixture, "old-name", fixture.TipId, 500));
+        var repo = Repository.Open(fixture.DirectoryPath);
+        Assert.Throws<NotSupportedException>(() => repo.DescribeTag(ObjectId.Parse(fixture.TipId)));
+    }
+
+    [Fact]
+    public void SingleTaggedTargetAfterMergeStillChecksShallowHistory()
+    {
+        using var fixture = new ReaderFixture(false, false);
+        var repo = Repository.Open(fixture.DirectoryPath);
+        Tag(fixture, "light", fixture.TaggedCommitId);
+        var peer = Commit(fixture, 350, fixture.FirstCommitId);
+        var merge = ObjectId.Parse(Commit(fixture, 600, fixture.TipId, peer));
+        Assert.Equal("v1", repo.DescribeTag(merge));
+        File.WriteAllText(Path.Combine(fixture.DirectoryPath, "shallow"), fixture.FirstCommitId + "\n");
+        Assert.Throws<ShallowHistoryException>(() => repo.DescribeTag(merge));
+    }
+
+    [Fact]
+    public void DescriptionCanBeAbsentOrIncomplete()
+    {
+        using var fixture = new ReaderFixture(false, false);
+        var repo = Repository.Open(fixture.DirectoryPath);
+        Assert.Null(repo.DescribeTag(ObjectId.Parse(Commit(fixture, 300))));
+        var tip = ObjectId.Parse(fixture.TipId);
+        File.WriteAllText(Path.Combine(fixture.DirectoryPath, "shallow"), fixture.TipId + "\n");
+        Assert.Throws<ShallowHistoryException>(() => repo.DescribeTag(tip));
+        Assert.Throws<ShallowHistoryException>(() => repo.EnumerateTags(mergedInto: tip).ToArray());
+        Tag(fixture, "current", fixture.TipId);
+        Assert.Equal("current", repo.DescribeTag(tip));
+        Assert.Single(repo.EnumerateTags(["current"], tip));
+    }
+
+    [Fact]
+    public void CancellationIsCheckedBetweenTags()
+    {
+        using var fixture = new ReaderFixture(false, true);
+        var repo = Repository.Open(fixture.DirectoryPath);
+        var tip = ObjectId.Parse(fixture.TipId);
+        using var source = new CancellationTokenSource();
+        using var tags = repo.EnumerateTags(cancellationToken: source.Token).GetEnumerator();
+        Assert.True(tags.MoveNext());
+        source.Cancel();
+        Assert.Throws<OperationCanceledException>(() => tags.MoveNext());
+        Assert.Throws<OperationCanceledException>(() => repo.DescribeTag(tip, source.Token));
+        Assert.Throws<OperationCanceledException>(() => repo.EnumerateTags(null, tip, source.Token).ToArray());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void DescribeAtMergeUsesHistoryDifferenceInsteadOfMostRecentDate(bool sha256)
+    {
+        using var fixture = new ReaderFixture(sha256, false);
+        var merge = MergeWithTwoTaggedParents(fixture);
+        var repo = Repository.Open(fixture.DirectoryPath);
+        Assert.Equal("longer", repo.DescribeTag(merge));
+    }
+
+    [GitTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DescribeHonorsClockSkewInTheDiscoveryWalk(bool sha256)
+    {
+        using var fixture = new ReaderFixture(sha256, false);
+        var common = Commit(fixture, 500, fixture.FirstCommitId);
+        var left = Commit(fixture, 400, common);
+        var right = Commit(fixture, 300, Commit(fixture, 200, common));
+        Tag(fixture, "left", left);
+        Tag(fixture, "right", right);
+        var tip = Commit(fixture, 600, left, right);
+        var expected = await GitCli.RunAsync(fixture.DirectoryPath, "describe", "--tags", "--abbrev=0", tip);
+        Assert.Equal("left", Encoding.UTF8.GetString(expected).TrimEnd());
+        var repo = Repository.Open(fixture.DirectoryPath);
+        Assert.Equal("left", repo.DescribeTag(ObjectId.Parse(tip)));
+    }
+
+    [GitTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DefaultDescribeCandidateLimitMatchesGit(bool sha256)
+    {
+        using var fixture = new ReaderFixture(sha256, false);
+        var parents = new List<string>();
+        for (int i = 0; i < 10; i++)
+        {
+            // The tenth candidate has the most ancestry, but Git stops counting
+            // before that becomes apparent, on reaching an eleventh tagged commit.
+            var parent = Commit(fixture, i == 0 ? 100 : 300 + i, fixture.FirstCommitId);
+            parents.Add(parent);
+            Tag(fixture, $"sibling-{i}", parent);
+        }
+        Tag(fixture, "longer", fixture.TipId);
+        parents.Add(fixture.TipId);
+        var tip = Commit(fixture, 500, parents.ToArray());
+        var repo = Repository.Open(fixture.DirectoryPath);
+        var expected = await GitCli.RunAsync(fixture.DirectoryPath, "describe", "--tags", "--abbrev=0", tip);
+        var unlimited = await GitCli.RunAsync(fixture.DirectoryPath, "describe", "--tags", "--abbrev=0", "--candidates=20", tip);
+        Assert.Equal("longer", Encoding.UTF8.GetString(unlimited).TrimEnd());
+        Assert.NotEqual(expected, unlimited);
+        Assert.Equal(Encoding.UTF8.GetString(expected).TrimEnd(), repo.DescribeTag(ObjectId.Parse(tip)));
+    }
+
+    [GitTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TagSelectionMatchesGitAcrossRepackAndMovement(bool sha256)
+    {
+        using var fixture = new ReaderFixture(sha256, false);
+        var merge = MergeWithTwoTaggedParents(fixture);
+        Tag(fixture, "release/item-4", fixture.TaggedCommitId);
+        Tag(fixture, "tree", fixture.TipTreeId);
+        Tag(fixture, "nested", Annotation(fixture, "nested", fixture.TagId, 700, "tag"));
+        var repo = Repository.Open(fixture.DirectoryPath);
+        await CheckSelection();
+        await GitCli.RunAsync(fixture.DirectoryPath, "pack-refs", "--all");
+        await GitCli.RunAsync(fixture.DirectoryPath, "update-ref", "refs/tags/longer", fixture.FirstCommitId);
+        await CheckSelection();
+
+        async Task CheckSelection()
+        {
+            var expected = await GitCli.RunAsync(fixture.DirectoryPath, "tag", "--list",
+                "--merged", merge.ToString(), "*[[:digit:]]", "l*", "nested", "tree");
+            var actual = Names(repo.EnumerateTags(["*[[:digit:]]", "l*", "nested", "tree"], merge));
+            Assert.Equal(Encoding.UTF8.GetString(expected).Split('\n', StringSplitOptions.RemoveEmptyEntries), actual);
+            foreach (var id in new[] { merge, ObjectId.Parse(fixture.TaggedCommitId), ObjectId.Parse(fixture.TipId) })
+            {
+                var described = await GitCli.RunAsync(fixture.DirectoryPath, "describe", "--tags", "--abbrev=0", id.ToString());
+                Assert.Equal(Encoding.UTF8.GetString(described).TrimEnd(), repo.DescribeTag(id));
+            }
+        }
+    }
+
+    private static ObjectId MergeWithTwoTaggedParents(ReaderFixture fixture)
+    {
+        var shortBranch = Commit(fixture, 400, fixture.FirstCommitId);
+        Tag(fixture, "recent", shortBranch);
+        Tag(fixture, "longer", fixture.TipId);
+        return ObjectId.Parse(Commit(fixture, 500, shortBranch, fixture.TipId));
+    }
+
+    private static IEnumerable<string> Names(IEnumerable<GitReference> refs) =>
+        refs.Select(r => r.Name["refs/tags/".Length..]);
+
+    private static void Tag(ReaderFixture fixture, string name, string id)
+    {
+        var path = Path.Combine(fixture.DirectoryPath, "refs", "tags", name);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllText(path, id + "\n");
+    }
+
+    private static string Annotation(ReaderFixture fixture, string name, string target, int time, string type = "commit")
+    {
+        var identity = FormattableString.Invariant($"Test <test@example.org> {1700000000 + time} +0000");
+        var data = $"object {target}\ntype {type}\ntag {name}\ntagger {identity}\n\nAnnotation\n";
+        return fixture.WriteLoose("tag", Encoding.UTF8.GetBytes(data));
+    }
+
+    private static string Commit(ReaderFixture fixture, int time, params string[] parents)
+    {
+        var parentLines = string.Concat(parents.Select(p => $"parent {p}\n"));
+        var identity = FormattableString.Invariant($"Test <test@example.org> {1700000000 + time} +0000");
+        var data = $"tree {fixture.TipTreeId}\n{parentLines}author {identity}\ncommitter {identity}\n\nMerge test\n";
+        return fixture.WriteLoose("commit", Encoding.UTF8.GetBytes(data));
+    }
+}
