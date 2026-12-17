@@ -4,6 +4,11 @@ on:
   push:
   pull_request:
   workflow_dispatch:
+    inputs:
+      git_interop:
+        description: Compare against the runner's installed Git in disposable repositories
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -21,6 +26,8 @@ jobs:
         os: [windows-latest, ubuntu-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
+    env:
+      LOKAD_GIT_TEST_GIT: ${{ inputs.git_interop && '1' || '0' }}
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: actions/setup-dotnet@v6.0.0
@@ -35,10 +42,18 @@ jobs:
         run: dotnet test Lokad.Git.slnx -c Release --no-build --no-restore --logger trx --results-directory artifacts/test-results
       - name: Verify benchmark workload outputs
         run: dotnet run --project benchmarks/Lokad.Git.Benchmarks -c Release --no-build --no-restore -- --smoke
-      - name: Verify workload scenarios offline
+      - name: Verify workload scenarios on both runtimes and hash formats
+        shell: pwsh
         run: |
-          dotnet run --project benchmarks/Lokad.Git.Workloads -c Release -f net10.0 --no-build --no-restore -- --smoke
-          dotnet run --project benchmarks/Lokad.Git.Workloads -c Release -f net11.0 --no-build --no-restore -- --smoke --sha256
+          foreach ($framework in 'net10.0', 'net11.0') {
+            foreach ($useSha256 in $false, $true) {
+              $flags = @('--smoke')
+              if ($useSha256) { $flags += '--sha256' }
+              if ($env:LOKAD_GIT_TEST_GIT -eq '1') { $flags += '--git' }
+              dotnet run --project benchmarks/Lokad.Git.Workloads -c Release -f $framework --no-build --no-restore -- @flags
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            }
+          }
       - name: Pack Release
         run: dotnet pack src/Lokad.Git/Lokad.Git.csproj -c Release --no-build --no-restore
       - name: Verify package and symbols

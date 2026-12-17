@@ -399,9 +399,10 @@ dotnet test Lokad.Git.slnx -c Release --no-build
 The ordinary xUnit suite uses disposable, deterministic repositories on
 both runtimes. To also compare against an independently installed Git
 with SHA-256, reftable and `git refs verify` support, set
-`LOKAD_GIT_TEST_GIT=1` for the test command.
-These checks run Git only in isolated temporary repositories, without
-network access or user configuration.
+`LOKAD_GIT_TEST_GIT=1` for the test command. The manual CI workflow
+offers the same option through `git_interop` on Windows and Linux.
+Git runs in isolated temporary repositories without user configuration.
+Network tests use loopback only.
 
 ## Benchmarks
 
