@@ -8,8 +8,15 @@ public sealed record GitIdentity(string Name, string Email, DateTimeOffset When)
 {
     internal static GitIdentity Parse(ReadOnlySpan<byte> value)
     {
-        int open = value.IndexOf((byte)'<');
-        int close = value.IndexOf((byte)'>');
+        var when = Validate(value, out int open, out int close);
+        return new GitIdentity(Encoding.UTF8.GetString(value[..open].TrimEnd((byte)' ')),
+            Encoding.UTF8.GetString(value[(open + 1)..close]), when);
+    }
+
+    internal static DateTimeOffset Validate(ReadOnlySpan<byte> value, out int open, out int close)
+    {
+        open = value.IndexOf((byte)'<');
+        close = value.IndexOf((byte)'>');
         if (open < 0 || close <= open || !value[(close + 1)..].StartsWith(" "u8))
             throw new InvalidDataException("Malformed Git identity.");
 
@@ -25,9 +32,7 @@ public sealed record GitIdentity(string Name, string Email, DateTimeOffset When)
         var offset = TimeSpan.FromMinutes((time[end + 1] == '-' ? -1 : 1) * (hours * 60 + minutes));
         try
         {
-            return new GitIdentity(Encoding.UTF8.GetString(value[..open].TrimEnd((byte)' ')),
-                Encoding.UTF8.GetString(value[(open + 1)..close]),
-                DateTimeOffset.FromUnixTimeSeconds(seconds).ToOffset(offset));
+            return DateTimeOffset.FromUnixTimeSeconds(seconds).ToOffset(offset);
         }
         catch (ArgumentOutOfRangeException e)
         {
@@ -100,34 +105,55 @@ public sealed class GitCommit
         Id = id;
         var header = new GitHeaders(bytes);
         TreeId = ObjectId.FromHeader(header.Require("tree "u8), id.Format);
-        if (!header.Take("parent "u8, out var parent))
-            _parents = [];
-        else
-        {
-            var first = ObjectId.FromHeader(parent, id.Format);
-            if (!header.Take("parent "u8, out parent))
-                _parents = [first];
-            else
-            {
-                var parents = new List<ObjectId> { first };
-                do parents.Add(ObjectId.FromHeader(parent, id.Format));
-                while (header.Take("parent "u8, out parent));
-                _parents = parents.ToArray();
-            }
-        }
+        _parents = ReadParents(ref header, id.Format);
         Parents = Array.AsReadOnly(_parents);
         var author = header.Require("author "u8);
         var committer = header.Require("committer "u8);
         Author = GitIdentity.Parse(author);
         Committer = committer.SequenceEqual(author) ? Author : GitIdentity.Parse(committer);
+        EncodingName = ReadExtraHeaders(ref header, decode: true);
+        RawMessage = header.Message;
+    }
+
+    private static ObjectId[] ReadParents(ref GitHeaders header, GitObjectFormat format)
+    {
+        if (!header.Take("parent "u8, out var parent)) return [];
+        var first = ObjectId.FromHeader(parent, format);
+        if (!header.Take("parent "u8, out parent)) return [first];
+        var parents = new List<ObjectId> { first };
+        do parents.Add(ObjectId.FromHeader(parent, format));
+        while (header.Take("parent "u8, out parent));
+        return parents.ToArray();
+    }
+
+    // Excluded commits need the same structural checks, but no decoded
+    // names, emails, encoding, message or persistent commit cache entry.
+    internal static ObjectId[] ReadAncestry(byte[] bytes, GitObjectFormat format)
+    {
+        var header = new GitHeaders(bytes);
+        ObjectId.FromHeader(header.Require("tree "u8), format);
+        var parents = ReadParents(ref header, format);
+        var author = header.Require("author "u8);
+        var committer = header.Require("committer "u8);
+        GitIdentity.Validate(author, out _, out _);
+        if (!committer.SequenceEqual(author)) GitIdentity.Validate(committer, out _, out _);
+        ReadExtraHeaders(ref header, decode: false);
+        return parents;
+    }
+
+    private static string? ReadExtraHeaders(ref GitHeaders header, bool decode)
+    {
+        string? name = null;
         while (!header.AtMessage)
         {
             if (header.Take("encoding "u8, out var encoding))
-                EncodingName = Encoding.ASCII.GetString(encoding);
+            {
+                if (decode) name = Encoding.ASCII.GetString(encoding);
+            }
             else
                 header.SkipExtra();
         }
-        RawMessage = header.Message;
+        return name;
     }
 }
 

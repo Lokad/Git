@@ -206,6 +206,59 @@ public sealed class HistoryTests
         Assert.Throws<InvalidDataException>(() => g.Repo.WalkHistory(g.Repo.ReadCommit(g.Left).TreeId).ToArray());
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void FreshTwoDotRangeChecksBothHistoriesBeforeReturningTheTip(bool sha256)
+    {
+        using var g = new MergeGraph(sha256);
+        var missing = ObjectId.Parse(new string('e', sha256 ? 64 : 40));
+        var left = g.Commit("excluded", 100, g.Root, missing);
+        var right = g.Commit("included", 110, g.Left, missing);
+        Assert.Equal(missing, Assert.Throws<GitObjectNotFoundException>(() =>
+            g.Repo.WalkRange(left, g.Tip).First()).Id);
+        Assert.Equal(missing, Assert.Throws<GitObjectNotFoundException>(() =>
+            g.Repo.WalkRange(g.Left, right).First()).Id);
+
+        var shallow = Path.Combine(g.DirectoryPath, "shallow");
+        foreach (var boundary in new[] { g.Left, g.Right, g.Root })
+        {
+            File.WriteAllText(shallow, boundary + "\n");
+            Assert.Equal(boundary, Assert.Throws<ShallowHistoryException>(() =>
+                g.Repo.WalkRange(g.Left, g.Tip).First()).Id);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ExcludedCommitsRequireValidTreeParentsIdentitiesAndHeaders(bool sha256)
+    {
+        using var fixture = new ReaderFixture(sha256, false);
+        var repo = Repository.Open(fixture.DirectoryPath);
+        var tip = ObjectId.Parse(fixture.TipId);
+        string header = $"tree {fixture.TipTreeId}\nparent {fixture.FirstCommitId}\n" +
+            "author A <a@example.org> 100 +0000\ncommitter B <b@example.org> 200 +0100\n";
+        foreach (var malformed in new[]
+        {
+            header.Replace(fixture.TipTreeId, "bad"),
+            header.Replace(fixture.FirstCommitId, "bad"),
+            header.Replace("100 +0000", "abc +0000"),
+            header.Replace("200 +0100", "200 +0160"),
+            header + $"parent {fixture.TipId}\n",
+            header + "extra\n"
+        })
+        {
+            var bad = Write(malformed);
+            Assert.Throws<InvalidDataException>(() => repo.WalkRange(bad, tip).First());
+        }
+        var valid = Write(header + "encoding UTF-8\ngpgsig data\n more data\n");
+        Assert.Equal([tip, ObjectId.Parse(fixture.TaggedCommitId)], Ids(repo.WalkRange(valid, tip)));
+
+        ObjectId Write(string headers) =>
+            ObjectId.Parse(fixture.WriteLoose("commit", Encoding.UTF8.GetBytes(headers + "\nmessage\n")));
+    }
+
     [GitTheory]
     [InlineData(false)]
     [InlineData(true)]

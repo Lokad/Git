@@ -86,6 +86,14 @@ public sealed partial class Repository
         ObjectId? verified, CancellationToken cancellationToken)
     {
         var (left, right, symmetric, order) = key;
+        if (order == GitHistoryOrder.Time && !symmetric && verified is null)
+        {
+            var hidden = CheckTwoDotRange(left, right, boundaries, cancellationToken);
+            foreach (var commit in WalkByTime(right, null, hidden, cancellationToken))
+                yield return commit;
+            yield break;
+        }
+
         HashSet<ObjectId> excluded = [];
         using (var cursor = new PackStore.Cursor(_packs))
         foreach (var node in Topological(right, left, cursor, cancellationToken, boundaries, verified))
@@ -103,6 +111,47 @@ public sealed partial class Repository
         if (order == GitHistoryOrder.Time)
             foreach (var commit in WalkByTime(right, symmetric ? left : null, excluded, cancellationToken))
                 yield return commit;
+    }
+
+    // For left..right, every commit on the left is excluded regardless of
+    // its date or reachability from the right. No child counts or sort needed.
+    // Check both sides before yielding any results, including the case where
+    // a missing parent or shallow boundary is hidden by the exclusion.
+    private HashSet<ObjectId> CheckTwoDotRange(ObjectId left, ObjectId right,
+        IReadOnlySet<ObjectId> boundaries, CancellationToken token)
+    {
+        using var cursor = new PackStore.Cursor(_packs);
+        var hidden = new HashSet<ObjectId>(ObjectId.DigestComparer.Instance);
+        var pending = new Stack<ObjectId>();
+        pending.Push(left);
+        while (pending.TryPop(out var id))
+        {
+            token.ThrowIfCancellationRequested();
+            if (!hidden.Add(id)) continue;
+            if (_commits.Find(id) is { } cached)
+            {
+                foreach (var parent in cached.Parents) pending.Push(parent);
+            }
+            else
+            {
+                using var obj = ReadObject(id, token, cursor);
+                var bytes = Metadata(obj, GitObjectKind.Commit, token);
+                foreach (var parent in GitCommit.ReadAncestry(bytes, Format)) pending.Push(parent);
+            }
+            if (boundaries.Contains(id)) throw new ShallowHistoryException(id);
+        }
+
+        var visible = new HashSet<ObjectId>(ObjectId.DigestComparer.Instance);
+        pending.Push(right);
+        while (pending.TryPop(out var id))
+        {
+            token.ThrowIfCancellationRequested();
+            if (hidden.Contains(id) || !visible.Add(id)) continue;
+            var commit = ReadCommit(id, token, cursor);
+            if (boundaries.Contains(id)) throw new ShallowHistoryException(id);
+            foreach (var parent in commit.Parents) pending.Push(parent);
+        }
+        return hidden;
     }
 
     /// <summary>
