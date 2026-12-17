@@ -6,6 +6,13 @@ internal static class PackLayout
 {
     private const int Names = 8 + 4 * 256;
 
+    internal static ReadOnlySpan<byte> IndexNames(string path, GitObjectFormat format)
+    {
+        var index = File.ReadAllBytes(path);
+        int count = BinaryPrimitives.ReadInt32BigEndian(index.AsSpan(Names - 4));
+        return index.AsSpan(Names, checked(count * (format == GitObjectFormat.Sha1 ? 20 : 32)));
+    }
+
     // The generated v2 fixture is small enough to use only 32-bit pack offsets.
     internal static (int Fixed, int Dynamic, int Deltas) Inspect(string path, GitObjectFormat format)
     {

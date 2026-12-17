@@ -1,4 +1,3 @@
-using System.Buffers.Binary;
 using Lokad.Git.Fixtures;
 
 namespace Lokad.Git.Benchmarks;
@@ -48,8 +47,8 @@ internal static class GitLayouts
 
         string pack = Directory.GetFiles(Path.Combine(directory, "objects", "pack"), "*.pack").Single();
         var original = Directory.GetFiles(Path.Combine(history.DirectoryPath, "objects", "pack"), "*.idx").Single();
-        var names = IndexNames(original);
-        if (!IndexNames(Path.ChangeExtension(pack, ".idx")).SequenceEqual(names))
+        var names = PackLayout.IndexNames(original, GitObjectFormat.Sha1);
+        if (!PackLayout.IndexNames(Path.ChangeExtension(pack, ".idx"), GitObjectFormat.Sha1).SequenceEqual(names))
             throw new InvalidDataException("Git changed the benchmark object set.");
         var blocks = PackLayout.Inspect(pack, GitObjectFormat.Sha1);
         Console.WriteLine($"# {layout} {blocks.Fixed} fixed, {blocks.Dynamic} dynamic commits, {blocks.Deltas} deltas, {Path.GetFileName(pack)}");
@@ -62,14 +61,5 @@ internal static class GitLayouts
         if (!repo.WalkFirstParent(history.Tip, int.MaxValue).Select(c => c.Id).SequenceEqual(history.Commits.Reverse()))
             throw new InvalidDataException("Git changed the benchmark walk.");
         return Path.GetFileName(pack);
-    }
-
-    private const int Names = 8 + 4 * 256;
-
-    private static ReadOnlySpan<byte> IndexNames(string path)
-    {
-        var index = File.ReadAllBytes(path);
-        int count = BinaryPrimitives.ReadInt32BigEndian(index.AsSpan(Names - 4));
-        return index.AsSpan(Names, checked(count * 20));
     }
 }

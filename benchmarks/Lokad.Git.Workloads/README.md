@@ -76,6 +76,23 @@ only the calling thread of the harness. Git can skip excluded ancestry.
 Lokad.Git checks it, including on a fresh short range. These rows cannot
 establish in-process parity.
 
+Git and zlib versions can select different encodings at the same
+compression level. To compare machines or runtimes, prepare both
+hash formats once with the default seed in a new directory. Copy
+that directory unchanged to each machine.
+
+```sh
+dotnet "$app" --prepare-range-packs tmp/scenarios/range-packs
+export LOKAD_GIT_RANGE_PACKS="$PWD/tmp/scenarios/range-packs"
+dotnet "$app" --git --filter 'range-repack-*' --samples 11
+dotnet "$app" --git --filter 'range-repack-*' --samples 11 --sha256
+```
+
+Check the pack names and block counts in the output. A level 1 pack
+with dynamic blocks cannot serve as a fixed-block control. Each run
+checks the full object set against generated IDs. Smoke checks always
+repack the smaller fixture locally.
+
 The default is 32 requests after three checked warmups. `--samples` controls
 this count, per worker in parallel runs. Replay always uses its fixed
 sequence, preflights every update, then resets the packs, reader and caller

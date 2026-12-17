@@ -7,6 +7,11 @@ using Lokad.Git.Benchmarks;
 using Lokad.Git.Fixtures;
 
 CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
+if (args is ["--prepare-range-packs", var exportDirectory])
+{
+    RangePacks.Export(exportDirectory);
+    return;
+}
 if (args is ["--startup-request", var directory])
 {
     StartupWorkload.Request(directory);
@@ -913,24 +918,14 @@ void FreshRange(string root, string label, ObjectId[] ids, int take, bool timeGi
     }, n => n == buffer.Length && buffer.SequenceEqual(expected));
 }
 
-foreach (string layout in new[] { "level1", "default" })
+foreach (string layout in RangePacks.Layouts)
 {
     string label = "range-repack-" + layout;
     if (!git || !Include(label)) continue;
     using var fixture = Empty();
-    var ids = Generate(fixture).Graph(smoke ? 100 : 10000, merges: true);
-    string root = fixture.DirectoryPath;
-    byte[] Git(params string[] args) => GitCli.RunAsync(root, args).GetAwaiter().GetResult();
-    // Keep deltas out of both packs to isolate compression on the same IDs.
-    Git("-c", "pack.threads=1", "-c", "pack.compression=" + (layout == "level1" ? "1" : "-1"),
-        "repack", "-adfF", "--window=0");
-    Git("fsck", "--strict");
-    string file = Directory.GetFiles(Path.Combine(root, "objects", "pack"), "*.pack").Single();
-    var blocks = PackLayout.Inspect(file, ids[0].Format);
-    if (blocks.Fixed + blocks.Dynamic != ids.Length || blocks.Deltas != 0)
-        throw new InvalidDataException("Expected one fixed or dynamic block per commit and no deltas.");
-    Console.WriteLine($"# {label} commits_fixed={blocks.Fixed} commits_dynamic={blocks.Dynamic} {Path.GetFileName(file)}");
-    FreshRange(root, label, ids, smoke ? 10 : 100, timeGit: false);
+    string? source = smoke ? null : Environment.GetEnvironmentVariable("LOKAD_GIT_RANGE_PACKS");
+    var ids = RangePacks.Prepare(Generate(fixture), sha256, layout, smoke, source);
+    FreshRange(fixture.DirectoryPath, label, ids, smoke ? 10 : 100, timeGit: false);
 }
 
 if (git && Include("commit-graph"))
