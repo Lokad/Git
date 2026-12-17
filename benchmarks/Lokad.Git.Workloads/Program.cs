@@ -1142,8 +1142,8 @@ void FreshRange(string root, string label, ObjectId[] ids, int take, bool timeGi
     byte[] GitRange() => GitCli.RunAsync(root, "-c", "core.commitGraph=true", "rev-list",
         $"{left}..{ids[^1]}").GetAwaiter().GetResult();
     if (timeGit) Run(label + "-git", GitRange, bytes => bytes.AsSpan().SequenceEqual(output));
-    else if (!GitRange().AsSpan().SequenceEqual(output))
-        throw new InvalidDataException("Unexpected range from the Git-generated pack.");
+    else if (git && !GitRange().AsSpan().SequenceEqual(output))
+        throw new InvalidDataException("Unexpected Git range.");
 
     var buffer = new ObjectId[take];
     Run(timeGit ? label + "-managed" : label, () =>
@@ -1153,6 +1153,18 @@ void FreshRange(string root, string label, ObjectId[] ids, int take, bool timeGi
             buffer[n++] = commit.Id;
         return n;
     }, n => n == buffer.Length && buffer.SequenceEqual(expected));
+}
+
+// Keep the answer fixed while increasing the excluded ancestry. Each
+// commit adds three objects. The middle two cases cross 65,535 objects.
+foreach (int depth in Workloads.RangeDepths)
+{
+    string label = $"range-depth-{depth}";
+    if (!(large || smoke) || !Include(label)) continue;
+    using var fixture = Empty();
+    int count = smoke ? 100 + 10 * (depth / 10000) : depth;
+    var ids = Generate(fixture).Graph(count, merges: true);
+    FreshRange(fixture.DirectoryPath, label, ids, smoke ? 10 : 100, timeGit: false);
 }
 
 foreach (string layout in RangePacks.Layouts)

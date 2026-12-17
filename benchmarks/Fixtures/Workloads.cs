@@ -49,14 +49,17 @@ internal sealed partial class Workloads(ReaderFixture fixture, bool sha256 = fal
         File.WriteAllText(Path.Combine(DirectoryPath, "refs", "heads", "main"), tip + "\n");
     }
 
+    internal static readonly int[] RangeDepths = [1000, 10000, 20000, 25000, 100000];
+
     internal ObjectId[] Graph(int count, bool merges)
     {
         var ids = ExtendGraph([], count, merges);
         var repo = Repository.Open(DirectoryPath);
         var expected = ids.Reverse();
+        int take = count > 100 ? 100 : 10;
         if (!repo.WalkHistory(ids[^1]).Select(c => c.Id).SequenceEqual(expected) ||
             !repo.WalkHistory(ids[^1], GitHistoryOrder.Topological).Select(c => c.Id).SequenceEqual(expected) ||
-            !repo.WalkRange(ids[^11], ids[^1]).Select(c => c.Id).SequenceEqual(expected.Take(10)) ||
+            !repo.WalkRange(ids[^(take + 1)], ids[^1]).Select(c => c.Id).SequenceEqual(expected.Take(take)) ||
             !repo.MergeBases(ids[^2], ids[^3]).SequenceEqual([ids[merges ? ^4 : ^3]]))
             throw new InvalidDataException("Unexpected history order, range or merge base.");
         return ids;

@@ -53,6 +53,12 @@ internal static partial class LibGit2Comparison
             yield return new("refs", layout, layout, Query.EndpointPair);
         }
 
+        foreach (int depth in Workloads.RangeDepths)
+        {
+            if (depth == 10000) continue; // Also measured with the full graph below.
+            string layout = $"merge{depth}";
+            yield return new("graph", layout, layout, Query.Range, true);
+        }
         foreach (var layout in new[] { "linear10000", "merge10000" })
         {
             yield return new("graph", layout, layout, Query.History, true, Capacity: 200000);
@@ -155,7 +161,9 @@ internal static partial class LibGit2Comparison
                             }
                             else
                             {
-                                var commits = workloads.Graph(10000, group.Key == "merge10000");
+                                bool merges = group.Key.StartsWith("merge", StringComparison.Ordinal);
+                                int count = merges ? int.Parse(group.Key.AsSpan("merge".Length)) : 10000;
+                                var commits = workloads.Graph(count, merges);
                                 Check(workloads.DirectoryPath, commits[^1], commits[^101]);
                             }
                         }

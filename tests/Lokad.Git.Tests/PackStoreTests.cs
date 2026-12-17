@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
@@ -193,6 +194,61 @@ public sealed class PackStoreTests : IDisposable
         Assert.Equal(length - (sha256 ? 32 : 20), offset);
         Assert.Throws<InvalidDataException>(() => index.GetEntry(-1, length));
         Assert.Throws<InvalidDataException>(() => index.GetEntry(length, length));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ReverseLookupBeyondSixteenBitsChecksTheExactOffset(bool sha256)
+    {
+        // Generate only the index. All two-byte name prefixes occur once.
+        // Reverse physical order, use unaligned starts and leave empty blocks.
+        const int count = 65536, names = 8 + 4 * 256;
+        int width = sha256 ? 32 : 20;
+        var format = sha256 ? GitObjectFormat.Sha256 : GitObjectFormat.Sha1;
+        int offsets = names + count * (width + 4);
+        byte[] data = new byte[offsets + count * 4 + 2 * width];
+        void Write(int p, int n) => BinaryPrimitives.WriteInt32BigEndian(data.AsSpan(p), n);
+        Write(0, unchecked((int)0xff744f63));
+        Write(4, 2);
+        for (int i = 0; i < 256; i++) Write(8 + i * 4, (i + 1) * 256);
+        static int Start(int i) => 12 + i * 19 + (i / 100) * 512;
+        for (int i = 0; i < count; i++)
+        {
+            BinaryPrimitives.WriteUInt16BigEndian(data.AsSpan(names + i * width), (ushort)i);
+            Write(offsets + 4 * i, Start(count - 1 - i));
+        }
+        PackIndex Load()
+        {
+            if (sha256) SHA256.HashData(data.AsSpan(..^width), data.AsSpan(^width));
+            else SHA1.HashData(data.AsSpan(..^width), data.AsSpan(^width));
+            string path = Path.Combine(_objects.FullName, "test.idx");
+            File.WriteAllBytes(path, data);
+            using var file = File.OpenHandle(path);
+            return new PackIndex(file, format, data.Length + count * 12, default);
+        }
+
+        long length = Start(count) + width;
+        var index = Load();
+        Assert.True(index.Size < data.Length + count * 12);
+        for (int i = 0; i < count; i++)
+        {
+            var (id, end) = index.GetEntry(Start(i), length);
+            Assert.Equal(new ObjectId(data.AsSpan(names + (count - 1 - i) * width, width)), id);
+            Assert.Equal(Start(i + 1), end);
+        }
+        foreach (long offset in new long[] { -1, 0, 11, 13, 16, Start(100) - 260, Start(count - 1) + 1, long.MaxValue })
+            Assert.Throws<InvalidDataException>(() => index.GetEntry(offset, length));
+
+        // Two starts in the same eight-byte bucket require an exact sort.
+        // Identical offsets and an invalid first entry must still fail.
+        Write(offsets + 4 * (count - 2), 13);
+        Assert.Equal(13, Load().GetEntry(12, length).End);
+        Write(offsets + 4 * (count - 2), 12);
+        Assert.Throws<InvalidDataException>(Load);
+        Write(offsets + 4 * (count - 2), Start(1));
+        Write(offsets + 4 * (count - 1), 13);
+        Assert.Throws<InvalidDataException>(Load);
     }
 
     [Fact]

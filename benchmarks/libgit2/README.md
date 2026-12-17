@@ -127,6 +127,10 @@ missing-path outcomes. A successful empty diff has zero output bytes.
   (200,000 output bytes), the last 100 by two-dot range and a topological
   walk with time as the tiebreaker. Lokad.Git returns decoded commits while
   revwalk yields IDs. Keep this separate from the object API `Walk`.
+  Use `--suite graph --filter 'merge*-Range-fresh'` for the same 100-result
+  range on 1,000, 10,000, 20,000, 25,000 and 100,000 commits. Each commit
+  adds a tree and a blob. The middle two large packs have 60,000 and
+  75,000 objects, on either side of the 16-bit pack ordinal limit.
 - `trees` checks first, middle and last reads from fresh opens, a warm
   miss and 3,000 shuffled distinct paths among 10,000 files. This exceeds
   the reader's 2,048-entry path limit. Compare an equal root with 100

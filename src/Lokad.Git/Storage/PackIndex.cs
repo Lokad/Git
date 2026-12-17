@@ -1,5 +1,6 @@
 using System.Buffers;
 using System.Buffers.Binary;
+using System.Numerics;
 using System.Security.Cryptography;
 using Microsoft.Win32.SafeHandles;
 
@@ -16,10 +17,12 @@ internal sealed class PackIndex
     private readonly int _count;
     private readonly long _last;
     private readonly ushort[]? _slots;
+    private readonly (uint Starts, int First)[]? _blocks;
     private readonly long[] _offsets = [];
     private readonly int[] _ordinals = [];
 
-    internal long Size => _data.Length + _positions.Length + 12L * _ordinals.Length + 2L * (_slots?.Length ?? 0);
+    internal long Size => _data.Length + _positions.Length + 8L * _offsets.Length + 4L * _ordinals.Length
+        + 2L * (_slots?.Length ?? 0) + 8L * (_blocks?.Length ?? 0);
     internal DateTime LastWriteTimeUtc { get; }
     internal int IndexLength { get; }
 
@@ -66,6 +69,22 @@ internal sealed class PackIndex
             return;
         }
 
+        // Above the 16-bit ordinal limit, rank the entry starts in
+        // physical pack order without sorting every offset.
+        if (count > ushort.MaxValue && largeBytes == 0 && TryBuildBlocks(token, out _last) is { } blocks)
+        {
+            _blocks = blocks;
+            _ordinals = new int[_count];
+            for (int i = 0; i < _count; i++)
+            {
+                if ((i & 4095) == 0) token.ThrowIfCancellationRequested();
+                _ordinals[Rank(blocks, (int)Offset(i))] = i;
+            }
+            if (Offset(_ordinals[0]) != 12)
+                throw new InvalidDataException("Invalid initial pack offset.");
+            return;
+        }
+
         _offsets = new long[count];
         _ordinals = new int[count];
         for (int i = 0; i < count; i++)
@@ -97,6 +116,45 @@ internal sealed class PackIndex
         if (slots[0] == 0 || Offset(slots[0] - 1) != 12)
             throw new InvalidDataException("Invalid initial pack offset.");
         return slots;
+    }
+
+    // One bit per eight bytes. Each 256-byte block also records how many
+    // starts precede it. With at most one block per object, this map and
+    // its ordinal array fit the same byte budget as the sorted fallback.
+    private (uint Starts, int First)[]? TryBuildBlocks(CancellationToken token, out long last)
+    {
+        last = 0;
+        for (int i = 0; i < _count; i++)
+        {
+            if ((i & 4095) == 0) token.ThrowIfCancellationRequested();
+            last = Math.Max(last, Offset(i));
+        }
+        int count = (int)(last >> 8) + 1;
+        if (count > _count) return null;
+        var blocks = new (uint Starts, int First)[count];
+        for (int i = 0; i < _count; i++)
+        {
+            if ((i & 4095) == 0) token.ThrowIfCancellationRequested();
+            int offset = (int)Offset(i);
+            ref uint starts = ref blocks[offset >> 8].Starts;
+            uint bit = 1u << ((offset >> 3) & 31);
+            if ((starts & bit) != 0) return null;
+            starts |= bit;
+        }
+        int preceding = 0;
+        for (int i = 0; i < blocks.Length; i++)
+        {
+            blocks[i].First = preceding;
+            preceding += BitOperations.PopCount(blocks[i].Starts);
+        }
+        return blocks;
+    }
+
+    private static int Rank((uint Starts, int First)[] blocks, int offset)
+    {
+        var block = blocks[offset >> 8];
+        uint lower = (1u << ((offset >> 3) & 31)) - 1;
+        return block.First + BitOperations.PopCount(block.Starts & lower);
     }
 
     private void ValidateNames(CancellationToken token)
@@ -254,6 +312,17 @@ internal sealed class PackIndex
             var rest = slots.AsSpan((int)bucket + 1);
             int next = rest.IndexOfAnyExcept((ushort)0);
             return (new ObjectId(Name(ordinal)), next < 0 ? packLength - _hashSize : Offset(rest[next] - 1));
+        }
+        if (_blocks is { } blocks)
+        {
+            if ((ulong)start > (ulong)_last)
+                throw new InvalidDataException("Delta base is not an indexed object.");
+            int rank = Rank(blocks, (int)start);
+            int ordinal = _ordinals[rank];
+            // A gap and an interior byte can have the rank of a real entry.
+            if (Offset(ordinal) != start)
+                throw new InvalidDataException("Delta base is not an indexed object.");
+            return (new ObjectId(Name(ordinal)), rank + 1 < _count ? Offset(_ordinals[rank + 1]) : packLength - _hashSize);
         }
         int index = Array.BinarySearch(_offsets, start);
         if (index < 0) throw new InvalidDataException("Delta base is not an indexed object.");
