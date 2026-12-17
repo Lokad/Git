@@ -189,13 +189,27 @@ Allocation is measured on the calling thread in the first process.
 | `checkout-4096` | 36.45 | 36.38 | 18,581,912 |
 | `checkout-dirty` | 21.32 | 19.94 | 348,320 |
 | `write-refs` | 20.97 | 19.86 | 98,944 |
+| `fetch-first` | 21.37 | 21.41 | 243,856 |
+| `fetch-noop` | 0.59 | 0.58 | 142,568 |
+| `fetch-incremental` | 15.36 | 15.10 | 238,032 |
 
 The clones copy three commits into a new pack. The checkout sizes count
 tracked files, with one content or executable-bit change every 100 paths.
 Dirty reuse resets a tracked edit, removes an ignored build directory and
 checks out the other commit. The ref update changes two refs and writes
 three reflogs. These operations include verification and disk flushes.
-Run the managed scenarios with `--large --samples 11 --filter 'write-*,clone-*,checkout-*'`.
+The local mirror receives a 1,377-byte pack on first fetch, no pack when
+unchanged and about 222 bytes per forced update adding one commit.
+Run with `--large --samples 11 --filter 'write-*,clone-*,checkout-*'` and
+`--samples 11 --filter 'fetch-first,fetch-noop,fetch-incremental'`.
+
+With two CPUs, one reader resolved `main` 128 times per update over 100
+updates (`--samples 100 --filter fetch-reader`). On .NET 11 with SHA-1,
+the 12,800 reads took 17.6 µs at the median, 22.0 µs at p95 and 27.2 µs at
+p99. Median allocation was 3,664 B. The process held 56 handles at both
+endpoints. Its live managed heap after collection grew from 400,016 B to
+606,032 B, including the fixture and caches. Every read returned the old
+or new commit and every post-fetch check returned the new one.
 
 ### Optional Git indexes
 
