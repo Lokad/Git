@@ -43,10 +43,15 @@ public sealed partial class Repository
     private sealed record Transition(GitIntegrationStatus Status, ObjectId Head, MergeSnapshot Snapshot,
         IntegrationState? Pending = null, byte[]? Message = null);
 
+    private bool TableMarker(string name) => ReferenceStorage == GitReferenceStorage.Reftable && name != "MERGE_HEAD";
+
+    internal string? ReadMarker(string name) => TableMarker(name) ? _refs.Root(name)?.Id?.ToString() :
+        MetadataFile.Read(Path.Combine(GitDirectory, name))?.TrimEnd('\n');
+
     private void CheckNoIntegration()
     {
         foreach (var name in IntegrationState.Markers.Append(IntegrationState.FileName))
-            if (File.Exists(Path.Combine(GitDirectory, name)))
+            if (File.Exists(Path.Combine(GitDirectory, name)) || _refs.Root(name) != null)
                 throw new InvalidOperationException("Continue or abort the integration in progress first.");
         if (new[] { "rebase-merge", "rebase-apply", "sequencer" }.Any(name => Directory.Exists(Path.Combine(GitDirectory, name))))
             throw new InvalidOperationException("Another Git operation is in progress.");
@@ -100,26 +105,31 @@ public sealed partial class Repository
         using var changes = new WorktreeChanges(repo, paths, token);
         changes.PrepareFiles(staged, next, abort);
         files.Stage(IndexPath, stream => WorktreeIndex.Write(stream, Format, plan.Snapshot.Index, token), token);
-        if (start != null) SaveOriginalHead(files, head, token);
+        var updates = HeadUpdates(head, plan.Head);
+        if (start != null) repo.SaveOriginalHead(files, updates, head, token);
         if ((stopped ?? plan.Pending) is { } state)
         {
             string marker = Path.Combine(GitDirectory, state.Marker);
-            files.Reserve(marker);
+            bool inTable = repo.TableMarker(state.Marker);
+            if (inTable)
+                updates.Add(new(state.Marker, stopped == null ? null : new(stopped.Source),
+                    plan.Pending == null ? null : new(plan.Pending.Source)));
+            else files.Reserve(marker);
             files.Reserve(messagePath);
             if (plan.Pending is { } pending)
             {
                 files.Stage(statePath, s => pending.Write(s, token), token);
-                files.Stage(marker, s => s.Write(HeaderEncoding.GetBytes(pending.Source + "\n")), token);
+                if (!inTable) files.Stage(marker, s => s.Write(HeaderEncoding.GetBytes(pending.Source + "\n")), token);
                 files.Stage(messagePath, s => s.Write(plan.Message!), token);
             }
             else
             {
                 files.Stage(statePath, null, token);
-                files.Stage(marker, null, token);
+                if (!inTable) files.Stage(marker, null, token);
                 files.Stage(messagePath, null, token);
             }
         }
-        repo._refs.StageUpdates(files, repo, HeadUpdates(head, plan.Head), actor, $"integrate: {plan.Head}", token);
+        repo._refs.StageUpdates(files, repo, updates, actor, $"integrate: {plan.Head}", token, allowRootRefs: true);
         var changed = new List<GitPath>();
         try
         {

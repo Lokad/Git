@@ -52,7 +52,7 @@ public sealed class ConfigTests
     [Theory]
     [InlineData("2", "")]
     [InlineData("1", "unknown = enabled")]
-    [InlineData("1", "refStorage = reftable")]
+    [InlineData("1", "refStorage = unknown")]
     [InlineData("1", "objectFormat = sha512")]
     [InlineData("1", "compatObjectFormat = sha256")]
     [InlineData("0", "objectFormat = sha256")]

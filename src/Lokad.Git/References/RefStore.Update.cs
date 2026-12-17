@@ -16,7 +16,7 @@ internal sealed partial class RefStore
 
     internal void StageUpdates(ReferenceFiles transaction, Repository repo, IReadOnlyList<GitReferenceUpdate> changes,
         GitIdentity? actor, string message, CancellationToken token, IReadOnlySet<ObjectId>? boundaries = null,
-        (string From, string To)? rename = null)
+        (string From, string To)? rename = null, bool allowRootRefs = false)
     {
         token.ThrowIfCancellationRequested();
         string? logSuffix = actor == null ? null : ReflogSuffix(actor, message);
@@ -25,23 +25,30 @@ internal sealed partial class RefStore
         {
             token.ThrowIfCancellationRequested();
             ArgumentNullException.ThrowIfNull(update);
-            CheckUpdate(update);
+            if (!allowRootRefs || _common == null || update.Name != "ORIG_HEAD" &&
+                !IntegrationState.Markers.Contains(update.Name))
+                CheckUpdate(update);
             if (!updates.TryAdd(update.Name, update))
                 throw new ArgumentException("Duplicate reference update.", nameof(changes));
         }
         if (updates.Count == 0) return;
 
-        transaction.Reserve(_packedPath);
+        var common = _common?.Lock(transaction, token);
+        var local = _private?.Lock(transaction, token);
+        if (common == null) transaction.Reserve(_packedPath);
         var files = new Files(this, token);
-        var packed = files.Packed;
+        var packed = common == null ? files.Packed : Combine(common.Table.Refs, local?.Table.Refs);
         CheckHierarchy(packed.Keys, updates, token);
         var paths = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (string name in updates.Keys.Order(StringComparer.Ordinal))
+        if (common == null)
         {
-            token.ThrowIfCancellationRequested();
-            string path = Destination(name, log: false);
-            transaction.Reserve(path);
-            paths.Add(name, path);
+            foreach (string name in updates.Keys.Order(StringComparer.Ordinal))
+            {
+                token.ThrowIfCancellationRequested();
+                string path = Destination(name, log: false);
+                transaction.Reserve(path);
+                paths.Add(name, path);
+            }
         }
 
         foreach (var update in updates.Values)
@@ -64,7 +71,7 @@ internal sealed partial class RefStore
         // this worktree. A different worktree owns its own HEAD and log.
         if (!logs.ContainsKey("HEAD") && updates.Keys.Any(n => n.StartsWith("refs/heads/", StringComparison.Ordinal)))
         {
-            transaction.Reserve(Destination("HEAD", log: false));
+            if (common == null) transaction.Reserve(Destination("HEAD", log: false));
             var oldHead = ResolveId("HEAD", planned: false);
             var newHead = ResolveId("HEAD", planned: true);
             if (oldHead != newHead) logs.Add("HEAD", (oldHead, newHead));
@@ -79,12 +86,37 @@ internal sealed partial class RefStore
                 && targets[id] != GitObjectKind.Commit)
                 throw new InvalidOperationException("Branches and HEAD must point to commits.");
             bool deleting = updates.TryGetValue(name, out var update) && update.Value == null;
-            if (logSuffix != null)
+            if (common == null && logSuffix != null)
             {
                 string? previous = rename is { } move && move.To == name ? move.From : null;
                 StageLog(transaction, name, previous == null ? value.Old : value.New, value.New,
                     deleting, logSuffix, token, previous);
             }
+        }
+
+        if (common != null)
+        {
+            foreach (var update in updates.Values)
+            {
+                if (update.Expected == update.Value) continue;
+                var value = update.Value;
+                ObjectId? peeled = value?.Id is { } id && targets[id] == GitObjectKind.Tag ?
+                    repo.Peel(id, null, token) : null;
+                Owner(update.Name).Batch.Refs.Add(update.Name, value == null ? null :
+                    new(update.Name, value.Id, value.SymbolicTarget, peeled));
+            }
+            if (actor != null)
+                foreach (var (name, value) in logs)
+                {
+                    bool deleting = updates.TryGetValue(name, out var update) && update.Value == null;
+                    string? previous = rename is { } move && move.To == name ? move.From : null;
+                    StageTableLog(Owner(name), name, value.Old, value.New, deleting, actor, message, previous, token);
+                }
+            common.Stage();
+            local?.Stage();
+            return;
+
+            ReftableStack.Edit Owner(string name) => local != null && new RefName(name).IsPrivate ? local : common;
         }
 
         // As with git update-ref, new loose values shadow packed entries.
@@ -106,6 +138,7 @@ internal sealed partial class RefStore
         }
         GitReferenceValue? Current(string name)
         {
+            if (common != null) return packed.GetValueOrDefault(name)?.Value;
             var key = new RefName(name);
             if (files.ReadLoose(key) is { } text)
                 return text.StartsWith("ref:", StringComparison.Ordinal) ?
@@ -157,7 +190,7 @@ internal sealed partial class RefStore
         foreach (var name in names)
         {
             token.ThrowIfCancellationRequested();
-            if (name == "HEAD") continue;
+            if (!name.StartsWith("refs/", StringComparison.Ordinal)) continue;
             for (int i = name.IndexOf('/', 5); i > 0; i = name.IndexOf('/', i + 1))
                 if (names.Contains(name[..i])) throw new InvalidOperationException("Conflicting reference names.");
         }
@@ -209,15 +242,43 @@ internal sealed partial class RefStore
         return $"{actor.Format()}\t{message}\n";
     }
 
-    private void StageLog(ReferenceFiles transaction, string name, ObjectId? oldId, ObjectId? newId,
-        bool deleting, string suffix, CancellationToken token, string? previous)
+    private bool CreateLog(string name)
     {
         var setting = _layout.Configuration.LastOrDefault(e =>
             e is { Section: "core", Subsection: null, Name: "logallrefupdates" });
         bool always = string.Equals(setting?.Value, "always", StringComparison.OrdinalIgnoreCase);
         bool auto = always || (setting == null ? !_layout.IsBare : RepositoryLayout.Boolean(setting.Value));
-        bool create = always || auto && (name == "HEAD" || name.StartsWith("refs/heads/", StringComparison.Ordinal)
+        return always || auto && (name == "HEAD" || name.StartsWith("refs/heads/", StringComparison.Ordinal)
             || name.StartsWith("refs/remotes/", StringComparison.Ordinal) || name.StartsWith("refs/notes/", StringComparison.Ordinal));
+    }
+
+    private void StageTableLog(ReftableStack.Edit edit, string name, ObjectId? old, ObjectId? next,
+        bool deleting, GitIdentity actor, string message, string? previous, CancellationToken token)
+    {
+        var table = edit.Table;
+        var logs = edit.Batch.Logs;
+        bool create = CreateLog(name);
+        if (deleting || previous != null || !create)
+        {
+            foreach (var (key, entry) in table.Logs)
+            {
+                token.ThrowIfCancellationRequested();
+                if (previous != null && key.Name == name) throw new IOException("Destination reflog already exists.");
+                if (key.Name != (previous ?? name)) continue;
+                create = true;
+                if (deleting) logs[key] = null;
+                else if (previous != null) logs[new(name, key.Index)] = entry;
+                else break;
+            }
+        }
+        if (!deleting && create && (old != null || next != null))
+            logs[new(name, checked(table.Max + 1))] = Reftable.Entry(previous == null ? old : next, next, actor, message);
+    }
+
+    private void StageLog(ReferenceFiles transaction, string name, ObjectId? oldId, ObjectId? newId,
+        bool deleting, string suffix, CancellationToken token, string? previous)
+    {
+        bool create = CreateLog(name);
         var root = new RefName(name).IsPrivate ? _layout.GitDirectory : _layout.CommonDirectory;
         if ((!create || deleting) && !File.Exists(Path.Combine(root, "logs", previous ?? name))) return;
         var path = Destination(name, log: true);

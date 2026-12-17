@@ -7,6 +7,7 @@ foreach (bool sha256 in new[] { false, true })
     var destination = Repository.Init(Path.Combine(fixture.DirectoryPath, "new"), new()
     {
         Format = sha256 ? GitObjectFormat.Sha256 : GitObjectFormat.Sha1,
+        ReferenceStorage = GitReferenceStorage.Reftable,
         InitialBranch = "trunk"
     });
     destination.AddRemote("origin", "file:///local");
@@ -24,7 +25,8 @@ foreach (bool sha256 in new[] { false, true })
     destination.UpdateReferences([
         new("refs/heads/trunk", null, value), new("refs/remotes/origin/trunk", null, value)
     ], actor, "initialize");
-    if (destination.ResolveCommit("HEAD") != value.Id || destination.ResolveCommit("@{u}") != value.Id)
+    if (Repository.Open(destination.GitDirectory).ReferenceStorage != GitReferenceStorage.Reftable ||
+        destination.ResolveCommit("HEAD") != value.Id || destination.ResolveCommit("@{u}") != value.Id)
         throw new InvalidOperationException("The packaged reference transaction failed.");
     var repository = Repository.Open(fixture.DirectoryPath);
     Verify();

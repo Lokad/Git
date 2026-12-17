@@ -4,7 +4,7 @@ namespace Lokad.Git;
 /// <param name="Name">Full reference name, or HEAD.</param>
 /// <param name="Id">Direct object ID after following symbolic references, or null for a dangling symbolic reference such as unborn HEAD.</param>
 /// <param name="SymbolicTarget">First symbolic target name, if any.</param>
-/// <param name="PeeledId">Peeled ID recorded by packed-refs, when present.</param>
+/// <param name="PeeledId">Peeled ID recorded in reference storage, when present.</param>
 public sealed record GitReference(string Name, ObjectId? Id, string? SymbolicTarget = null, ObjectId? PeeledId = null)
 {
     /// <summary>The stored value for use as a conditional update's expected value.</summary>
@@ -14,7 +14,7 @@ public sealed record GitReference(string Name, ObjectId? Id, string? SymbolicTar
 
 internal readonly record struct RefName(string Value)
 {
-    internal bool IsPrivate => Value == "HEAD" ||
+    internal bool IsPrivate => !Value.Contains('/') ||
         Value.StartsWith("refs/worktree/", StringComparison.Ordinal) ||
         Value.StartsWith("refs/bisect/", StringComparison.Ordinal) ||
         Value.StartsWith("refs/rewritten/", StringComparison.Ordinal);

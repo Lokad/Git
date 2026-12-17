@@ -46,14 +46,21 @@ public sealed partial class Repository
         }
         else if (repo.ReadIndex(token).Any(e => e.Stage != 0))
             throw new InvalidOperationException("Resolve conflicts before a soft reset.");
-        SaveOriginalHead(transaction, head, token);
-        repo._refs.StageUpdates(transaction, repo, HeadUpdates(head, target), committer,
-            $"reset: moving to {target}", token);
+        var updates = HeadUpdates(head, target);
+        repo.SaveOriginalHead(transaction, updates, head, token);
+        repo._refs.StageUpdates(transaction, repo, updates, committer,
+            $"reset: moving to {target}", token, allowRootRefs: true);
         transaction.Publish(token);
     }
 
-    private void SaveOriginalHead(ReferenceFiles transaction, GitReference head, CancellationToken token)
+    private void SaveOriginalHead(ReferenceFiles transaction, List<GitReferenceUpdate> updates, GitReference head,
+        CancellationToken token)
     {
+        if (ReferenceStorage == GitReferenceStorage.Reftable)
+        {
+            updates.Add(new("ORIG_HEAD", _refs.Root("ORIG_HEAD")?.Value, head.Id is { } original ? new(original) : null));
+            return;
+        }
         string path = Path.Combine(GitDirectory, "ORIG_HEAD");
         transaction.Reserve(path);
         transaction.Stage(path, head.Id is { } id ? s => s.Write(WorktreePaths.Utf8.GetBytes($"{id}\n")) : null, token);
@@ -94,7 +101,7 @@ public sealed partial class Repository
         if (reset is { } exact)
         {
             target = exact;
-            SaveOriginalHead(transaction, head, token);
+            repo.SaveOriginalHead(transaction, updates, head, token);
         }
         else
         {
@@ -125,7 +132,7 @@ public sealed partial class Repository
         var next = plan.Prepare(head.Id, target, entries, reset.HasValue);
         transaction.Stage(indexPath, stream => WorktreeIndex.Write(stream, Format, next, token), token);
         repo._refs.StageUpdates(transaction, repo, updates, committer,
-            reset.HasValue ? $"reset: moving to {target}" : $"checkout: moving to {revision}", token);
+            reset.HasValue ? $"reset: moving to {target}" : $"checkout: moving to {revision}", token, allowRootRefs: true);
         var changed = new List<GitPath>();
         try
         {
@@ -147,8 +154,15 @@ public sealed partial class Repository
         void Check(string dir)
         {
             token.ThrowIfCancellationRequested();
-            string? head = MetadataFile.Read(Path.Combine(dir, "HEAD"), 8192);
-            if (head?.StartsWith("ref:", StringComparison.Ordinal) == true && head[4..].Trim() == branch)
+            string? target;
+            if (ReferenceStorage == GitReferenceStorage.Reftable)
+                target = new ReftableStack(dir, Format).References(token).GetValueOrDefault("HEAD")?.SymbolicTarget;
+            else
+            {
+                string? head = MetadataFile.Read(Path.Combine(dir, "HEAD"), 8192);
+                target = head?.StartsWith("ref:", StringComparison.Ordinal) == true ? head[4..].Trim() : null;
+            }
+            if (target == branch)
                 throw new InvalidOperationException("The selected branch is checked out in another working tree.");
         }
     }

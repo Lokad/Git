@@ -7,12 +7,30 @@ internal sealed partial class RefStore
 
     private readonly RepositoryLayout _layout;
     private readonly string _packedPath;
+    private readonly ReftableStack? _common, _private;
     private volatile string[]? _directories;
 
     internal RefStore(RepositoryLayout layout)
     {
         _layout = layout;
         _packedPath = Path.Combine(layout.CommonDirectory, "packed-refs");
+        if (layout.ReferenceStorage == GitReferenceStorage.Reftable)
+        {
+            _common = new(layout.CommonDirectory, layout.Format);
+            if (layout.GitDirectory != layout.CommonDirectory) _private = new(layout.GitDirectory, layout.Format);
+        }
+    }
+
+    private static Dictionary<string, GitReference> Combine(Dictionary<string, GitReference> common,
+        Dictionary<string, GitReference>? local)
+    {
+        if (local == null) return common;
+        var combined = new Dictionary<string, GitReference>(StringComparer.Ordinal);
+        foreach (var pair in common)
+            if (!new RefName(pair.Key).IsPrivate) combined.Add(pair.Key, pair.Value);
+        foreach (var pair in local)
+            if (new RefName(pair.Key).IsPrivate) combined.Add(pair.Key, pair.Value);
+        return combined;
     }
 
     internal void CheckHistoryOverrides()
@@ -25,6 +43,23 @@ internal sealed partial class RefStore
                 .Any(path => ObjectId.TryParse(Path.GetFileName(path), out _))) ||
             new Files(this).Packed.Keys.Any(name => name.StartsWith("refs/replace/", StringComparison.Ordinal)))
             throw new NotSupportedException("Replacement objects are unsupported.");
+    }
+
+    internal GitReference? Root(string name) =>
+        (_private ?? _common)?.References(default).GetValueOrDefault(name);
+
+    internal void ProtectRoots(ReferenceFiles files, HashSet<ObjectId> roots, CancellationToken token)
+    {
+        if ((_private ?? _common) is not { } stack) return;
+        var table = stack.Lock(files, token).Table;
+        foreach (var reference in table.Refs.Values)
+            if (reference.Id.HasValue) roots.Add(reference.Id.Value);
+        foreach (var entry in table.Logs.Values)
+        {
+            token.ThrowIfCancellationRequested();
+            if (entry.Old.HasValue) roots.Add(entry.Old.Value);
+            if (entry.New.HasValue) roots.Add(entry.New.Value);
+        }
     }
 
     internal GitReference? Resolve(string name)
@@ -63,18 +98,21 @@ internal sealed partial class RefStore
         cancellationToken.ThrowIfCancellationRequested();
         var files = new Files(this, cancellationToken);
         var names = new SortedSet<string>(Comparer<string>.Create(CompareNames));
-        bool linked = _layout.GitDirectory != _layout.CommonDirectory;
-        files.AddLooseNames(names, _layout.CommonDirectory, linked ? false : null);
-        if (linked)
-            files.AddLooseNames(names, _layout.GitDirectory, true);
-        // Once pack-refs replaces the packed table it can prune all loose names it
-        // covered. Retain the loose values before opening that table, including
-        // symbolic targets that may be resolved after the first yield.
-        files.SnapshotLoose(names);
+        if (_common == null)
+        {
+            bool linked = _layout.GitDirectory != _layout.CommonDirectory;
+            files.AddLooseNames(names, _layout.CommonDirectory, linked ? false : null);
+            if (linked)
+                files.AddLooseNames(names, _layout.GitDirectory, true);
+            // Once pack-refs replaces the packed table it can prune all loose names it
+            // covered. Retain the loose values before opening that table, including
+            // symbolic targets that may be resolved after the first yield.
+            files.SnapshotLoose(names);
+        }
         foreach (var name in files.Packed.Keys)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            names.Add(name);
+            if (name.StartsWith("refs/", StringComparison.Ordinal)) names.Add(name);
         }
         foreach (var name in names)
         {
@@ -148,7 +186,7 @@ internal sealed partial class RefStore
             var (name, target, firstTarget, loose) = candidate;
             if (loose is not null)
                 return new GitReference(name.Value, ParseId(loose, store._layout.Format), firstTarget);
-            if (target.IsPrivate || !Packed.TryGetValue(target.Value, out var packed))
+            if (store._common == null && target.IsPrivate || !Packed.TryGetValue(target.Value, out var packed))
                 return firstTarget is null ? null : new GitReference(name.Value, null, firstTarget);
             return firstTarget is null ? packed : new GitReference(name.Value, packed.Id, firstTarget, packed.PeeledId);
         }
@@ -205,7 +243,7 @@ internal sealed partial class RefStore
             if (name == "@") name = "HEAD";
             if (!RefName.IsValid(name))
                 throw new ArgumentException("Invalid reference name.", nameof(name));
-            if (name is "FETCH_HEAD" or "ORIG_HEAD")
+            if (name == "FETCH_HEAD" || name == "ORIG_HEAD" && store._common == null)
             {
                 var path = Path.Combine(store._layout.GitDirectory, name);
                 var lines = MetadataFile.Read(path, MaxTableBytes);
@@ -215,11 +253,23 @@ internal sealed partial class RefStore
                 candidates[0] = new(key, key, null, end < 0 ? lines : lines[..end]);
                 return candidates[..1];
             }
-            if (name == "HEAD" || name.StartsWith("refs/", StringComparison.Ordinal))
+            if (name is "HEAD" or "ORIG_HEAD" || name.StartsWith("refs/", StringComparison.Ordinal))
             {
                 var full = new RefName(name);
                 candidates[0] = Follow(full, ReadLoose(full));
                 return candidates[..1];
+            }
+
+            if (store._common != null)
+            {
+                for (int i = 0; i < Prefixes.Length; i++)
+                {
+                    var full = new RefName(Prefixes[i] + name);
+                    candidates[i] = Follow(full, ReadLoose(full));
+                }
+                var remoteHead = new RefName(candidates[^2].Name.Value + "/HEAD");
+                candidates[^1] = Follow(remoteHead, ReadLoose(remoteHead));
+                return candidates;
             }
 
             // Only path strings survive the operation. Probe each directory
@@ -271,6 +321,8 @@ internal sealed partial class RefStore
 
         internal string? ReadLoose(RefName name)
         {
+            if (store._common != null)
+                return Packed.GetValueOrDefault(name.Value)?.SymbolicTarget is { } target ? "ref: " + target : null;
             if (_loose is not null)
                 return _loose.GetValueOrDefault(name.Value);
             return ReadUnder(name.IsPrivate ? store._layout.GitDirectory : store._layout.CommonDirectory, name.Value, out _);
@@ -352,6 +404,8 @@ internal sealed partial class RefStore
 
         private Dictionary<string, GitReference> ReadPacked()
         {
+            if (store._common != null)
+                return Combine(store._common.References(token), store._private?.References(token));
             var path = store._packedPath;
             // On Linux readlink checks for a link without querying the file's
             // permissions. The open handles a concurrently removed table.

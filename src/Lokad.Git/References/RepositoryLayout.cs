@@ -9,6 +9,7 @@ internal sealed class RepositoryLayout
     internal string? WorkingDirectory { get; }
     internal bool IsBare { get; }
     internal GitObjectFormat Format { get; }
+    internal GitReferenceStorage ReferenceStorage { get; }
     private volatile IReadOnlyList<GitConfigEntry> _configuration;
     internal IReadOnlyList<GitConfigEntry> Configuration => _configuration;
     private readonly RepositoryOptions? _options;
@@ -59,7 +60,8 @@ internal sealed class RepositoryLayout
     internal RepositoryLayout PreviewConfig(string stagedConfig)
     {
         var next = new RepositoryLayout(GitDirectory, WorkingDirectory, _options, stagedConfig: stagedConfig);
-        if (next.CommonDirectory != CommonDirectory || next.Format != Format || next.IsBare != IsBare ||
+        if (next.CommonDirectory != CommonDirectory || next.Format != Format ||
+            next.ReferenceStorage != ReferenceStorage || next.IsBare != IsBare ||
             next.WorkingDirectory != WorkingDirectory)
             throw new InvalidOperationException("Repository layout changed during configuration editing.");
         return next;
@@ -99,7 +101,8 @@ internal sealed class RepositoryLayout
             config.Read(_options.GlobalConfigPath);
         }
         var local = config.Read(stagedConfig ?? Path.Combine(CommonDirectory, "config"));
-        Format = ReadFormat(local, out var worktreeConfig);
+        Format = ReadFormat(local, out var worktreeConfig, out var storage);
+        ReferenceStorage = storage;
         bool checkObjects = !discovered || common is not null;
         if ((checkObjects && !Directory.Exists(Path.Combine(CommonDirectory, "objects"))) ||
             !Directory.Exists(Path.Combine(CommonDirectory, "refs")))
@@ -144,7 +147,8 @@ internal sealed class RepositoryLayout
         _ => throw new InvalidDataException("Expected a boolean setting.")
     };
 
-    private static GitObjectFormat ReadFormat(List<GitConfigEntry> local, out bool worktreeConfig)
+    private static GitObjectFormat ReadFormat(List<GitConfigEntry> local, out bool worktreeConfig,
+        out GitReferenceStorage storage)
     {
         var version = 0;
         if (Core(local, "repositoryformatversion") is { } entry &&
@@ -153,6 +157,7 @@ internal sealed class RepositoryLayout
         if (version is not (0 or 1))
             throw new NotSupportedException("Unsupported repository format version.");
 
+        storage = GitReferenceStorage.Files;
         worktreeConfig = false;
         var format = GitObjectFormat.Sha1;
         foreach (var e in local)
@@ -184,8 +189,16 @@ internal sealed class RepositoryLayout
                 case "relativeworktrees" when version == 1:
                     _ = Boolean(e.Value);
                     break;
+                case "refstorage" when version == 1:
+                    storage = e.Value switch
+                    {
+                        "files" => GitReferenceStorage.Files,
+                        "reftable" => GitReferenceStorage.Reftable,
+                        _ => throw new NotSupportedException("Unsupported reference storage format.")
+                    };
+                    break;
                 case "noop-v1" when version == 1:
-                case "refstorage" or "objectstorage" when version == 1 && e.Value == "files":
+                case "objectstorage" when version == 1 && e.Value == "files":
                     break;
                 default:
                     if (version == 1 || e.Name is "objectformat" or "refstorage" or "objectstorage"

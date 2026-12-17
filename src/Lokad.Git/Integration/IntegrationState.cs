@@ -44,7 +44,7 @@ internal sealed record IntegrationState(IntegrationKind Kind, ObjectId Original,
             Id(lines[3]), Id(lines[4]), lines.Skip(5).Select(Id).ToArray());
         if (state.Original != head.Id || state.Branch != head.SymbolicTarget)
             throw new GitReferenceConflictException("HEAD");
-        if (MetadataFile.Read(Path.Combine(repo.GitDirectory, state.Marker))?.TrimEnd('\n') != state.Source.ToString() ||
+        if (repo.ReadMarker(state.Marker) != state.Source.ToString() ||
             state.Kind != IntegrationKind.Rebase && state.Original != state.Current)
             throw new InvalidDataException("Integration state does not match the repository.");
         return state;

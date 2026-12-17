@@ -137,7 +137,7 @@ public sealed partial class Repository
 
     private HashSet<ObjectId> ProtectedObjects(ReferenceFiles reservation, CancellationToken token)
     {
-        reservation.Reserve(Path.Combine(CommonDirectory, "packed-refs"));
+        if (ReferenceStorage == GitReferenceStorage.Files) reservation.Reserve(Path.Combine(CommonDirectory, "packed-refs"));
         reservation.Reserve(Path.Combine(CommonDirectory, "shallow"));
         var roots = new HashSet<ObjectId>(_refs.ReadShallow(token), ObjectId.DigestComparer.Instance);
         var repositories = new List<string> { CommonDirectory };
@@ -156,7 +156,8 @@ public sealed partial class Repository
             if (checkout.CommonDirectory != CommonDirectory || checkout.GitDirectory != path)
                 throw new InvalidDataException("Inconsistent worktree storage.");
             checkout.CheckNoIntegration();
-            reservation.Reserve(Path.Combine(path, "HEAD"));
+            if (ReferenceStorage == GitReferenceStorage.Files) reservation.Reserve(Path.Combine(path, "HEAD"));
+            else checkout._refs.ProtectRoots(reservation, roots, token);
             string index = Path.Combine(path, "index");
             reservation.Reserve(index);
             var head = checkout.FindReference("HEAD") ?? throw new InvalidDataException("Missing worktree HEAD.");

@@ -131,10 +131,12 @@ public sealed class IntegrationTests : IDisposable
         Assert.Empty(repo.Status());
     }
 
-    [Fact]
-    public void RebaseContinuesThroughAConflictWithoutPublishingIntermediateTips()
+    [Theory]
+    [InlineData(GitReferenceStorage.Files)]
+    [InlineData(GitReferenceStorage.Reftable)]
+    public void RebaseContinuesThroughAConflictWithoutPublishingIntermediateTips(GitReferenceStorage storage)
     {
-        var repo = Repository.Init(Root);
+        var repo = Repository.Init(Root, new() { ReferenceStorage = storage });
         var root = Commit(repo, [], ("f", "base"));
         var upstream = Commit(repo, [root], ("f", "upstream"));
         var a = Commit(repo, [root], ("f", "base"), ("a", "first"));
@@ -145,7 +147,7 @@ public sealed class IntegrationTests : IDisposable
         Assert.Equal(GitIntegrationStatus.Conflicts, stop.Status);
         Assert.Equal(c, repo.Resolve("main"));
         Assert.False(File.Exists(At("c")));
-        Assert.True(File.Exists(At(".git/REBASE_HEAD")));
+        Assert.Equal(b.ToString(), repo.ReadMarker("REBASE_HEAD"));
         repo.AbortIntegration();
         Assert.Equal("last", File.ReadAllText(At("c")));
         Assert.Equal("ours", File.ReadAllText(At("f")));
@@ -160,7 +162,7 @@ public sealed class IntegrationTests : IDisposable
         Assert.Equal("first", File.ReadAllText(At("a")));
         Assert.Equal("last", File.ReadAllText(At("c")));
         Assert.Equal("resolved", File.ReadAllText(At("f")));
-        Assert.False(File.Exists(At(".git/REBASE_HEAD")));
+        Assert.Null(repo.ReadMarker("REBASE_HEAD"));
         Assert.Empty(repo.Status());
     }
 

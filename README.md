@@ -69,8 +69,11 @@ interrupt long reads.
 ## Create a repository
 
 `Repository.Init(path)` creates a working repository on an unborn `main`
-branch using SHA-1. Set `Bare`, `InitialBranch` and `Format` with
-`RepositoryInitOptions`. The metadata directory must be absent or empty.
+branch using SHA-1 and file-based refs. Set `Bare`, `InitialBranch`, `Format`
+and `ReferenceStorage` with `RepositoryInitOptions`. Choose
+`GitReferenceStorage.Reftable` to store refs and reflogs together.
+`Repository.Open` detects the format. Clones use file-based refs.
+The metadata directory must be absent or empty.
 Existing working files stay in place. Initialization uses no templates,
 hooks or user configuration.
 
@@ -252,7 +255,7 @@ discard them, exclude concurrent writers and call
 `Repack(pruneUnreachable: true)`. Pruning checks refs, reflogs,
 shallow boundaries, worktree heads, indexes and recovery records.
 It refuses an active integration or commit graph. Consolidation
-requires ordinary packs without a multi-pack-index, keep markers,
+requires `extensions.preciousObjects` to be off and ordinary packs without a multi-pack-index, keep markers,
 promisor metadata or cruft timestamps.
 
 ## Publish refs
@@ -275,7 +278,9 @@ The batch takes Git locks, checks all expected values and verifies the
 objects reachable from new targets. Reflogs follow `core.logAllRefUpdates`.
 `GitLockException` signals a busy lock and `GitReferenceConflictException`
 signals a failed precondition. Cancellation stops at the first publication.
-Each file changes by rename. Other readers can observe intermediate states.
+Each file changes by rename. A reftable batch within one stack becomes
+visible in one rename of `tables.list`. Readers can observe intermediate
+states across files or across the shared and private worktree stacks.
 An interrupted process can leave locks behind. If a rename fails, the writer
 attempts to restore the previous files and reports any rollback failures.
 
@@ -360,7 +365,8 @@ deletions need no search.
 | Storage | SHA-1 and SHA-256, loose objects, v2 pack indexes, offset and reference deltas | Individual indexes with reverse maps must fit the 256 MiB cache. Chains are limited to 4,096 entries. Reads check index checksums, pack headers and trailers, zlib streams and object hashes for the requested chain. They do not audit unrelated pack entries. |
 | Discovery | Bare and working repositories, gitfiles, linked worktrees, common directories, UTF-8 config and multivalued settings | Configuration is read at open. User config and unconditional includes require explicit `RepositoryOptions`. Enable includes only for trusted input. Conditional includes are unsupported. Config is limited to 4 MiB. |
 | Authoring | Status, staging, commits, amendments, branches, tags and resets | Worktree operations require safe UTF-8 paths, a full index and built-in conversions. Index writes use v2 and invalidate stat data. No signing, hooks or recursive submodule updates. |
-| Revisions | Files and packed refs, detached and symbolic HEAD, branch and remote names, lightweight and annotated tags, unique hex prefixes of at least four digits, `^`, `~`, `^{}` and typed peeling | Reftable, alternates, promisor remotes, replacement objects and grafts are unsupported. Packed refs and shallow metadata are limited to 32 MiB each. |
+| References | Loose and packed refs, reftable v1 and v2, symbolic and detached HEAD, linked worktree logs | Packed refs, shallow metadata and each reftable file are limited to 32 MiB each. Each stack is limited to 64 MiB on disk, one million records and 128 MiB of expanded keys and logs. A write or compaction must fit one ref block and one log block of less than 16 MiB each. |
+| Revisions | Branch and remote names, lightweight and annotated tags, unique hex prefixes of at least four digits, `^`, `~`, `^{}` and typed peeling | Alternates, promisor remotes, replacement objects and grafts are unsupported. |
 | History | Bounded first-parent walks, full ancestry in time or topological order, ancestor tests, merge bases, two-dot and symmetric ranges, tag globs, merged tags and nearest tag | A fresh two-dot range in time order tracks reachable IDs. Topological and symmetric queries retain graph edges. Description considers ten candidates. Renamed annotations requiring a long description are unsupported. |
 | Trees | Point lookup, recursive file enumeration, executable bits, symlinks, gitlinks, raw blobs, text hunks, diffstat and optional rename detection | Symlinks and submodules are never followed. Copy detection is unsupported. Limits are 64 MiB per metadata object or text read, 128 MiB of active tree data, 1,024 directory levels and 1 MiB per path. |
 | Transfers | Local paths, file URLs, smart HTTPS and provider-backed SSH | Network interop is tested against isolated Git services on loopback. Fetch requires protocol v2. Push sends whole objects and requires complete source history. |
@@ -386,7 +392,8 @@ dotnet test Lokad.Git.slnx -c Release --no-build
 
 The ordinary xUnit suite uses disposable, deterministic repositories on
 both runtimes. To also compare against an independently installed Git
-with SHA-256 support, set `LOKAD_GIT_TEST_GIT=1` for the test command.
+with SHA-256, reftable and `git refs verify` support, set
+`LOKAD_GIT_TEST_GIT=1` for the test command.
 These checks run Git only in isolated temporary repositories, without
 network access or user configuration.
 

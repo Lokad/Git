@@ -9,7 +9,11 @@ internal sealed class ReferenceFiles(Action<ReferenceWriteStep, string>? before 
 {
     private readonly Dictionary<string, GitLockFile> _locks = new(StringComparer.Ordinal);
     private readonly List<Change> _changes = [];
+    private List<string>? _retired;
     private bool _finished;
+
+    // Immutable files must remain available until all manifests commit.
+    internal void Retire(string path) => (_retired ??= []).Add(path);
 
     private sealed record Change(string Path, bool Existed, GitLockFile Backup, GitLockFile? Replacement);
 
@@ -101,6 +105,15 @@ internal sealed class ReferenceFiles(Action<ReferenceWriteStep, string>? before 
             if (errors != null)
                 throw new AggregateException("Unable to restore all reference files. Inspect the repository.", errors);
             throw;
+        }
+
+        if (_retired == null) return;
+        foreach (var path in _retired)
+        {
+            // An old reader can keep a retired table open on Windows.
+            // A leftover unlisted table does not affect the new snapshot.
+            try { File.Delete(path); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
         }
     }
 

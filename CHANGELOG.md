@@ -19,6 +19,7 @@
 - Consolidate packs and optionally prune unreachable objects across linked worktrees.
 - Edit local configuration and manage remote settings under Git file locks.
 - Publish conditional reference updates, including symbolic refs, packed deletions and worktree reflogs.
+- Initialize, read, update and compact reftable stacks for SHA-1 and SHA-256 repositories.
 - Resolve revisions, upstreams and tags, inspect commits and read effective fetch URLs.
 - Stream files and compare trees by raw path with optional exact or similarity-based rename detection.
 - Compare text hunks, flag whitespace issues and summarize text and binary changes.

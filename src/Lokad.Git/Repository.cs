@@ -43,6 +43,8 @@ public sealed partial class Repository
     public bool IsBare => _layout.IsBare;
     /// <summary>The repository object format.</summary>
     public GitObjectFormat Format => _layout.Format;
+    /// <summary>The reference and reflog storage format.</summary>
+    public GitReferenceStorage ReferenceStorage => _layout.ReferenceStorage;
     /// <summary>Configuration at open or the last edit through this instance, in read order.</summary>
     public IReadOnlyList<GitConfigEntry> Configuration => _layout.Configuration;
 
@@ -271,7 +273,7 @@ public sealed partial class Repository
         return match ?? reference?.Id ?? throw new KeyNotFoundException("Missing revision or unborn branch.");
     }
 
-    private ObjectId Peel(ObjectId id, GitObjectKind? target, CancellationToken token)
+    internal ObjectId Peel(ObjectId id, GitObjectKind? target, CancellationToken token)
     {
         using var cursor = new PackStore.Cursor(_packs);
         return PeelWithInfo(id, target, token, cursor).Id;
