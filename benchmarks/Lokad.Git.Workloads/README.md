@@ -39,6 +39,7 @@ Specify a comma-separated case-sensitive `--filter` on workload names.
 | `payload-*` | Verify a packed blob and copy every byte. Sweep payload sizes around 47 bytes (55 canonical SHA-1 bytes), 8 KiB, 16 KiB, 64 KiB and the 1 MiB scratch spill. Check the actual stream type. |
 | `compressed-*`, `pack-*` | Open a fresh repository and copy a blob. Generate and check the exact compressed member length around 16 KiB or the exact whole pack length around 64 KiB. |
 | `seek-*` | Read the first and last 64 bytes on a warm repository. Cross the blob cache limit and the spill limit. |
+| `delta-*` | Verify each intermediate object before measuring. Read and copy a depth-50 text or binary delta chain or a depth-eight chain with 2 MiB versions. Verify the spill path and every byte. |
 | `--large` | Add `graph-100000` (300,000 objects, full merge walk from fresh open) and `refs-100000` (remote lookup and full enumeration with a loose override). |
 | `--parallel` | Run the worker suite separately. Use 1, 2 and 4 dedicated threads reading either the same object or disjoint sets of 2 KiB blobs across eight packs. Compare one shared repository with one per worker. Give these runs a dedicated CPU set. |
 

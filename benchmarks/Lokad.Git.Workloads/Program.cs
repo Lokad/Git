@@ -177,6 +177,24 @@ foreach (var mode in Enum.GetValues<GitRenameDetection>())
         actual => moves.Matches(mode, actual));
 }
 
+foreach (var blob in BlobCase.Cases.Where(b => b.Depth == 50 || b is { Depth: > 0, Size: > 1048576 }))
+{
+    string label = "delta-" + blob.Name;
+    if (!Include(label)) continue;
+    using var fixture = Empty();
+    var input = smoke ? blob with { Size = blob.Size > 1048576 ? 1048577 : 4096, Depth = 4 } : blob;
+    var (id, expected) = input.Prepare(fixture, sha256, seed);
+    var reader = Repository.Open(fixture.DirectoryPath);
+    byte[] buffer = new byte[expected.Length];
+    Run(label, () =>
+    {
+        using var obj = reader.ReadObject(id);
+        obj.Content.ReadExactly(buffer);
+        return (obj.Length, Spilled: obj.Content is FileStream);
+    }, value => value.Length == expected.Length && value.Spilled == (expected.Length > 1048576) &&
+        expected.AsSpan().SequenceEqual(buffer));
+}
+
 foreach (int boundary in new[] { 47, 8192, 16384, 65536, 1048576 })
 foreach (int size in new[] { boundary - 1, boundary, boundary + 1 })
 {
