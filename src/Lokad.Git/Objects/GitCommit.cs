@@ -62,6 +62,10 @@ public sealed class GitCommit
     /// <summary>The ordered parent IDs.</summary>
     public IReadOnlyList<ObjectId> Parents { get; }
     private readonly ObjectId[] _parents;
+    internal ReadOnlySpan<ObjectId> ParentIds => _parents;
+
+    // Include original bytes, decoded identities and the parent list.
+    internal int CacheCost { get; }
 
     internal bool TryGetFirstParent(out ObjectId id)
     {
@@ -114,6 +118,7 @@ public sealed class GitCommit
     internal GitCommit(ObjectId id, byte[] bytes)
     {
         Id = id;
+        CacheCost = 512 + 3 * bytes.Length;
         var header = new GitHeaders(bytes);
         TreeId = ObjectId.FromHeader(header.Require("tree "u8), id.Format);
         _parents = ReadParents(ref header, id.Format);
@@ -131,7 +136,9 @@ public sealed class GitCommit
         if (!header.Take("parent "u8, out var parent)) return [];
         var first = ObjectId.FromHeader(parent, format);
         if (!header.Take("parent "u8, out parent)) return [first];
-        var parents = new List<ObjectId> { first };
+        var second = ObjectId.FromHeader(parent, format);
+        if (!header.Take("parent "u8, out parent)) return [first, second];
+        var parents = new List<ObjectId> { first, second };
         do parents.Add(ObjectId.FromHeader(parent, format));
         while (header.Take("parent "u8, out parent));
         return parents.ToArray();

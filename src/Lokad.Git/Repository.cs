@@ -108,8 +108,7 @@ public sealed partial class Repository
     private GitCommit ParseCommit(ObjectId id, byte[] data)
     {
         var commit = new GitCommit(id, data);
-        // Allow for the original bytes, decoded identities and the parent list.
-        _commits.Remember(id, commit, 512 + 3 * data.Length);
+        _commits.Remember(id, commit, commit.CacheCost);
         return commit;
     }
 

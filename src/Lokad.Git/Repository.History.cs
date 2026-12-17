@@ -29,8 +29,8 @@ public sealed partial class Repository
     private IEnumerable<GitCommit> WalkTopological(ObjectId tip, CancellationToken token)
     {
         using var cursor = new PackStore.Cursor(_packs);
-        foreach (var node in Topological(tip, null, cursor, token))
-            yield return ReadCommit(node.Id, token, cursor);
+        foreach (var node in Topological(tip, null, cursor, token, keepCommits: true))
+            yield return node.Commit ?? ReadCommit(node.Id, token, cursor);
     }
 
     private readonly record struct RangeKey(ObjectId Left, ObjectId Right, bool Symmetric, GitHistoryOrder Order);
@@ -96,7 +96,8 @@ public sealed partial class Repository
 
         HashSet<ObjectId> excluded = [];
         using (var cursor = new PackStore.Cursor(_packs))
-        foreach (var node in Topological(right, left, cursor, cancellationToken, boundaries, verified))
+        foreach (var node in Topological(right, left, cursor, cancellationToken, boundaries, verified,
+            keepCommits: order == GitHistoryOrder.Topological))
         {
             if (node.Reachable == Side.Both)
             {
@@ -105,7 +106,7 @@ public sealed partial class Repository
                 continue;
             }
             if (order == GitHistoryOrder.Topological && (symmetric || node.Reachable == Side.Right))
-                yield return ReadCommit(node.Id, cancellationToken, cursor);
+                yield return node.Commit ?? ReadCommit(node.Id, cancellationToken, cursor);
         }
 
         if (order == GitHistoryOrder.Time)
@@ -130,7 +131,7 @@ public sealed partial class Repository
             if (!hidden.Add(id)) continue;
             if (_commits.Find(id) is { } cached)
             {
-                foreach (var parent in cached.Parents) pending.Push(parent);
+                foreach (var parent in cached.ParentIds) pending.Push(parent);
             }
             else
             {
@@ -149,7 +150,7 @@ public sealed partial class Repository
             if (hidden.Contains(id) || !visible.Add(id)) continue;
             var commit = ReadCommit(id, token, cursor);
             if (boundaries.Contains(id)) throw new ShallowHistoryException(id);
-            foreach (var parent in commit.Parents) pending.Push(parent);
+            foreach (var parent in commit.ParentIds) pending.Push(parent);
         }
         return hidden;
     }
@@ -232,6 +233,7 @@ public sealed partial class Repository
     {
         internal readonly ObjectId Id = id;
         internal IReadOnlyList<ObjectId> Parents = [];
+        internal GitCommit? Commit;
         internal long Time;
         internal int Children;
         internal Side Reachable;
@@ -239,15 +241,18 @@ public sealed partial class Repository
     }
 
     // Count children before walking so clock skew cannot put a parent ahead of
-    // its descendants. Retain edges and timestamps, never the full commit payloads.
+    // its descendants. A bounded set of decoded results can survive the gap
+    // between discovery and emission even if a walk outgrows the shared cache.
+    // Merge-base and exclusion-only traversals need only edges and timestamps.
     private IEnumerable<HistoryNode> Topological(ObjectId right, ObjectId? left,
         PackStore.Cursor cursor, CancellationToken token, IReadOnlySet<ObjectId>? boundaries = null,
-        ObjectId? verified = null)
+        ObjectId? verified = null, bool keepCommits = false)
     {
         token.ThrowIfCancellationRequested();
+        int remaining = keepCommits ? 12 << 20 : 0;
         boundaries ??= _refs.ReadShallow(token);
         ObjectId? incomplete = null;
-        var nodes = new Dictionary<ObjectId, HistoryNode>();
+        var nodes = new Dictionary<ObjectId, HistoryNode>(ObjectId.DigestComparer.Instance);
         var pending = new Queue<HistoryNode>();
         HistoryNode Discover(ObjectId id)
         {
@@ -278,6 +283,11 @@ public sealed partial class Repository
                 continue;
             }
             var commit = ReadCommit(node.Id, token, cursor);
+            if (commit.CacheCost <= remaining)
+            {
+                remaining -= commit.CacheCost;
+                node.Commit = commit;
+            }
             node.Time = commit.Committer.When.ToUnixTimeSeconds();
             if (boundaries.Contains(node.Id))
             {
@@ -309,6 +319,7 @@ public sealed partial class Repository
         {
             token.ThrowIfCancellationRequested();
             yield return node;
+            node.Commit = null;
             foreach (var id in node.Parents)
             {
                 token.ThrowIfCancellationRequested();

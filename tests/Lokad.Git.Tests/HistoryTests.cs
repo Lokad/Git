@@ -303,6 +303,18 @@ public sealed class HistoryTests
             .Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(ObjectId.Parse).ToArray();
     }
 
+    [Fact]
+    public void TopologicalWalkRereadsOversizedMessagesWithoutLosingParentOrder()
+    {
+        using var g = new MergeGraph(false);
+        var large = g.Commit(new string('x', 4 << 20), 80, g.Left, g.Right, g.Isolated);
+        var tip = g.Commit("tip", 90, large);
+        var result = g.Repo.WalkHistory(tip, GitHistoryOrder.Topological).ToArray();
+        Assert.Equal([tip, large, g.Left, g.Right, g.Root, g.Isolated], result.Select(c => c.Id));
+        Assert.Equal((4 << 20) + 1, result[1].RawMessage.Length);
+        Assert.Equal([g.Left, g.Right, g.Isolated], result[1].Parents);
+    }
+
     private static IEnumerable<ObjectId> Ids(IEnumerable<GitCommit> commits) => commits.Select(c => c.Id);
 
     // Independent merges of the same two branches, then a final merge of the merges.
