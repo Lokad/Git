@@ -827,6 +827,51 @@ foreach (int count in new[] { 10, 10000 })
     Measure(label + "-changed", Read, Check, Publish);
 }
 
+if (Include("refs-endpoints"))
+{
+    using var fixture = new ReaderFixture(sha256, true);
+    int count = smoke ? 10 : 10_000;
+    string path = Path.Combine(fixture.DirectoryPath, "packed-refs");
+    DateTime stamp = File.GetLastWriteTimeUtc(path);
+    var versions = new[] { fixture.FirstCommitId, fixture.TipId }.Select(ObjectId.Parse).ToArray();
+    var from = ObjectId.Parse(fixture.TaggedCommitId);
+    string suffix = " refs/heads/main\n" + string.Concat(Enumerable.Range(1, count - 2)
+        .Select(i => $"{fixture.TipId} refs/remotes/origin/feature{i:D6}\n")) + $"{fixture.TagId} refs/tags/v1\n";
+    var tables = versions.Select(id => System.Text.Encoding.ASCII.GetBytes(id + suffix)).ToArray();
+    void Publish(int i)
+    {
+        File.WriteAllBytes(path + ".lock", tables[i % 2]);
+        File.SetLastWriteTimeUtc(path + ".lock", stamp);
+        File.Move(path + ".lock", path, true);
+    }
+
+    foreach (bool full in new[] { false, true })
+    foreach (bool pair in new[] { false, true })
+    {
+        string tag = full ? "refs/tags/v1" : "v1", branch = full ? "refs/heads/main" : "main";
+        string label = $"refs-endpoints-{(full ? "full" : "short")}-{(pair ? "pair" : "independent")}";
+        Publish(0);
+        var reader = Repository.Open(fixture.DirectoryPath);
+        (GitCommit From, GitCommit To) Read() => pair
+            ? reader.ReadCommitPair(tag, branch)
+            : (reader.ReadCommit(reader.ResolveCommit(tag)), reader.ReadCommit(reader.ResolveCommit(branch)));
+        bool Valid(int i, (GitCommit From, GitCommit To) result) =>
+            result.From.Id == from && result.To.Id == versions[i % 2];
+        void Check(int i, (GitCommit From, GitCommit To) result)
+        {
+            if (!Valid(i, result)) throw new InvalidDataException("Stale endpoint.");
+        }
+        Run(label + "-stable", Read, value => Valid(0, value));
+        for (int i = 1; i <= 3; i++)
+        {
+            Publish(i);
+            Check(i, Read());
+        }
+        Console.WriteLine($"# verified {label}-changed");
+        Measure(label + "-changed", Read, Check, Publish);
+    }
+}
+
 foreach (int count in new[] { 1, 8, 32 })
 {
     string label = $"refs-resident-{count}";
