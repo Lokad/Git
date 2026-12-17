@@ -42,6 +42,20 @@ internal sealed class IndexCapacity(ReaderFixture fixture, bool sha256, bool smo
         Console.WriteLine($"# capacity indexes={count} objects={count * _entries} index_cache_B={bytes}");
     }
 
+    // Keep the entire over-capacity scan, adding one lookup after each
+    // probe. Rotate the extra lookups across four widely separated packs.
+    internal void InterleaveFrequentReads()
+    {
+        var scan = _order;
+        var mixed = new (ObjectId Id, long Value)[scan.Length * 2];
+        for (int i = 0; i < scan.Length; i++)
+        {
+            mixed[2 * i] = scan[i];
+            mixed[2 * i + 1] = scan[(i + 1) % 4 * scan.Length / 4];
+        }
+        _order = mixed;
+    }
+
     private static void Write(Stream stream, byte[] data)
     {
         // Blob header, zlib header, one final uncompressed DEFLATE block,
