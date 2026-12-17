@@ -3,16 +3,16 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
 using System.Runtime.Intrinsics.X86;
-using Words = System.Runtime.Intrinsics.Vector256<uint>;
+using Words = System.Runtime.Intrinsics.Vector512<uint>;
 
 namespace Lokad.Git;
 
-// Check small excluded commits eight at a time on the calling thread.
+// Check small excluded commits sixteen at a time on the calling thread.
 // Each lane hashes a separate canonical Git object, including its length.
 // FIPS 180-4 sections 5.1.1 and 6.1.2, with no shared state between lanes.
 internal ref struct CommitBatch
 {
-    private const int Width = 8;
+    private const int Width = 16;
     private const int Stride = 5 * 64;
 
     [InlineArray(Width * Stride)]
@@ -50,11 +50,11 @@ internal ref struct CommitBatch
     internal void Flush()
     {
         if (_count == 0) return;
-        var h0 = Vector256.Create(0x67452301u);
-        var h1 = Vector256.Create(0xefcdab89u);
-        var h2 = Vector256.Create(0x98badcfeu);
-        var h3 = Vector256.Create(0x10325476u);
-        var h4 = Vector256.Create(0xc3d2e1f0u);
+        var h0 = Vector512.Create(0x67452301u);
+        var h1 = Vector512.Create(0xefcdab89u);
+        var h2 = Vector512.Create(0x98badcfeu);
+        var h3 = Vector512.Create(0x10325476u);
+        var h4 = Vector512.Create(0xc3d2e1f0u);
         Span<Words> words = stackalloc Words[80];
         Span<byte> digest = stackalloc byte[20];
         var input = MemoryMarshal.Cast<byte, uint>(_buffer[..]);
@@ -63,12 +63,14 @@ internal ref struct CommitBatch
             // Transpose one block per lane into sixteen big-endian words.
             const int step = Stride / 4;
             var swap = Vector128.Create((byte)3, 2, 1, 0, 7, 6, 5, 4, 11, 10, 9, 8, 15, 14, 13, 12);
+            var rows = MemoryMarshal.Cast<Words, Vector256<uint>>(words);
+            for (int group = 0; group < 2; group++)
             for (int i = 0; i < 16; i++)
             {
-                int j = i + offset / 4;
+                int j = i + offset / 4 + group * 8 * step;
                 var x = Vector256.Create(input[j], input[j + step], input[j + 2 * step], input[j + 3 * step],
                     input[j + 4 * step], input[j + 5 * step], input[j + 6 * step], input[j + 7 * step]);
-                words[i] = Avx2.Shuffle(x.AsByte(), Vector256.Create(swap, swap)).AsUInt32();
+                rows[2 * i + group] = Avx2.Shuffle(x.AsByte(), Vector256.Create(swap, swap)).AsUInt32();
             }
             for (int i = 16; i < words.Length; i++)
             {
@@ -104,7 +106,7 @@ internal ref struct CommitBatch
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
             void Round(Words word, Words f, uint k)
             {
-                Words next = ((a << 5) | (a >> 27)) + f + (e + word + Vector256.Create(k));
+                Words next = ((a << 5) | (a >> 27)) + f + (e + word + Vector512.Create(k));
                 e = d;
                 d = c;
                 c = (b << 30) | (b >> 2);

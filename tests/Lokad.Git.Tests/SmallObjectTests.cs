@@ -60,13 +60,14 @@ public sealed class SmallObjectTests
     [Fact]
     public void CommitBatchChecksEveryLaneAndTheLastPartialBatch()
     {
-        for (int count = 1; count <= 8; count++)
+        for (int count = 1; count <= 16; count++)
         for (int corrupt = 0; corrupt < count; corrupt++)
             Assert.Throws<InvalidDataException>(() => Check(count, corrupt));
 
         static void Check(int count, int corrupt)
         {
-            int[] lengths = [46, 300, 109, 110, 45, 237, 238, 173];
+            int[] lengths = [46, 300, 109, 110, 45, 237, 238, 173,
+                172, 44, 236, 111, 47, 299, 174, 108];
             var batch = new CommitBatch();
             for (int i = 0; i < count; i++)
             {
