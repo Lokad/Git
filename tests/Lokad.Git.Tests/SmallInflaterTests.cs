@@ -112,11 +112,15 @@ public sealed class SmallInflaterTests
     {
         // Emit one fixed block directly. A nine-bit literal changes the
         // alignment of every subsequent eight-bit literal by one bit.
+        // With the suffix, the nine-bit code can stop any SIMD lane.
+        // Without it, the same runs test the end of the output buffer.
         for (int prefix = 0; prefix < 8; prefix++)
-        for (int count = 14; count <= 34; count++)
+        foreach (int tail in new[] { 0, 64 })
+        for (int count = 0; count <= 67; count++)
         {
             byte[] expected = [.. Enumerable.Repeat((byte)255, prefix),
-                .. Enumerable.Range(0, count).Select(i => (byte)(i * 13 % 144)), 144, 143, 0];
+                .. Enumerable.Range(0, count).Select(i => (byte)(i * 13 % 144)), 144, 143, 0,
+                .. Enumerable.Repeat((byte)42, tail)];
             byte[] input = new byte[expected.Length * 2 + 8];
             input[0] = 0x78;
             input[1] = 1;

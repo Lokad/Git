@@ -66,7 +66,9 @@ internal static partial class SmallInflater
                 output[written++] = (byte)symbol;
                 if (Ssse3.IsSupported && symbol < 144 && end - bit >= 120 && output.Length - written >= 16)
                 {
-                    int count = Literals(data[(bit >> 3)..], bit & 7, output[written..]);
+                    int count = Avx2.IsSupported && end - bit >= 256 && output.Length - written >= 32
+                        ? Literals32(data[(bit >> 3)..], bit & 7, output[written..])
+                        : Literals(data[(bit >> 3)..], bit & 7, output[written..]);
                     written += count;
                     bit += 8 * count;
                 }
@@ -138,16 +140,36 @@ internal static partial class SmallInflater
         return true;
     }
 
-    // Fixed codes for literals 0..143 occupy exactly eight bits. Align the
-    // next fifteen codes, then reverse bits in each byte with nibble lookups.
-    // Stop at the first other prefix, leaving it for the normal decoder.
+    private static Vector128<byte> ReverseNibbles =>
+        Vector128.Create((byte)0, 8, 4, 12, 2, 10, 6, 14, 1, 9, 5, 13, 3, 11, 7, 15);
+
+    // Fixed codes for literals 0..143 occupy exactly eight bits. Align
+    // adjacent pairs with two overlapping loads, then reverse bits in each
+    // byte. The check for 256 remaining bits leaves a lookahead byte in
+    // the input even for an unaligned run. Stop at any other prefix.
+    private static int Literals32(ReadOnlySpan<byte> data, int shift, Span<byte> output)
+    {
+        var even = Vector256.Create(data).AsUInt16() >> shift;
+        var odd = Vector256.Create(data[1..]).AsUInt16() >> shift;
+        var aligned = ((even & Vector256.Create((ushort)255)) | (odd << 8)).AsByte();
+        var reverse = Vector256.Create(ReverseNibbles, ReverseNibbles);
+        var mask = Vector256.Create((byte)15);
+        var low = Avx2.Shuffle(reverse, aligned & mask);
+        var high = Avx2.Shuffle(reverse, (aligned.AsUInt16() >> 4).AsByte() & mask);
+        var values = (high | (low.AsUInt16() << 4).AsByte()) - Vector256.Create((byte)48);
+        uint stop = Vector256.GreaterThan(values, Vector256.Create((byte)143)).ExtractMostSignificantBits();
+        values.CopyTo(output);
+        return BitOperations.TrailingZeroCount(stop);
+    }
+
+    // With only one load the final lane has no lookahead byte.
     private static int Literals(ReadOnlySpan<byte> data, int shift, Span<byte> output)
     {
         var input = Vector128.Create(data);
         var even = input.AsUInt16() >> shift;
         var odd = Sse2.ShiftRightLogical128BitLane(input, 1).AsUInt16() >> shift;
         var aligned = ((even & Vector128.Create((ushort)255)) | (odd << 8)).AsByte();
-        var reverse = Vector128.Create((byte)0, 8, 4, 12, 2, 10, 6, 14, 1, 9, 5, 13, 3, 11, 7, 15);
+        var reverse = ReverseNibbles;
         var mask = Vector128.Create((byte)15);
         var low = Ssse3.Shuffle(reverse, aligned & mask);
         var high = Ssse3.Shuffle(reverse, (aligned.AsUInt16() >> 4).AsByte() & mask);
