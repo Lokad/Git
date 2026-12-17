@@ -140,6 +140,27 @@ public sealed class PackStoreTests : IDisposable
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void LongAncestryLookupsCheckCollidingPrefixesAndMissingIds(bool sha256)
+    {
+        // The last ID for each prefix wins the hint. The others must
+        // remain reachable, including those differing only in the tail.
+        string Name(int prefix, int tail) => prefix.ToString("x4", CultureInfo.InvariantCulture)
+            + new string('a', sha256 ? 56 : 32) + tail.ToString("x4", CultureInfo.InvariantCulture);
+        var rows = Enumerable.Range(0, 2048).Select(i => (Name(i / 2, i % 2), "blob", new byte[] { 1 })).ToArray();
+        string path = PackFixture.Write(Packs, sha256, rows);
+        using var file = File.OpenHandle(Path.ChangeExtension(path, ".idx"));
+        var index = new PackIndex(file, sha256 ? GitObjectFormat.Sha256 : GitObjectFormat.Sha1, 1024 * 1024, default);
+        using var lookup = new PackIndex.AncestryLookup();
+        for (int i = 0; i < rows.Length; i++)
+            Assert.Equal(i, lookup.Find(index, ObjectId.Parse(rows[i].Item1)));
+        for (int i = 0; i < rows.Length / 2; i++)
+            Assert.Equal(-1, lookup.Find(index, ObjectId.Parse(Name(i, 2))));
+        Assert.Equal(-1, lookup.Find(index, ObjectId.Parse(Name(65535, 0))));
+    }
+
+    [Theory]
     [InlineData(false, false)]
     [InlineData(true, false)]
     [InlineData(false, true)]

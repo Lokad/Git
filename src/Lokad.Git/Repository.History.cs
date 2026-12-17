@@ -136,11 +136,12 @@ public sealed partial class Repository
         // search in the open pack. Check the batch before reading other
         // storage, reporting a boundary or traversing the visible side.
         scoped CommitBatch batch = new();
+        using var lookup = new PackIndex.AncestryLookup();
         pending.Push(left);
         while (pending.TryPop(out var id))
         {
             token.ThrowIfCancellationRequested();
-            int ordinal = primary?.FindOrdinal(id) ?? -1;
+            int ordinal = primary is null ? -1 : lookup.Find(primary, id);
             if (ordinal >= 0)
             {
                 if (excluded![ordinal]) continue;

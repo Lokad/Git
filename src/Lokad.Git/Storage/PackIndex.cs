@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Buffers.Binary;
 using System.Security.Cryptography;
 using Microsoft.Win32.SafeHandles;
@@ -167,6 +168,38 @@ internal sealed class PackIndex
     {
         int ordinal = FindOrdinal(id);
         return ordinal >= 0 ? Offset(ordinal) : -1;
+    }
+
+    // Repeated lookups in the primary pack of one ancestry walk. Delay
+    // the linear scan until the walk is long enough to amortize it.
+    internal sealed class AncestryLookup : IDisposable
+    {
+        private int _reads;
+        private ushort[]? _hints;
+
+        internal int Find(PackIndex index, ObjectId id)
+        {
+            if (_hints == null && index.Count is >= 2048 and <= ushort.MaxValue && ++_reads == 512)
+            {
+                _hints = ArrayPool<ushort>.Shared.Rent(1 << 16);
+                for (int i = 0; i < index.Count; i++)
+                    _hints[BinaryPrimitives.ReadUInt16BigEndian(index.Name(i))] = (ushort)i;
+            }
+            if (_hints != null)
+            {
+                // Prefix collisions and untouched slots in the rented array
+                // are harmless. Only an exact full ID can skip the search.
+                int n = _hints[id.LeadingWord >> 48];
+                if (n < index.Count && new ObjectId(index.Name(n)) == id) return n;
+            }
+            return index.FindOrdinal(id);
+        }
+
+        public void Dispose()
+        {
+            if (_hints != null) ArrayPool<ushort>.Shared.Return(_hints);
+            _hints = null;
+        }
     }
 
     internal int FindOrdinal(ObjectId id)
