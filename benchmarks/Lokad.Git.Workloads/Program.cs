@@ -722,6 +722,16 @@ if ((large || smoke) && Include("refs-100000"))
     Run("refs-100000-enumerate", () => reader.EnumerateReferences().Count(), actual => actual == n);
 }
 
+if ((large || smoke) && Include("capacity"))
+{
+    using var fixture = Empty();
+    var workload = new IndexCapacity(fixture, sha256, smoke);
+    workload.Populate(false);
+    Run("capacity-fit", workload.Read, workload.Check);
+    workload.Populate(true);
+    Run("capacity-overflow", workload.Read, workload.Check);
+}
+
 foreach (int count in new[] { 65534, 65535, 65536 })
 {
     string label = $"index-{count}";
