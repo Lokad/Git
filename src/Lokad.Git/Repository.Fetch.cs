@@ -8,6 +8,10 @@ public sealed partial class Repository
     /// The new pack becomes visible before the conditional reference batch.</summary>
     public GitFetchResult Fetch(string remote, GitIdentity committer, GitFetchOptions? options = null,
         CancellationToken cancellationToken = default)
+        => FetchLocal(remote, committer, options, cancellationToken);
+
+    internal GitFetchResult FetchLocal(string remote, GitIdentity committer, GitFetchOptions? options,
+        CancellationToken cancellationToken, Action? afterPack = null, Action<ReferenceWriteStep, string>? before = null)
     {
         ArgumentNullException.ThrowIfNull(committer);
         cancellationToken.ThrowIfCancellationRequested();
@@ -35,7 +39,7 @@ public sealed partial class Repository
         var head = options.ExactCommit ?? source.FindReference("HEAD")?.Id;
         var selection = new FetchSelection(settings, options, advertised, head, cancellationToken);
         var local = _refs.Enumerate(cancellationToken).ToDictionary(r => r.Name, StringComparer.Ordinal);
-        using var transaction = new ReferenceFiles();
+        using var transaction = new ReferenceFiles(before);
         string shallowPath = Path.Combine(CommonDirectory, "shallow");
         transaction.Reserve(shallowPath);
         var previous = _refs.ReadShallow(cancellationToken);
@@ -62,6 +66,8 @@ public sealed partial class Repository
         var changes = PlanFetch(source, selection, local, cancellationToken);
         pack.Prepare(cancellationToken);
         pack.Publish(cancellationToken);
+        afterPack?.Invoke();
+        cancellationToken.ThrowIfCancellationRequested();
 
         var next = previous.Where(id => !kinds.ContainsKey(id)).ToHashSet();
         next.UnionWith(boundaries.Where(kinds.ContainsKey));
