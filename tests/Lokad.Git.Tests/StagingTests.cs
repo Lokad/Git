@@ -49,6 +49,21 @@ public sealed class StagingTests : IDisposable
     }
 
     [Fact]
+    public void StagingHashesEmptySmallAndStreamedFilesExactly()
+    {
+        var repo = Repository.Init(Root);
+        foreach (int length in new[] { 0, 1, 46, 47, 48, 8192, 8193, 1048577 })
+        {
+            byte[] data = new byte[length];
+            new Random(length).NextBytes(data);
+            File.WriteAllBytes(At("sample"), data);
+            repo.StageAll();
+            Assert.Equal(repo.WriteObject(GitObjectKind.Blob, data), Assert.Single(repo.ReadIndex()).File.Id);
+            Assert.Empty(repo.CompareUnstaged());
+        }
+    }
+
+    [Fact]
     public void NormalizesSplitCrlfAndPreservesBinaryBytes()
     {
         var repo = Repository.Init(Root);

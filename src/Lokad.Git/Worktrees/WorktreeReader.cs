@@ -37,7 +37,9 @@ internal sealed class WorktreeReader(Repository repo, WorktreePaths paths, Workt
             : previous?.Mode == GitFileMode.Executable)
             mode = GitFileMode.Executable;
 
-        using var disk = File.OpenRead(path);
+        // All reads below supply their own buffer. A per-file FileStream
+        // buffer dominates allocation for repositories full of small files.
+        using var disk = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, bufferSize: 1);
         long length = disk.Length;
         var conversion = mode == GitFileMode.SymbolicLink ? default : attributes.For(name, token);
         using var normalized = conversion.Clean(disk, repo, previous, token);
@@ -47,11 +49,7 @@ internal sealed class WorktreeReader(Repository repo, WorktreePaths paths, Workt
 
         GitTreeEntry FileEntry(Stream content, GitFileMode fileMode)
         {
-            using var hash = IncrementalHash.CreateHash(repo.Format.HashAlgorithm());
-            Span<byte> header = stackalloc byte[32];
-            hash.AppendData(header[..GitObject.WriteHeader(header, GitObjectKind.Blob, content.Length)]);
-            GitObject.CopyAndHash(content, Stream.Null, content.Length, hash, token);
-            var id = new ObjectId(hash.GetHashAndReset());
+            var id = HashBlob(content, repo.Format, token);
             if (write && id != previous?.Id)
             {
                 content.Position = 0;
@@ -59,5 +57,27 @@ internal sealed class WorktreeReader(Repository repo, WorktreePaths paths, Workt
             }
             return new(previous?.Path ?? new GitPath(name), fileMode, id);
         }
+    }
+
+    private static ObjectId HashBlob(Stream content, GitObjectFormat format, CancellationToken token)
+    {
+        long length = content.Length;
+        Span<byte> digest = stackalloc byte[32];
+        if (length <= GitObject.BufferedLimit)
+        {
+            Span<byte> bytes = stackalloc byte[32 + (int)length];
+            int header = GitObject.WriteHeader(bytes, GitObjectKind.Blob, length);
+            bytes = bytes[..(header + (int)length)];
+            content.ReadExactly(bytes[header..]);
+            int size = format == GitObjectFormat.Sha1 && bytes.Length <= SingleBlockSha1.MaximumLength
+                ? SingleBlockSha1.Hash(bytes, digest)
+                : CryptographicOperations.HashData(format.HashAlgorithm(), bytes, digest);
+            return new ObjectId(digest[..size]);
+        }
+        using var hash = IncrementalHash.CreateHash(format.HashAlgorithm());
+        Span<byte> prefix = stackalloc byte[32];
+        hash.AppendData(prefix[..GitObject.WriteHeader(prefix, GitObjectKind.Blob, length)]);
+        GitObject.CopyAndHash(content, Stream.Null, length, hash, token);
+        return new ObjectId(digest[..hash.GetHashAndReset(digest)]);
     }
 }
