@@ -19,6 +19,60 @@ public sealed partial class Repository
         ChangeWorktree(null, target, committer, expectedOrigin, cancellationToken);
     }
 
+    /// <summary>Moves the current branch or detached HEAD, keeping the index and working files.</summary>
+    public void SoftReset(ObjectId target, GitIdentity committer, CancellationToken cancellationToken = default) =>
+        ResetHead(target, committer, false, cancellationToken);
+
+    /// <summary>Moves the current branch or detached HEAD and resets the index, keeping working files.</summary>
+    public void MixedReset(ObjectId target, GitIdentity committer, CancellationToken cancellationToken = default) =>
+        ResetHead(target, committer, true, cancellationToken);
+
+    private void ResetHead(ObjectId target, GitIdentity committer, bool mixed, CancellationToken token)
+    {
+        ArgumentNullException.ThrowIfNull(committer);
+        token.ThrowIfCancellationRequested();
+        CheckFormat(target);
+        using var transaction = new ReferenceFiles();
+        transaction.Reserve(Path.Combine(CommonDirectory, "config"));
+        var repo = WorkingCopy(false, null);
+        transaction.Reserve(IndexPath);
+        var head = repo.FindReference("HEAD") ?? throw new InvalidDataException("Missing HEAD.");
+        if (mixed)
+        {
+            var files = repo.EnumerateFiles(target, token).Select(e => new GitIndexEntry(e)).ToArray();
+            new WorktreePaths(repo).Validate(files.Select(e => e.File), token);
+            transaction.Stage(IndexPath, s => WorktreeIndex.Write(s, Format, files, token), token);
+        }
+        else if (repo.ReadIndex(token).Any(e => e.Stage != 0))
+            throw new InvalidOperationException("Resolve conflicts before a soft reset.");
+        SaveOriginalHead(transaction, head, token);
+        repo._refs.StageUpdates(transaction, repo, HeadUpdates(head, target), committer,
+            $"reset: moving to {target}", token);
+        transaction.Publish(token);
+    }
+
+    private void SaveOriginalHead(ReferenceFiles transaction, GitReference head, CancellationToken token)
+    {
+        string path = Path.Combine(GitDirectory, "ORIG_HEAD");
+        transaction.Reserve(path);
+        transaction.Stage(path, head.Id is { } id ? s => s.Write(WorktreePaths.Utf8.GetBytes($"{id}\n")) : null, token);
+    }
+
+    private static List<GitReferenceUpdate> HeadUpdates(GitReference head, ObjectId? target)
+    {
+        var updates = new List<GitReferenceUpdate>();
+        if (head.SymbolicTarget is { } branch)
+        {
+            if (!branch.StartsWith("refs/heads/", StringComparison.Ordinal))
+                throw new NotSupportedException("HEAD must point to a local branch.");
+            GitReferenceValue? expected = head.Id is { } id ? new(id) : null;
+            updates.Add(new(branch, expected, target.HasValue ? new(target.Value) : expected));
+        }
+        if (target.HasValue)
+            updates.Add(new("HEAD", head.Value, head.SymbolicTarget == null ? new(target.Value) : head.Value));
+        return updates;
+    }
+
     internal ObjectId ChangeWorktree(string? revision, ObjectId? reset, GitIdentity committer, string? expectedOrigin,
         CancellationToken token, Action<string>? beforeWrite = null)
     {
@@ -32,20 +86,13 @@ public sealed partial class Repository
         transaction.Reserve(indexPath);
         var entries = WorktreeIndex.Read(indexPath, Format, token);
         var head = repo.FindReference("HEAD") ?? throw new InvalidDataException("Missing HEAD.");
-        var updates = new List<GitReferenceUpdate>();
+        var updates = HeadUpdates(head, reset);
         ObjectId target;
-        if (head.SymbolicTarget is { } current)
-        {
-            if (!current.StartsWith("refs/heads/", StringComparison.Ordinal))
-                throw new NotSupportedException("HEAD must point to a local branch.");
-            GitReferenceValue? expected = head.Id is { } id ? new(id) : null;
-            updates.Add(new(current, expected, reset.HasValue ? new(reset.Value) : expected));
-        }
 
         if (reset is { } exact)
         {
             target = exact;
-            updates.Add(new("HEAD", head.Value, head.SymbolicTarget == null ? new(exact) : head.Value));
+            SaveOriginalHead(transaction, head, token);
         }
         else
         {

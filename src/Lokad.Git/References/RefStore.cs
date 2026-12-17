@@ -205,7 +205,7 @@ internal sealed partial class RefStore
             if (name == "@") name = "HEAD";
             if (!RefName.IsValid(name))
                 throw new ArgumentException("Invalid reference name.", nameof(name));
-            if (name == "FETCH_HEAD")
+            if (name is "FETCH_HEAD" or "ORIG_HEAD")
             {
                 var path = Path.Combine(store._layout.GitDirectory, name);
                 var lines = MetadataFile.Read(path, MaxTableBytes);

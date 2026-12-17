@@ -45,12 +45,20 @@ internal sealed class WorktreeChanges(Repository repo, WorktreePaths paths, Canc
             next = paths.Validate(next.Values, token);
         }
 
+        PrepareFiles(staged, next, hard);
+        return next.Values.OrderBy(e => e.Path).Select(e => new GitIndexEntry(e)).ToArray();
+    }
+
+    internal void PrepareFiles(Dictionary<string, GitTreeEntry> staged,
+        Dictionary<string, GitTreeEntry> next, bool hard, string? only = null)
+    {
         var oldAttributes = hard ? null : new WorktreeAttributes(repo, paths, staged, token);
         var old = oldAttributes == null ? null : new WorktreeWriter(repo, paths, oldAttributes);
         var writer = new WorktreeWriter(repo, paths, new WorktreeAttributes(repo, paths, next, token));
         foreach (var (name, entry) in staged)
         {
             token.ThrowIfCancellationRequested();
+            if (only != null && !paths.Comparer.Equals(only, name)) continue;
             var incoming = next.GetValueOrDefault(name);
             if (!hard && incoming == entry) continue;
             var kind = Inspect(name);
@@ -70,6 +78,7 @@ internal sealed class WorktreeChanges(Repository repo, WorktreePaths paths, Canc
         foreach (var (name, entry) in next)
         {
             token.ThrowIfCancellationRequested();
+            if (only != null && !paths.Comparer.Equals(only, name)) continue;
             if (!hard && entry == staged.GetValueOrDefault(name)) continue;
             var kind = Inspect(name);
             if (kind == DiskKind.Directory)
@@ -97,7 +106,6 @@ internal sealed class WorktreeChanges(Repository repo, WorktreePaths paths, Canc
             }
             _put.Add((name, source));
         }
-        return next.Values.OrderBy(e => e.Path).Select(e => new GitIndexEntry(e)).ToArray();
     }
 
     private DiskKind Inspect(string name)
