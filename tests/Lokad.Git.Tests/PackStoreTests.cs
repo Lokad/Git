@@ -48,6 +48,16 @@ public sealed class PackStoreTests : IDisposable
         cache.Remember("b", b);
         Assert.Same(a, cache.Find("a"));
         Assert.Throws<OperationCanceledException>(() => cache.Candidate(first, new CancellationToken(true)));
+
+        // A pass through many previously unseen indexes cannot evict the
+        // working set on every iteration. Only exact hits earn protection.
+        for (int i = 0; i < 10; i++) cache.Remember($"scan-{i}", d);
+        Assert.Same(a, cache.Find("a"));
+        Assert.Null(cache.Find("c"));
+        Assert.Null(cache.Find("b"));
+        Assert.Same(d, cache.Find("scan-9"));
+        cache.Forget("a");
+        Assert.Null(cache.Candidate(first, default));
     }
 
     [Theory]
