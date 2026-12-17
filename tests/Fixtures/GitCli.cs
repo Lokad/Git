@@ -33,6 +33,7 @@ internal static class GitCli
         start.Environment["GIT_CONFIG_GLOBAL"] = Path.Combine(directory, "absent.gitconfig");
         start.Environment["GIT_ATTR_NOSYSTEM"] = "1";
         start.Environment["GIT_ALLOW_PROTOCOL"] = "file";
+        if (arguments[0] == "upload-pack") start.Environment["GIT_PROTOCOL"] = "version=2";
         start.Environment["GIT_NO_LAZY_FETCH"] = "1";
         start.Environment["GIT_TERMINAL_PROMPT"] = "0";
         start.Environment["GIT_CEILING_DIRECTORIES"] = Path.GetDirectoryName(directory);
