@@ -16,6 +16,13 @@ public sealed partial class Repository
         token.ThrowIfCancellationRequested();
         using var reservation = new ReferenceFiles();
         reservation.Reserve(Path.Combine(CommonDirectory, "lokad-repack"));
+        string config = Path.Combine(CommonDirectory, "config");
+        reservation.Reserve(config);
+        var current = _layout.PreviewConfig(config);
+        if (current.Configuration.LastOrDefault(e => e is
+            { Section: "extensions", Subsection: null, Name: "preciousobjects" }) is { } precious &&
+            RepositoryLayout.Boolean(precious.Value))
+            throw new NotSupportedException("Cannot retire packs or loose objects with extensions.preciousObjects enabled.");
         string objects = Path.Combine(CommonDirectory, "objects");
         string packs = Path.Combine(objects, "pack");
         EnsureDirectory(objects);
@@ -130,7 +137,6 @@ public sealed partial class Repository
 
     private HashSet<ObjectId> ProtectedObjects(ReferenceFiles reservation, CancellationToken token)
     {
-        reservation.Reserve(Path.Combine(CommonDirectory, "config"));
         reservation.Reserve(Path.Combine(CommonDirectory, "packed-refs"));
         reservation.Reserve(Path.Combine(CommonDirectory, "shallow"));
         var roots = new HashSet<ObjectId>(_refs.ReadShallow(token), ObjectId.DigestComparer.Instance);

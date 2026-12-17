@@ -45,6 +45,18 @@ public sealed class RepackTests : IDisposable
     }
 
     [Fact]
+    public void RechecksPreciousObjectsBeforeRetiringStorage()
+    {
+        var repo = Repository.Init(Root);
+        var blob = repo.WriteObject(GitObjectKind.Blob, "loose"u8).ToString();
+        File.AppendAllText(At(".git/config"), "[extensions]\npreciousObjects = true\n");
+        Assert.Throws<NotSupportedException>(() => repo.Repack());
+        Assert.Throws<NotSupportedException>(() => repo.Repack(true));
+        Assert.True(File.Exists(At($".git/objects/{blob[..2]}/{blob[2..]}")));
+        Assert.Empty(Directory.GetFiles(At(".git/objects/pack")));
+    }
+
+    [Fact]
     public void DamagedIndexLocksCorruptReflogAndCancellationPreventDestructiveRetirement()
     {
         var repo = Repository.Init(Root);
