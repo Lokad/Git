@@ -5,6 +5,9 @@
   <ItemGroup Condition="'$(MSBuildProjectName)' == 'Lokad.Git.Benchmarks'">
     <AllowedPackageReference Include="BenchmarkDotNet" />
   </ItemGroup>
+  <ItemGroup Condition="'$(MSBuildProjectName)' == 'SshNetExample'">
+    <AllowedPackageReference Include="SSH.NET" />
+  </ItemGroup>
 
   <Target Name="EnforcePackageAllowlist" BeforeTargets="CollectPackageReferences">
     <ItemGroup>

@@ -153,6 +153,8 @@ drains stderr separately and checks the exit status before publishing.
 HTTPS uses the platform trust store, disables redirects and accepts an
 optional `IGitCredentialProvider` for Basic authentication. Keep credentials
 out of URLs. No external commands or credential helpers are run.
+The [SSH.NET example](examples/SshNet/README.md) shows a pinned host and
+an explicit identity file with a separate loopback verification command.
 
 The receiver checks the pack checksum, reconstructs offset and reference
 deltas, verifies object IDs and traverses requested history in quarantine.

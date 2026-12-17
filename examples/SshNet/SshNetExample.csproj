@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFrameworks>net10.0;net11.0</TargetFrameworks>
+    <IsPackable>false</IsPackable>
+    <OutputType>Exe</OutputType>
+    <UseAppHost>false</UseAppHost>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="SSH.NET" />
+    <ProjectReference Include="../../src/Lokad.Git/Lokad.Git.csproj" />
+    <Compile Include="../../tests/Fixtures/TransferChecks.cs" Link="TransferChecks.cs" />
+  </ItemGroup>
+</Project>
