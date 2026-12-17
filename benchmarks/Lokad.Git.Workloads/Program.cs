@@ -187,6 +187,28 @@ foreach (int size in new[] { 4096, 2 << 20 })
     });
 }
 
+if (Include("write-refs"))
+{
+    using var fixture = new ReaderFixture(sha256, true);
+    var reader = Repository.Open(fixture.DirectoryPath);
+    reader.SetConfigValues("core", null, "logallrefupdates", ["true"]);
+    var actor = new GitIdentity("Ada", "ada@example.org", DateTimeOffset.FromUnixTimeSeconds(1700001100));
+    var tip = new GitReferenceValue(ObjectId.Parse(fixture.TipId));
+    var prior = new GitReferenceValue(ObjectId.Parse(fixture.TaggedCommitId));
+    const string main = "refs/heads/main", remote = "refs/remotes/origin/main";
+    reader.UpdateReferences([new(remote, null, tip)], actor, "initialize");
+    GitReferenceUpdate[] back = [new(main, tip, prior), new(remote, tip, prior)];
+    GitReferenceUpdate[] forward = [new(main, prior, tip), new(remote, prior, tip)];
+    int step = 0;
+    Run("write-refs", () =>
+    {
+        var updates = step++ % 2 == 0 ? back : forward;
+        reader.UpdateReferences(updates, actor, "advance");
+        return updates[0].Value;
+    }, expected => reader.FindReference(main)?.Value == expected && reader.FindReference(remote)?.Value == expected &&
+        reader.FindReference("HEAD")?.Id == expected?.Id);
+}
+
 if (Include("write-remote"))
 {
     using var fixture = Empty();
