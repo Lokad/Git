@@ -537,6 +537,42 @@ foreach (var mode in Enum.GetValues<GitRenameDetection>())
         actual => moves.Matches(mode, actual));
 }
 
+if ((large || smoke) && Include("moves-limit"))
+{
+    const GitRenameDetection mode = GitRenameDetection.Similarity;
+    var options = smoke ? new GitCompareOptions { Renames = mode, MaxCandidatePairs = 16 }
+                        : new GitCompareOptions { Renames = mode };
+    foreach (int count in smoke ? new[] { 8, 12 } : new[] { 632, 636 })
+    {
+        using var fixture = Empty();
+        var moves = Generate(fixture).Moves(count);
+        var reader = Repository.Open(fixture.DirectoryPath);
+        int pairs = count / 2 * (count / 2);
+        bool Rejects(GitCompareOptions limits, string expected)
+        {
+            try
+            {
+                using var changes = reader.Compare(moves.Before, moves.After, limits).GetEnumerator();
+                changes.MoveNext();
+                return false;
+            }
+            catch (GitRenameLimitException ex) when (ex.Limit == expected) { return true; }
+        }
+        // After exact matching the remaining source and target IDs are all
+        // distinct. Check both resource counts independently of timing.
+        var exact = new GitCompareOptions { Renames = mode, MaxCandidatePairs = pairs, MaxBlobReads = count };
+        var tooFew = new GitCompareOptions { Renames = mode, MaxCandidatePairs = pairs, MaxBlobReads = count - 1 };
+        if (!moves.Matches(mode, reader.Compare(moves.Before, moves.After, exact).ToArray()) ||
+            !Rejects(tooFew, nameof(options.MaxBlobReads)))
+            throw new InvalidDataException("Incorrect rename scoring budget.");
+        if (pairs > options.MaxCandidatePairs)
+            Run("moves-limit-rejected", () => Rejects(options, nameof(options.MaxCandidatePairs)), ok => ok);
+        else
+            Run("moves-limit-scored", () => reader.Compare(moves.Before, moves.After, options).ToArray(),
+                changes => moves.Matches(mode, changes));
+    }
+}
+
 foreach (var blob in BlobCase.Cases.Where(b => b.Depth == 50 || b is { Depth: > 0, Size: > 1048576 }))
 {
     string label = "delta-" + blob.Name;
