@@ -128,6 +128,19 @@ For a bare mirror, set `GitFetchOptions.RefSpecs` to `["+*:*"]` and
 `["+refs/heads/*:refs/builds/*"]`, `Tags = GitFetchTags.None` and
 `WriteFetchHead = false`. Pruning stays within mapped destinations.
 
+For a depth-one checkout, request the complete commit ID. A missing
+commit or an object of the wrong kind raises `GitFetchRejectedException`.
+Use the successful result for checkout so a failed request cannot select
+an earlier `FETCH_HEAD`.
+
+```csharp
+var result = repo.Fetch("origin", actor, new() { ExactCommit = id, Depth = 1 });
+repo.Checkout(result.FetchHead!.Value.ToString(), actor);
+```
+
+Set `Deepen` to extend shallow history by a number of generations, or
+`Unshallow` to retrieve the remaining ancestors from a complete source.
+
 ## Publish refs
 
 Each `GitReferenceUpdate` names a full ref or `HEAD` and supplies its

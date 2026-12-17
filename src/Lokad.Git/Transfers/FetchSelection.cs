@@ -15,6 +15,12 @@ internal sealed class FetchSelection
     {
         _advertised = advertised;
         _options = options;
+        if (options.ExactCommit is { } exact)
+        {
+            Wants.Add(exact.ToString(), exact);
+            _specs = [];
+            return;
+        }
         _specs = (options.RefSpecs ?? remote.FetchRefSpecs).Select(FetchRefSpec.Parse).ToArray();
         if (_specs.Length == 0) _specs = [FetchRefSpec.Parse("HEAD")];
         if (!_specs.Any(s => !s.Negative)) throw new ArgumentException("Expected a positive fetch refspec.");

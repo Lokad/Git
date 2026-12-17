@@ -12,24 +12,39 @@ public sealed partial class Repository
         ArgumentNullException.ThrowIfNull(committer);
         cancellationToken.ThrowIfCancellationRequested();
         options ??= new();
-        if (!Enum.IsDefined(options.Tags)) throw new ArgumentOutOfRangeException(nameof(options));
+        options.Validate(Format);
         var settings = FindRemote(remote) ?? throw new KeyNotFoundException("Missing remote.");
         var (source, _) = OpenLocal(settings.FetchUrls[0], WorkingDirectory ?? GitDirectory);
         if (source.Format != Format) throw new NotSupportedException("The remote has a different object format.");
-        var advertised = source._refs.Enumerate(cancellationToken)
+        if (options.ExactCommit is { } exact)
+        {
+            try
+            {
+                using var obj = source.ReadObject(exact, cancellationToken);
+                if (obj.Kind != GitObjectKind.Commit)
+                    throw new GitFetchRejectedException("The requested object is not a commit.");
+            }
+            catch (GitObjectNotFoundException)
+            {
+                throw new GitFetchRejectedException("The source did not provide the requested commit.");
+            }
+        }
+        var advertised = options.ExactCommit != null ? new(StringComparer.Ordinal) : source._refs.Enumerate(cancellationToken)
             .Where(r => r.Id != null && !new RefName(r.Name).IsPrivate)
             .ToDictionary(r => r.Name, r => r.Id!.Value, StringComparer.Ordinal);
-        var head = source.FindReference("HEAD")?.Id;
+        var head = options.ExactCommit ?? source.FindReference("HEAD")?.Id;
         var selection = new FetchSelection(settings, options, advertised, head, cancellationToken);
         var local = _refs.Enumerate(cancellationToken).ToDictionary(r => r.Name, StringComparer.Ordinal);
-        var boundaries = source._refs.ReadShallow(cancellationToken);
-        if (boundaries.Count != 0 || _refs.ReadShallow(cancellationToken).Count != 0)
-            throw new NotSupportedException("Full fetch requires complete source and destination histories.");
+        using var transaction = new ReferenceFiles();
+        string shallowPath = Path.Combine(CommonDirectory, "shallow");
+        transaction.Reserve(shallowPath);
+        var previous = _refs.ReadShallow(cancellationToken);
+        var boundaries = source.FetchBoundaries(options, selection.Wants.Values, previous, cancellationToken);
 
         using var pack = new IncomingPack(this);
         using var cursor = new PackStore.Cursor(_packs);
         var kinds = source.VisitObjects(selection.Wants.Values, boundaries, Transfer, cancellationToken);
-        if (options.Tags == GitFetchTags.Auto)
+        if (options.Tags == GitFetchTags.Auto && !options.ExactCommit.HasValue)
         {
             var tags = new List<ObjectId>();
             foreach (var (name, id) in advertised)
@@ -48,9 +63,11 @@ public sealed partial class Repository
         pack.Prepare(cancellationToken);
         pack.Publish(cancellationToken);
 
-        using var transaction = new ReferenceFiles();
+        var next = previous.Where(id => !kinds.ContainsKey(id)).ToHashSet();
+        next.UnionWith(boundaries.Where(kinds.ContainsKey));
+        if (!previous.SetEquals(next)) StageBoundaries(transaction, shallowPath, next, cancellationToken);
         var primary = StageFetchHead(transaction, selection, options.WriteFetchHead, head, cancellationToken);
-        _refs.StageUpdates(transaction, this, changes, committer, "fetch", cancellationToken);
+        _refs.StageUpdates(transaction, this, changes, committer, "fetch", cancellationToken, next);
         transaction.Publish(cancellationToken);
         return new(changes.AsReadOnly(), primary, pack.Count, pack.Bytes);
 

@@ -15,7 +15,7 @@ internal sealed partial class RefStore
     }
 
     internal void StageUpdates(ReferenceFiles transaction, Repository repo, IReadOnlyList<GitReferenceUpdate> changes,
-        GitIdentity? actor, string message, CancellationToken token)
+        GitIdentity? actor, string message, CancellationToken token, IReadOnlySet<ObjectId>? boundaries = null)
     {
         token.ThrowIfCancellationRequested();
         string? logSuffix = actor == null ? null : ReflogSuffix(actor, message);
@@ -70,7 +70,7 @@ internal sealed partial class RefStore
         }
 
         var targets = repo.VisitObjects(logs.Values.Where(v => v.New.HasValue).Select(v => v.New!.Value),
-            ReadShallow(token), null, token);
+            boundaries ?? ReadShallow(token), null, token);
         foreach (var (name, value) in logs)
         {
             token.ThrowIfCancellationRequested();
