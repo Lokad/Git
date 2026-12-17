@@ -80,6 +80,15 @@ checks the structure of trees, commits and tags before publishing. It
 leaves the input stream open. This low-level operation neither updates refs
 nor checks that referenced objects exist.
 
+## Clone a local repository
+
+`Repository.CloneBare(source, destination)` copies the objects reachable
+from branches, tags and HEAD into independent storage. Use a local path or
+`file://` URL and an absent or empty destination. The clone records the
+origin URL and keeps branches under `refs/heads/` without a fetch refspec.
+Pass a branch as the third argument to select it, or a tag or full commit
+ID to detach HEAD. Cancellation stops before publishing the clone.
+
 ## Publish refs
 
 Each `GitReferenceUpdate` names a full ref or `HEAD` and supplies its

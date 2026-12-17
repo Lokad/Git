@@ -6,11 +6,11 @@ internal sealed partial class RefStore
 {
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
 
-    internal void Update(Repository repo, IReadOnlyList<GitReferenceUpdate> changes, GitIdentity actor,
+    internal void Update(Repository repo, IReadOnlyList<GitReferenceUpdate> changes, GitIdentity? actor,
         string message, CancellationToken token, Action<ReferenceWriteStep, string>? before = null)
     {
         token.ThrowIfCancellationRequested();
-        string logSuffix = ReflogSuffix(actor, message);
+        string? logSuffix = actor == null ? null : ReflogSuffix(actor, message);
         var updates = new Dictionary<string, GitReferenceUpdate>(StringComparer.Ordinal);
         foreach (var update in changes)
         {
@@ -71,7 +71,7 @@ internal sealed partial class RefStore
                 && targets[id] != GitObjectKind.Commit)
                 throw new InvalidOperationException("Branches and HEAD must point to commits.");
             bool deleting = updates.TryGetValue(name, out var update) && update.Value == null;
-            StageLog(transaction, name, value.Old, value.New, deleting, logSuffix, token);
+            if (logSuffix != null) StageLog(transaction, name, value.Old, value.New, deleting, logSuffix, token);
         }
 
         // As with git update-ref, new loose values shadow packed entries.
