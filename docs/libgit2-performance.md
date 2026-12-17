@@ -1,23 +1,25 @@
 # Reader performance against libgit2
 
-In **58 of 110 cases**, Lokad.Git was faster than libgit2 or within 10%
-of its time in both full runs. On a fresh repository
-with 10,000 commits and regular merges, walking the full history took
-15.2 ms with Lokad.Git and 24.5 ms with libgit2. Selecting the last 100
-by a two-dot range took 5.51 ms with Lokad.Git and 0.32 ms with libgit2.
-At 100,000 commits, the same range size took
-60.23 ms with Lokad.Git and 0.33 ms with libgit2.
-Lokad.Git checks the entire reachable graph for the first range.
+In **55 of 110 cases**, Lokad.Git was faster than libgit2 or within 10%
+of its time in both full runs. The largest gap was a two-dot range
+returning 100 commits from a history of 100,000. It took 57.78 ms with
+Lokad.Git and 0.33 ms with libgit2. Lokad.Git checks the entire
+reachable graph for the first range.
+
+On a fresh repository with 10,000 commits and regular merges, walking
+the full history took 15.0 ms with Lokad.Git and 24.5 ms with libgit2.
+Selecting the last 100 by a two-dot range took 5.21 ms with Lokad.Git
+and 0.32 ms with libgit2.
 
 Of the 51 cases that exceeded the limit in both runs, 25 were reference
 lookups, including every lookup by name on the 10,000-reference fixture.
-The warm first-parent walk met the limit in only one full run.
+Four cached commit lookups met the limit in only one full run.
 
 | Family | Met in both | Total | Cases over the limit in at least one run |
 | --- | ---: | ---: | --- |
-| Basic reader operations (`baseline`) | 26 | 28 | Warm packed release with two independent lookups and warm first-parent walk |
+| Basic reader operations (`baseline`) | 25 | 28 | Warm packed release with two independent lookups and both cached commit lookups |
 | Git repacks | 3 | 6 | All three two-dot ranges |
-| References | 3 | 28 | All except the two known-ID reads and the miss on 10 names |
+| References | 1 | 28 | All except the miss on 10 names |
 | History | 5 | 17 | All 12 two-dot ranges |
 | Storage | 1 | 6 | All three shuffled raw reads and absent IDs at 8 and 64 packs |
 | Trees | 8 | 8 | None |
@@ -47,53 +49,53 @@ second run’s median ratio. The target is 1.10 or lower in each run.
 
 | Operation | Lokad.Git µs | libgit2 µs | Ratio | Middle nine | Repeat | Lokad.Git B |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Open loose repository | 17.199 | 29.195 | 0.590 | 0.585–0.593 | 0.589 | 6,792 |
-| Open packed repository | 24.040 | 29.022 | 0.826 | 0.819–0.829 | 0.820 | 8,544 |
-| Loose release, independent, warm | 34.314 | 35.379 | 0.971 | 0.957–0.976 | 0.972 | 8,600 |
-| Packed release, independent, warm | 32.634 | 21.812 | 1.498 | 1.493–1.502 | 1.493 | 7,608 |
-| Packed release, paired, warm | 21.537 | 21.833 | 0.987 | 0.983–0.996 | 0.982 | 6,496 |
-| Short branch, 10,000 refs, warm | 47.382 | 8.901 | 5.293 | 5.250–5.393 | 5.296 | 2,528 |
-| 1,000 commits, first-parent walk, warm | 34.399 | 28.455 | 1.208 | 1.207–1.226 | 0.982 | 376 |
-| 1,000 commits, first-parent walk, fresh | 1,142.695 | 2,140.459 | 0.535 | 0.526–0.539 | 0.537 | 1,280,627 |
-| Same IDs, Git level 1, fresh | 1,139.936 | 2,138.696 | 0.533 | 0.527–0.542 | 0.533 | 1,280,626 |
-| Same IDs, Git default without deltas, fresh | 1,934.879 | 3,254.646 | 0.593 | 0.588–0.605 | 0.595 | 1,280,628 |
-| Same IDs, Git default with delta search, fresh | 1,938.929 | 3,282.332 | 0.594 | 0.577–0.597 | 0.595 | 1,280,628 |
-| 10,000 commits with merges, fresh | 15,164.725 | 24,511.200 | 0.619 | 0.612–0.632 | 0.603 | 14,119,944 |
-| First 100 in time order, fresh | 719.347 | 23,622.000 | 0.030 | 0.030–0.031 | 0.040 | 1,479,426 |
-| Full topological walk, fresh | 15,074.788 | 24,252.600 | 0.621 | 0.610–0.630 | 0.645 | 15,669,064 |
-| Range of 100, 1,000 commits with merges, fresh | 658.943 | 320.647 | 2.053 | 2.045–2.083 | 2.028 | 329,042 |
-| Range of 100, 10,000 commits with merges, fresh | 5,505.109 | 323.268 | 17.054 | 16.843–17.097 | 17.219 | 1,518,823 |
-| Range of 100, 20,000 commits with merges, fresh | 10,975.073 | 336.239 | 32.633 | 32.546–33.961 | 33.350 | 2,844,837 |
-| Range of 100, 25,000 commits with merges, fresh | 14,605.663 | 324.718 | 44.979 | 44.590–45.317 | 42.969 | 2,822,340 |
-| Range of 100, 100,000 commits with merges, fresh | 60,226.850 | 332.404 | 179.917 | 176.231–192.268 | 181.407 | 10,697,072 |
-| Range of 100, 10,000 commits, newest first, fresh | 5,461.317 | 322.580 | 16.884 | 16.849–17.001 | 17.199 | 1,518,815 |
-| Range of 100, 10,000 commits, grouped by type, fresh | 5,435.617 | 325.727 | 16.706 | 16.568–17.298 | 16.863 | 1,518,815 |
-| Range of 100, 10,000 commits, even and odd halves, fresh | 5,608.468 | 326.775 | 17.134 | 17.048–17.214 | 17.442 | 1,518,895 |
-| Range of 100, 10,000 commits, shuffled, fresh | 12,244.070 | 332.297 | 36.829 | 36.613–37.181 | 36.164 | 1,518,891 |
-| Range of 100, 10,000 commits, long fork, fresh | 5,424.800 | 329.251 | 16.472 | 16.434–16.684 | 16.805 | 1,516,999 |
-| Range of 100, 10,000 commits, long fork in two packs, fresh | 6,131.175 | 349.720 | 17.536 | 17.460–17.586 | 17.187 | 2,343,925 |
-| Range of 100, 10,000 commits, Git level 1, fresh | 5,421.687 | 332.816 | 16.287 | 16.238–16.346 | 15.834 | 1,518,815 |
-| Range of 100, 10,000 commits, Git default without deltas, fresh | 13,704.667 | 462.745 | 29.603 | 29.514–29.696 | 29.980 | 1,518,839 |
-| Range of 100, 10,000 commits, Git default with delta search, fresh | 16,406.671 | 536.531 | 30.488 | 30.372–31.102 | 31.297 | 5,168,472 |
-| 64 raw reads across 64 packs, warm | 1,668.171 | 686.059 | 2.430 | 2.426–2.444 | 2.461 | 235,523 |
-| Absent ID in 64 packs, warm | 151.989 | 64.035 | 2.377 | 2.339–2.413 | 2.307 | 1,936 |
-| Path 32 directories deep, fresh | 108.083 | 107.120 | 1.011 | 1.002–1.019 | 1.010 | 167,516 |
-| Last of 10,000 files, fresh | 1,288.069 | 1,481.427 | 0.866 | 0.861–0.876 | 0.915 | 863,341 |
-| 3,000 shuffled paths, warm | 1,661.827 | 4,168,176.800 | <0.001 | <0.001 | <0.001 | 984,000 |
-| Equal roots, warm | 0.051 | 3,176.697 | <0.001 | <0.001 | <0.001 | 0 |
-| 100 scattered edits, warm | 1,246.108 | 3,192.787 | 0.390 | 0.389–0.392 | 0.384 | 22,352 |
-| Whole tree, 12,500 changes, both modes and IDs, warm | 2,088.273 | 3,874.745 | 0.539 | 0.536–0.561 | 0.500 | 2,700,752 |
-| 4 KiB packed blob, warm | 0.175 | 7.241 | 0.024 | 0.024–0.025 | 0.024 | 4,184 |
-| 4 KiB packed blob, fresh | 42.508 | 71.775 | 0.592 | 0.589–0.599 | 0.588 | 19,360 |
-| 8 MiB loose blob, warm | 19,672.600 | 22,672.240 | 0.869 | 0.862–0.872 | 0.871 | 10,192 |
-| 512 KiB text, verified, warm | 481.966 | 1,080.664 | 0.446 | 0.443–0.448 | 0.351 | 526,451 |
-| 512 KiB random bytes, verified, warm | 1,320.411 | 2,073.817 | 0.637 | 0.629–0.731 | 0.633 | 526,450 |
-| 64 MiB text, verified, warm | 85,648.600 | 171,341.000 | 0.500 | 0.494–0.506 | 0.500 | 2,640 |
-| 32 mixed deltas, fresh | 131.163 | 87.049 | 1.509 | 1.499–1.515 | 1.503 | 45,833 |
-| 8 mixed deltas, 256 KiB, verified, warm | 35.166 | 345.084 | 0.102 | 0.102–0.102 | 0.087 | 263,795 |
-| 50 mixed deltas, 256 KiB text, verified, warm | 35.494 | 347.356 | 0.102 | 0.100–0.102 | 0.088 | 263,803 |
-| 50 mixed deltas, 256 KiB binary, verified, warm | 50.192 | 349.441 | 0.144 | 0.143–0.146 | 0.129 | 263,795 |
-| 8 mixed deltas, 2 MiB, verified, warm | 13,725.056 | 4,698.154 | 2.924 | 2.896–2.943 | 2.249 | 37,688 |
+| Open loose repository | 16.991 | 29.206 | 0.581 | 0.579–0.583 | 0.592 | 6,792 |
+| Open packed repository | 23.804 | 29.130 | 0.816 | 0.808–0.822 | 0.830 | 8,544 |
+| Loose release, independent, warm | 34.156 | 35.201 | 0.970 | 0.967–0.980 | 0.975 | 8,600 |
+| Packed release, independent, warm | 33.833 | 22.623 | 1.509 | 1.469–1.517 | 1.498 | 7,608 |
+| Packed release, paired, warm | 21.277 | 21.589 | 0.985 | 0.969–0.993 | 0.982 | 6,496 |
+| Short branch, 10,000 refs, warm | 46.410 | 8.802 | 5.279 | 5.264–5.474 | 5.359 | 2,528 |
+| 1,000 commits, first-parent walk, warm | 27.914 | 28.537 | 0.979 | 0.973–0.989 | 0.989 | 376 |
+| 1,000 commits, first-parent walk, fresh | 1,138.225 | 2,139.823 | 0.532 | 0.529–0.544 | 0.533 | 1,280,626 |
+| Same IDs, Git level 1, fresh | 1,127.248 | 2,135.238 | 0.526 | 0.522–0.531 | 0.534 | 1,280,626 |
+| Same IDs, Git default without deltas, fresh | 1,950.116 | 3,237.311 | 0.602 | 0.599–0.610 | 0.610 | 1,280,628 |
+| Same IDs, Git default with delta search, fresh | 1,954.306 | 3,231.586 | 0.604 | 0.602–0.607 | 0.606 | 1,280,628 |
+| 10,000 commits with merges, fresh | 15,023.513 | 24,518.220 | 0.612 | 0.603–0.621 | 0.567 | 14,119,944 |
+| First 100 in time order, fresh | 808.766 | 23,516.640 | 0.034 | 0.034–0.035 | 0.029 | 1,479,427 |
+| Full topological walk, fresh | 14,989.737 | 24,168.300 | 0.618 | 0.611–0.625 | 0.600 | 15,669,064 |
+| Range of 100, 1,000 commits with merges, fresh | 624.074 | 319.080 | 1.960 | 1.935–1.966 | 1.933 | 329,041 |
+| Range of 100, 10,000 commits with merges, fresh | 5,210.078 | 321.210 | 16.216 | 16.063–16.428 | 15.428 | 1,518,815 |
+| Range of 100, 20,000 commits with merges, fresh | 10,179.450 | 334.084 | 30.420 | 30.302–31.855 | 29.628 | 2,844,851 |
+| Range of 100, 25,000 commits with merges, fresh | 13,587.367 | 324.079 | 41.818 | 41.552–42.203 | 39.857 | 2,822,331 |
+| Range of 100, 100,000 commits with merges, fresh | 57,781.950 | 333.782 | 166.798 | 163.401–179.807 | 170.208 | 10,697,072 |
+| Range of 100, 10,000 commits, newest first, fresh | 5,074.229 | 320.185 | 15.849 | 15.831–16.080 | 15.425 | 1,518,827 |
+| Range of 100, 10,000 commits, grouped by type, fresh | 5,046.275 | 323.674 | 15.588 | 15.538–15.978 | 15.159 | 1,518,827 |
+| Range of 100, 10,000 commits, even and odd halves, fresh | 5,208.191 | 324.747 | 16.029 | 15.908–16.048 | 15.605 | 1,518,887 |
+| Range of 100, 10,000 commits, shuffled, fresh | 11,515.700 | 330.791 | 34.661 | 34.016–35.585 | 34.423 | 1,518,875 |
+| Range of 100, 10,000 commits, long fork, fresh | 5,038.000 | 327.010 | 15.441 | 15.351–15.532 | 15.044 | 1,517,011 |
+| Range of 100, 10,000 commits, long fork in two packs, fresh | 5,784.010 | 350.256 | 16.473 | 16.365–16.514 | 15.977 | 2,343,923 |
+| Range of 100, 10,000 commits, Git level 1, fresh | 5,039.167 | 334.487 | 15.038 | 14.993–15.189 | 15.129 | 1,518,827 |
+| Range of 100, 10,000 commits, Git default without deltas, fresh | 13,586.233 | 462.809 | 29.433 | 29.066–29.926 | 29.201 | 1,518,839 |
+| Range of 100, 10,000 commits, Git default with delta search, fresh | 16,552.643 | 532.478 | 31.203 | 30.891–31.416 | 31.054 | 5,168,472 |
+| 64 raw reads across 64 packs, warm | 1,657.588 | 687.799 | 2.410 | 2.407–2.415 | 2.444 | 235,523 |
+| Absent ID in 64 packs, warm | 151.707 | 64.683 | 2.346 | 2.335–2.354 | 2.334 | 1,936 |
+| Path 32 directories deep, fresh | 107.248 | 105.336 | 1.017 | 0.980–1.024 | 1.017 | 167,516 |
+| Last of 10,000 files, fresh | 1,298.907 | 1,473.665 | 0.875 | 0.852–0.884 | 0.909 | 863,342 |
+| 3,000 shuffled paths, warm | 1,607.956 | 4,161,140.600 | <0.001 | <0.001 | <0.001 | 984,000 |
+| Equal roots, warm | 0.050 | 3,154.689 | <0.001 | <0.001 | <0.001 | 0 |
+| 100 scattered edits, warm | 1,214.310 | 3,183.108 | 0.381 | 0.379–0.384 | 0.380 | 22,352 |
+| Whole tree, 12,500 changes, both modes and IDs, warm | 2,013.756 | 3,870.742 | 0.519 | 0.518–0.534 | 0.474 | 2,700,752 |
+| 4 KiB packed blob, warm | 0.175 | 7.284 | 0.024 | 0.024–0.024 | 0.028 | 4,184 |
+| 4 KiB packed blob, fresh | 41.876 | 71.446 | 0.586 | 0.585–0.588 | 0.592 | 19,360 |
+| 8 MiB loose blob, warm | 19,698.117 | 22,701.320 | 0.866 | 0.853–0.874 | 0.869 | 10,192 |
+| 512 KiB text, verified, warm | 450.222 | 1,081.601 | 0.415 | 0.414–0.419 | 0.352 | 526,451 |
+| 512 KiB random bytes, verified, warm | 1,329.082 | 2,073.679 | 0.640 | 0.638–0.678 | 0.633 | 526,451 |
+| 64 MiB text, verified, warm | 85,533.300 | 171,557.800 | 0.495 | 0.492–0.502 | 0.495 | 2,640 |
+| 32 mixed deltas, fresh | 129.154 | 85.833 | 1.505 | 1.500–1.508 | 1.513 | 45,833 |
+| 8 mixed deltas, 256 KiB, verified, warm | 34.938 | 345.937 | 0.101 | 0.100–0.102 | 0.088 | 263,795 |
+| 50 mixed deltas, 256 KiB text, verified, warm | 35.265 | 345.916 | 0.102 | 0.101–0.103 | 0.089 | 263,803 |
+| 50 mixed deltas, 256 KiB binary, verified, warm | 50.885 | 348.662 | 0.146 | 0.145–0.146 | 0.130 | 263,795 |
+| 8 mixed deltas, 2 MiB, verified, warm | 13,654.667 | 4,697.524 | 2.907 | 2.901–2.914 | 2.860 | 37,688 |
 
 <details>
 <summary>All 63 remaining paired measurements</summary>
@@ -107,69 +109,69 @@ it verifies and copies one object.
 
 | Case | Lokad.Git µs | libgit2 µs | Ratio | Middle nine | Repeat | Lokad.Git B |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `loose-Commit-warm` | 0.025 | 0.030 | 0.840 | 0.837–0.841 | 0.854 | 0 |
-| `loose-Diff-warm` | 1.191 | 6.184 | 0.193 | 0.192–0.193 | 0.192 | 1,952 |
-| `loose-Release-fresh` | 132.197 | 145.221 | 0.911 | 0.908–0.915 | 0.922 | 69,937 |
-| `loose-ReleasePair-warm` | 28.787 | 35.387 | 0.814 | 0.810–0.819 | 0.812 | 7,416 |
-| `loose-ReleasePair-fresh` | 127.139 | 145.793 | 0.875 | 0.868–0.880 | 0.888 | 68,753 |
-| `packed-Commit-warm` | 0.026 | 0.030 | 0.849 | 0.846–0.856 | 0.867 | 0 |
-| `packed-Diff-warm` | 1.193 | 6.151 | 0.194 | 0.188–0.195 | 0.192 | 1,952 |
-| `packed-Release-fresh` | 88.881 | 112.704 | 0.788 | 0.785–0.793 | 0.791 | 30,153 |
-| `packed-ReleasePair-fresh` | 77.525 | 112.554 | 0.688 | 0.686–0.696 | 0.693 | 29,041 |
-| `wide-Find-warm` | 0.090 | 120.485 | <0.001 | <0.001 | <0.001 | 0 |
-| `deep-Find-warm` | 0.112 | 1.093 | 0.102 | 0.100–0.103 | 0.093 | 0 |
-| `history-Diff-warm` | 119.334 | 299.610 | 0.398 | 0.390–0.402 | 0.400 | 1,328 |
-| `wide-Find-fresh` | 185.025 | 198.714 | 0.931 | 0.928–0.947 | 0.926 | 183,069 |
-| `history-Diff-fresh` | 382.057 | 422.375 | 0.904 | 0.900–0.906 | 0.901 | 224,758 |
-| `Loose4MiB-Blob-warm` | 9,709.936 | 11,231.282 | 0.864 | 0.863–0.874 | 0.864 | 6,072 |
-| `Delta32x4KiB-Blob-warm` | 0.176 | 5.841 | 0.030 | 0.030–0.030 | 0.030 | 4,184 |
-| `Delta32x4KiB-Blob-fresh` | 73.694 | 85.306 | 0.864 | 0.862–0.878 | 0.876 | 47,569 |
-| `refs10-branch-Reference-warm` | 15.124 | 8.525 | 1.775 | 1.768–1.778 | 1.771 | 2,528 |
-| `refs10-branch-Resolve-warm` | 16.041 | 8.747 | 1.835 | 1.804–1.842 | 1.838 | 3,168 |
-| `refs10-tag-Reference-warm` | 14.921 | 5.672 | 2.632 | 2.624–2.637 | 2.627 | 2,488 |
-| `refs10-tag-Resolve-warm` | 15.857 | 5.895 | 2.687 | 2.682–2.696 | 2.698 | 3,072 |
-| `refs10-full-branch-Reference-warm` | 10.527 | 2.873 | 3.665 | 3.585–3.702 | 3.608 | 1,360 |
-| `refs10-full-branch-Resolve-warm` | 11.364 | 3.090 | 3.681 | 3.660–3.713 | 3.662 | 2,000 |
-| `refs10-full-tag-Reference-warm` | 10.506 | 2.893 | 3.642 | 3.623–3.671 | 3.587 | 1,344 |
-| `refs10-full-tag-Resolve-warm` | 11.342 | 3.119 | 3.628 | 3.521–3.645 | 3.632 | 1,960 |
-| `refs10-override-Reference-warm` | 21.212 | 10.548 | 2.012 | 2.005–2.016 | 2.011 | 2,976 |
-| `refs10-override-Resolve-warm` | 22.110 | 10.736 | 2.062 | 2.058–2.075 | 2.071 | 3,592 |
-| `refs10-miss-Reference-warm` | 14.932 | 13.921 | 1.073 | 1.069–1.078 | 1.079 | 2,576 |
-| `refs10-Commit-warm` | 0.026 | 0.030 | 0.858 | 0.857–0.871 | 0.846 | 0 |
-| `refs10-Endpoints-warm` | 30.173 | 14.711 | 2.057 | 2.046–2.065 | 2.042 | 5,160 |
-| `refs10-EndpointPair-warm` | 18.954 | 14.635 | 1.295 | 1.274–1.300 | 1.298 | 4,048 |
-| `refs10000-branch-Resolve-warm` | 48.234 | 9.099 | 5.315 | 5.280–5.407 | 5.292 | 3,168 |
-| `refs10000-tag-Reference-warm` | 46.742 | 5.989 | 7.795 | 7.713–7.882 | 7.937 | 2,488 |
-| `refs10000-tag-Resolve-warm` | 48.419 | 6.184 | 7.820 | 7.810–7.933 | 7.786 | 3,072 |
-| `refs10000-full-branch-Reference-warm` | 41.814 | 3.007 | 13.967 | 13.875–14.443 | 14.148 | 1,360 |
-| `refs10000-full-branch-Resolve-warm` | 44.031 | 3.207 | 13.716 | 13.651–13.881 | 13.542 | 2,000 |
-| `refs10000-full-tag-Reference-warm` | 42.147 | 3.033 | 13.903 | 13.884–13.952 | 13.951 | 1,344 |
-| `refs10000-full-tag-Resolve-warm` | 43.844 | 3.241 | 13.528 | 13.447–14.008 | 13.259 | 1,960 |
-| `refs10000-override-Reference-warm` | 52.550 | 10.813 | 4.858 | 4.804–4.948 | 4.848 | 2,976 |
-| `refs10000-override-Resolve-warm` | 55.160 | 11.002 | 5.006 | 4.993–5.050 | 4.948 | 3,592 |
-| `refs10000-miss-Reference-warm` | 46.652 | 14.557 | 3.202 | 3.181–3.282 | 3.235 | 2,576 |
-| `refs10000-Commit-warm` | 0.025 | 0.030 | 0.840 | 0.836–0.841 | 0.822 | 0 |
-| `refs10000-Endpoints-warm` | 93.748 | 15.318 | 6.118 | 6.077–6.249 | 6.192 | 5,160 |
-| `refs10000-EndpointPair-warm` | 51.120 | 15.323 | 3.329 | 3.320–3.351 | 3.359 | 4,048 |
-| `linear10000-History-fresh` | 14,006.771 | 23,963.500 | 0.587 | 0.579–0.592 | 0.612 | 14,031,944 |
-| `linear10000-100-History-fresh` | 720.723 | 23,171.860 | 0.031 | 0.031–0.032 | 0.041 | 1,478,546 |
-| `linear10000-Range-fresh` | 5,385.591 | 324.554 | 16.584 | 16.518–16.645 | 17.002 | 1,516,879 |
-| `packs1-RawSeries-warm` | 1,689.224 | 557.705 | 3.005 | 2.955–3.029 | 2.962 | 235,523 |
-| `packs1-Missing-warm` | 10.578 | 10.369 | 1.018 | 0.998–1.034 | 1.031 | 1,936 |
-| `packs8-RawSeries-warm` | 1,660.876 | 577.419 | 2.872 | 2.849–2.921 | 2.854 | 235,523 |
-| `packs8-Missing-warm` | 25.831 | 15.311 | 1.686 | 1.683–1.697 | 1.668 | 1,936 |
-| `text64k-RawSeries-warm` | 55.405 | 122.356 | 0.453 | 0.452–0.454 | 0.449 | 67,626 |
-| `entropy64k-RawSeries-warm` | 174.094 | 253.829 | 0.686 | 0.684–0.696 | 0.683 | 67,626 |
-| `looseEntropy2m-RawSeries-warm` | 6,667.233 | 8,454.900 | 0.788 | 0.780–0.793 | 0.672 | 10,136 |
-| `entropy2m-RawSeries-warm` | 6,741.311 | 8,419.007 | 0.801 | 0.795–0.803 | 0.801 | 6,760 |
-| `ofs1-RawSeries-warm` | 13.042 | 5.540 | 2.340 | 2.335–2.361 | 2.270 | 5,728 |
-| `ofs1-Blob-fresh` | 46.782 | 73.263 | 0.638 | 0.631–0.639 | 0.641 | 24,897 |
-| `ofs8-RawSeries-warm` | 13.022 | 5.575 | 2.333 | 2.315–2.383 | 2.262 | 5,728 |
-| `ofs8-Blob-fresh` | 66.174 | 75.219 | 0.881 | 0.877–0.883 | 0.869 | 29,657 |
-| `mixed32-RawSeries-warm` | 12.850 | 5.785 | 2.223 | 2.214–2.227 | 2.176 | 5,728 |
-| `tree10000-first-Find-fresh` | 1,287.234 | 1,484.335 | 0.867 | 0.862–0.875 | 0.910 | 863,340 |
-| `tree10000-middle-Find-fresh` | 1,292.947 | 1,483.111 | 0.869 | 0.861–0.875 | 0.918 | 863,340 |
-| `tree10000-MissingPath-warm` | 0.340 | 1,387.901 | <0.001 | <0.001 | <0.001 | 128 |
+| `loose-Commit-warm` | 0.025 | 0.030 | 0.829 | 0.828–0.833 | 1.184 | 0 |
+| `loose-Diff-warm` | 1.192 | 6.178 | 0.193 | 0.192–0.194 | 0.193 | 1,952 |
+| `loose-Release-fresh` | 131.080 | 144.255 | 0.907 | 0.905–0.910 | 0.922 | 69,937 |
+| `loose-ReleasePair-warm` | 28.337 | 35.120 | 0.807 | 0.804–0.812 | 0.815 | 7,416 |
+| `loose-ReleasePair-fresh` | 124.806 | 143.912 | 0.867 | 0.850–0.868 | 0.885 | 68,753 |
+| `packed-Commit-warm` | 0.025 | 0.030 | 0.827 | 0.825–0.830 | 1.194 | 0 |
+| `packed-Diff-warm` | 1.199 | 6.236 | 0.191 | 0.188–0.194 | 0.193 | 1,952 |
+| `packed-Release-fresh` | 87.505 | 111.708 | 0.784 | 0.778–0.790 | 0.802 | 30,153 |
+| `packed-ReleasePair-fresh` | 76.222 | 111.819 | 0.681 | 0.677–0.683 | 0.698 | 29,041 |
+| `wide-Find-warm` | 0.090 | 120.367 | <0.001 | <0.001 | <0.001 | 0 |
+| `deep-Find-warm` | 0.106 | 1.101 | 0.096 | 0.095–0.099 | 0.093 | 0 |
+| `history-Diff-warm` | 120.764 | 299.269 | 0.404 | 0.403–0.410 | 0.397 | 1,328 |
+| `wide-Find-fresh` | 184.192 | 197.389 | 0.934 | 0.927–0.939 | 0.929 | 183,069 |
+| `history-Diff-fresh` | 381.856 | 419.418 | 0.910 | 0.897–0.914 | 0.897 | 224,758 |
+| `Loose4MiB-Blob-warm` | 9,736.408 | 11,269.255 | 0.863 | 0.861–0.866 | 0.864 | 6,072 |
+| `Delta32x4KiB-Blob-warm` | 0.173 | 5.850 | 0.030 | 0.029–0.030 | 0.034 | 4,184 |
+| `Delta32x4KiB-Blob-fresh` | 73.533 | 84.332 | 0.870 | 0.858–0.884 | 0.874 | 47,569 |
+| `refs10-branch-Reference-warm` | 14.870 | 8.464 | 1.757 | 1.715–1.767 | 1.787 | 2,528 |
+| `refs10-branch-Resolve-warm` | 15.718 | 8.612 | 1.826 | 1.820–1.836 | 1.843 | 3,168 |
+| `refs10-tag-Reference-warm` | 14.710 | 5.621 | 2.618 | 2.607–2.626 | 2.629 | 2,488 |
+| `refs10-tag-Resolve-warm` | 15.643 | 5.846 | 2.672 | 2.665–2.683 | 2.701 | 3,072 |
+| `refs10-full-branch-Reference-warm` | 10.233 | 2.867 | 3.569 | 3.559–3.581 | 3.618 | 1,360 |
+| `refs10-full-branch-Resolve-warm` | 11.185 | 3.095 | 3.614 | 3.605–3.623 | 3.693 | 2,000 |
+| `refs10-full-tag-Reference-warm` | 10.223 | 2.884 | 3.549 | 3.533–3.699 | 3.628 | 1,344 |
+| `refs10-full-tag-Resolve-warm` | 11.150 | 3.100 | 3.603 | 3.596–3.612 | 3.655 | 1,960 |
+| `refs10-override-Reference-warm` | 20.927 | 10.503 | 1.993 | 1.983–2.001 | 2.010 | 2,976 |
+| `refs10-override-Resolve-warm` | 21.865 | 10.661 | 2.049 | 2.044–2.060 | 2.080 | 3,592 |
+| `refs10-miss-Reference-warm` | 14.782 | 13.861 | 1.067 | 1.061–1.070 | 1.081 | 2,576 |
+| `refs10-Commit-warm` | 0.025 | 0.030 | 0.837 | 0.821–0.860 | 1.252 | 0 |
+| `refs10-Endpoints-warm` | 29.639 | 14.541 | 2.040 | 2.028–2.045 | 2.061 | 5,160 |
+| `refs10-EndpointPair-warm` | 18.669 | 14.490 | 1.288 | 1.285–1.292 | 1.296 | 4,048 |
+| `refs10000-branch-Resolve-warm` | 48.159 | 8.989 | 5.365 | 5.342–5.490 | 5.392 | 3,168 |
+| `refs10000-tag-Reference-warm` | 46.238 | 5.897 | 7.852 | 7.819–7.879 | 7.993 | 2,488 |
+| `refs10000-tag-Resolve-warm` | 47.842 | 6.125 | 7.791 | 7.732–7.829 | 7.976 | 3,072 |
+| `refs10000-full-branch-Reference-warm` | 41.914 | 2.979 | 14.099 | 13.894–14.305 | 14.184 | 1,360 |
+| `refs10000-full-branch-Resolve-warm` | 43.084 | 3.187 | 13.498 | 13.367–13.590 | 13.782 | 2,000 |
+| `refs10000-full-tag-Reference-warm` | 41.850 | 3.015 | 13.887 | 13.820–13.985 | 14.139 | 1,344 |
+| `refs10000-full-tag-Resolve-warm` | 44.103 | 3.240 | 13.607 | 13.343–13.730 | 13.714 | 1,960 |
+| `refs10000-override-Reference-warm` | 53.177 | 10.820 | 4.883 | 4.850–5.049 | 4.959 | 2,976 |
+| `refs10000-override-Resolve-warm` | 54.306 | 10.974 | 4.940 | 4.891–4.997 | 5.007 | 3,592 |
+| `refs10000-miss-Reference-warm` | 46.536 | 14.402 | 3.222 | 3.207–3.242 | 3.286 | 2,576 |
+| `refs10000-Commit-warm` | 0.025 | 0.030 | 0.836 | 0.830–0.838 | 1.183 | 0 |
+| `refs10000-Endpoints-warm` | 93.188 | 15.211 | 6.127 | 6.093–6.203 | 6.202 | 5,160 |
+| `refs10000-EndpointPair-warm` | 50.432 | 15.301 | 3.297 | 3.268–3.440 | 3.387 | 4,048 |
+| `linear10000-History-fresh` | 13,907.086 | 23,994.000 | 0.583 | 0.573–0.591 | 0.586 | 14,031,944 |
+| `linear10000-100-History-fresh` | 798.518 | 23,094.380 | 0.035 | 0.034–0.035 | 0.029 | 1,478,547 |
+| `linear10000-Range-fresh` | 5,120.746 | 323.364 | 15.836 | 15.541–15.958 | 15.224 | 1,516,891 |
+| `packs1-RawSeries-warm` | 1,640.362 | 556.235 | 2.951 | 2.939–2.966 | 2.960 | 235,523 |
+| `packs1-Missing-warm` | 10.210 | 10.027 | 1.021 | 1.002–1.024 | 1.029 | 1,936 |
+| `packs8-RawSeries-warm` | 1,641.971 | 573.431 | 2.861 | 2.858–2.873 | 2.890 | 235,523 |
+| `packs8-Missing-warm` | 25.658 | 15.312 | 1.673 | 1.670–1.679 | 1.687 | 1,936 |
+| `text64k-RawSeries-warm` | 55.340 | 122.604 | 0.451 | 0.448–0.452 | 0.451 | 67,626 |
+| `entropy64k-RawSeries-warm` | 174.271 | 253.884 | 0.687 | 0.684–0.688 | 0.685 | 67,626 |
+| `looseEntropy2m-RawSeries-warm` | 6,670.728 | 8,485.914 | 0.786 | 0.785–0.789 | 0.788 | 10,136 |
+| `entropy2m-RawSeries-warm` | 6,756.741 | 8,400.050 | 0.804 | 0.801–0.805 | 0.798 | 6,760 |
+| `ofs1-RawSeries-warm` | 12.731 | 5.538 | 2.295 | 2.265–2.302 | 2.277 | 5,728 |
+| `ofs1-Blob-fresh` | 46.465 | 72.748 | 0.640 | 0.635–0.659 | 0.646 | 24,897 |
+| `ofs8-RawSeries-warm` | 12.661 | 5.577 | 2.268 | 2.264–2.279 | 2.275 | 5,728 |
+| `ofs8-Blob-fresh` | 65.414 | 74.981 | 0.873 | 0.870–0.876 | 0.881 | 29,657 |
+| `mixed32-RawSeries-warm` | 12.698 | 5.806 | 2.187 | 2.171–2.218 | 2.187 | 5,728 |
+| `tree10000-first-Find-fresh` | 1,298.044 | 1,473.626 | 0.881 | 0.875–0.891 | 0.905 | 863,346 |
+| `tree10000-middle-Find-fresh` | 1,297.513 | 1,473.818 | 0.880 | 0.874–0.883 | 0.911 | 863,346 |
+| `tree10000-MissingPath-warm` | 0.352 | 1,383.336 | <0.001 | <0.001 | <0.001 | 128 |
 
 </details>
 
@@ -179,17 +181,25 @@ commits, copies a file, compares changed paths and walks first parents.
 operation. Independent calls each check the current table and can observe
 different versions. The native operation is identical for both comparisons.
 
-The 1,000-commit walks use commit lookups and first parents on both sides.
-The warm walk took 34.4 and 28.0 µs with Lokad.Git and 28.5 and 28.4 µs with
-libgit2. Two additional processes also split, with ratios of 0.986
-and 1.301. For fresh walks on Git repacks, those processes measured
-0.528 and 0.531 at level 1,
-0.596 and 0.591 at default compression without delta search and
-0.597 and 0.592 with delta search.
+The four cached lookups by commit ID took about 25 ns with Lokad.Git
+in the first full run and 35–38 ns in the second. Libgit2 took about
+30 ns in both. All four met the limit in two independent repeats, with
+ratios of 0.819–0.963. Six more processes measuring just these lookups
+and the warm first-parent walk put all four at 24.8–26.2 ns. The
+counts above use the full runs.
 
-The missing name among ten references came in at 1.073 and 1.079.
-Two extra runs put it at 1.062 and 1.074. Full branch names on
-the 10,000-reference fixture measured 14.472 and 13.974
+The 1,000-commit walks use commit lookups and first parents on both sides.
+The warm walk took 27.9 and 28.3 µs with Lokad.Git and 28.5 and 28.6 µs with
+libgit2. In the six processes focused on cached reads, one warm walk
+took 37.5 µs and exceeded the limit. The other five took 27.9–28.6 µs.
+Two additional processes measured ratios of 0.991 and 0.983.
+For fresh walks on Git repacks they measured 0.539 and 0.531 at level 1,
+0.612 and 0.601 at default compression without delta search and
+0.608 and 0.605 with delta search.
+
+The missing name among ten references came in at 1.067 and 1.081.
+Two extra runs put it at 1.079 and 1.093. Full branch names on
+the 10,000-reference fixture measured 14.127 and 14.209
 for the direct ID.
 
 The 10,000-commit cases compare Lokad.Git's decoded commits with libgit2
@@ -197,15 +207,13 @@ revwalk IDs. Limiting a walk to 100 results and excluding all ancestors
 of a specified commit are different queries. The fixture has unique
 increasing dates. The readers can order other graphs differently,
 especially with skewed clocks. Two further runs put fresh two-dot
-ranges at 16.542 and 16.358 times libgit2's time on the linear graph
-and 16.771 and 16.646 times on the merge graph. For the 100,000-commit
-merge graph the ratios were 182.425 and 183.482.
+ranges at 15.560 and 15.245 times libgit2's time on the linear graph
+and 15.781 and 15.509 times on the merge graph. For the 100,000-commit
+merge graph the ratios were 173.867 and 172.525.
 
-The same runs measured 0.607 and 0.595 for the full topological
+The same runs measured 0.609 and 0.592 for the full topological
 walk on the merge graph. The first 100 commits in time order
 gave ratios of 0.030 and 0.028.
-For the same 100-commit limit, separate repeats measured 0.032 and
-0.028 on the linear graph and 0.031 and 0.028 with merges.
 
 A warm `OpenBlob` can copy cached bytes into a private stream for blobs
 up to 64 KiB. The verified rows use `ReadObject`, which reopens storage
@@ -218,12 +226,12 @@ for the cost of populating this cache. The native reader uses
 `git_odb_read` with libgit2's normal cache. For payloads over 1 MiB,
 Lokad.Git stores the snapshot in a temporary file. The allocation column
 excludes that file and the reusable output buffer. The 64 MiB verified
-copy delivered 747 MiB/s with Lokad.Git and 374 MiB/s with libgit2.
+copy delivered 748 MiB/s with Lokad.Git and 373 MiB/s with libgit2.
 The depth-50 binary workload edits byte zero on every version.
 The depth-eight spill took 13.7 and 13.6 ms with Lokad.Git and
-4.7 and 6.1 ms with libgit2. The paired median ratios were 2.924 and 2.249.
-Additional runs measured 2.247 and 2.260 for the spill and 0.365 and
-0.348 for the 512 KiB text copy.
+4.7 and 4.8 ms with libgit2. The paired median ratios were 2.907 and 2.860.
+Additional runs measured 2.250 and 2.265 for the spill and 0.369 and 0.348
+for the 512 KiB text copy.
 
 Separate local Linux profiles sampled .NET 11 SHA-1 reads with
 `dotnet-trace`. Each chain had 150 first reads and 150 second reads,
@@ -253,10 +261,10 @@ version, start of the run and caller cache size on every request.
 
 | Requests per pass | Lokad.Git µs | libgit2 µs | Ratio | Middle nine | Repeat | Lokad.Git B/request |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| First report, 1 | 5,899.9 | 232.0 | 25.383 | 23.741–27.687 | 24.611 | 1,377,112 |
-| Later updates, 7 | 177.4 | 183.0 | 0.971 | 0.927–1.058 | 0.961 | 51,841 |
-| Unchanged tips, 56 | 90.5 | 108.1 | 0.841 | 0.819–0.852 | 0.832 | 20,264 |
-| All updates including first, 8 | 895.5 | 189.1 | 4.766 | 4.515–5.032 | 4.648 | 217,500 |
+| First report, 1 | 5,534.2 | 232.2 | 24.105 | 22.084–25.240 | 23.672 | 1,377,112 |
+| Later updates, 7 | 179.1 | 184.8 | 0.969 | 0.937–0.994 | 0.965 | 51,841 |
+| Unchanged tips, 56 | 90.7 | 107.6 | 0.843 | 0.831–0.858 | 0.835 | 20,264 |
+| All updates including first, 8 | 848.5 | 190.5 | 4.506 | 4.206–4.653 | 4.372 | 217,500 |
 
 The first request pays for checking the complete ancestry of 10,000
 commits. A prior verified tip lets Lokad.Git skip older history when all paths
@@ -266,15 +274,15 @@ a full traversal.
 Each row uses the median of 11 pass means. Ratios compare matching groups
 within each pass. The repeat reversed which caller ran first. Both seeds
 met the target for unchanged tips in every run. First reports took
-24.5–25.5 times libgit2's time across the two seeds and four runs.
+22.7–24.1 times libgit2's time across the two seeds and four runs.
 
 **Later updates met the limit in all four runs on each seed.**
-The two additional runs measured 0.977 and 0.942 on the default seed.
-The held-out seed (731204) measured 0.958, 0.936, 0.957 and 0.980.
+The two additional runs measured 0.966 and 0.964 on the default seed.
+The held-out seed (731204) measured 0.962, 0.933, 0.955 and 0.944.
 
-With default runtime settings and the held-out seed, .NET 11 took 17.5 ms
-for the first request and averaged 238 µs across the seven later updates.
-.NET 10 took 17.1 ms and 234 µs. Each runtime ran this sequence once.
+With default runtime settings and the held-out seed, .NET 11 took 16.7 ms
+for the first request and averaged 233 µs across the seven later updates.
+.NET 10 took 16.6 ms and 237 µs. Each runtime ran this sequence once.
 
 ## Additional managed workloads
 
@@ -584,16 +592,16 @@ IDs outside the timings. Use `--git --large --filter 'range-depth-*'`.
 
 | Format | Commits | .NET 10 ms | Repeat ms | Allocated B | .NET 11 ms | Repeat ms | Allocated B |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| SHA-1 | 1,000 | 0.84 | 0.81 | 329,032 | 0.79 | 0.77 | 328,976 |
-| SHA-1 | 10,000 | 6.26 | 5.88 | 1,518,640 | 5.69 | 5.54 | 1,518,584 |
-| SHA-1 | 20,000 | 12.85 | 11.80 | 2,844,552 | 11.35 | 11.05 | 2,844,496 |
-| SHA-1 | 25,000 | 15.05 | 14.89 | 2,822,256 | 14.59 | 14.08 | 2,822,200 |
-| SHA-1 | 100,000 | 61.33 | 60.85 | 10,696,960 | 58.79 | 58.43 | 10,696,904 |
-| SHA-256 | 1,000 | 1.23 | 1.22 | 370,936 | 1.09 | 1.10 | 370,880 |
-| SHA-256 | 10,000 | 10.34 | 10.37 | 1,884,544 | 10.67 | 10.08 | 1,884,488 |
-| SHA-256 | 20,000 | 20.32 | 20.21 | 3,570,456 | 19.82 | 19.66 | 3,570,400 |
-| SHA-256 | 25,000 | 25.54 | 25.28 | 3,777,656 | 24.78 | 24.54 | 3,777,600 |
-| SHA-256 | 100,000 | 105.64 | 103.95 | 14,501,760 | 100.74 | 103.02 | 14,501,704 |
+| SHA-1 | 1,000 | 0.76 | 0.78 | 329,032 | 0.77 | 0.75 | 328,976 |
+| SHA-1 | 10,000 | 5.42 | 5.54 | 1,518,640 | 5.40 | 5.24 | 1,518,584 |
+| SHA-1 | 20,000 | 10.78 | 11.14 | 2,844,552 | 10.91 | 10.62 | 2,844,496 |
+| SHA-1 | 25,000 | 13.70 | 14.01 | 2,822,256 | 13.57 | 13.20 | 2,822,200 |
+| SHA-1 | 100,000 | 56.20 | 56.80 | 10,696,960 | 55.27 | 56.80 | 10,696,904 |
+| SHA-256 | 1,000 | 1.24 | 1.20 | 370,936 | 1.07 | 1.06 | 370,880 |
+| SHA-256 | 10,000 | 10.43 | 9.95 | 1,884,544 | 9.89 | 9.73 | 1,884,488 |
+| SHA-256 | 20,000 | 20.31 | 19.76 | 3,570,456 | 19.28 | 18.99 | 3,570,400 |
+| SHA-256 | 25,000 | 25.25 | 24.52 | 3,777,656 | 24.15 | 23.71 | 3,777,600 |
+| SHA-256 | 100,000 | 102.97 | 101.16 | 14,501,760 | 101.47 | 97.65 | 14,501,704 |
 
 The full .NET 11 walk opens the repository and decodes all 100,000
 commits in time order. The runner checks the generated sequence outside
@@ -601,13 +609,13 @@ the timings.
 
 | Format | Full walk ms | Repeat ms | Allocated B |
 | --- | ---: | ---: | ---: |
-| SHA-1 | 161.10 | 162.41 | 130,023,080 |
-| SHA-256 | 170.52 | 171.76 | 138,862,744 |
+| SHA-1 | 161.67 | 164.05 | 130,023,080 |
+| SHA-256 | 170.53 | 172.47 | 138,862,744 |
 
 The full walk uses a separate traversal from the two-dot range. The
 table uses 11 requests per process in isolation. Two more SHA-256
-processes that also measured short ranges gave medians of 181.87 and
-182.75 ms over 13 full walks each. The first allocated 138,862,744 bytes per
+processes that also measured short ranges gave medians of 181.52 and
+181.07 ms over 13 full walks each. The first allocated 138,862,744 bytes per
 walk at the median.
 
 ### Pack order and long branches
@@ -622,18 +630,18 @@ answers before timing. Use `--git --large --filter 'range-order-*'`.
 
 | Format | Layout | .NET 10 ms | Repeat ms | Allocated B | .NET 11 ms | Repeat ms | Allocated B |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| SHA-1 | Newest first | 6.19 | 5.66 | 1,518,640 | 5.42 | 5.19 | 1,518,584 |
-| SHA-1 | Grouped by type | 5.93 | 5.87 | 1,518,640 | 5.63 | 5.55 | 1,518,584 |
-| SHA-1 | Even and odd halves | 5.73 | 5.66 | 1,518,712 | 5.45 | 5.40 | 1,518,656 |
-| SHA-1 | Shuffled | 12.44 | 12.19 | 1,518,712 | 12.09 | 11.79 | 1,518,656 |
-| SHA-1 | Long fork | 5.91 | 6.07 | 1,516,824 | 5.63 | 5.14 | 1,516,768 |
-| SHA-1 | Long fork in two packs | 6.21 | 6.23 | 2,343,728 | 5.93 | 6.37 | 2,343,600 |
-| SHA-256 | Newest first | 9.84 | 9.87 | 1,884,544 | 9.52 | 10.18 | 1,884,488 |
-| SHA-256 | Grouped by type | 9.88 | 10.08 | 1,884,544 | 9.64 | 9.62 | 1,884,488 |
-| SHA-256 | Even and odd halves | 10.04 | 10.24 | 1,884,616 | 9.64 | 9.77 | 1,884,560 |
-| SHA-256 | Shuffled | 17.80 | 18.59 | 1,884,616 | 16.83 | 17.47 | 1,884,560 |
-| SHA-256 | Long fork | 9.68 | 9.66 | 1,882,488 | 9.40 | 9.74 | 1,882,432 |
-| SHA-256 | Long fork in two packs | 10.49 | 10.53 | 2,710,544 | 10.15 | 10.21 | 2,710,416 |
+| SHA-1 | Newest first | 5.49 | 5.18 | 1,518,640 | 5.03 | 4.91 | 1,518,584 |
+| SHA-1 | Grouped by type | 5.05 | 5.13 | 1,518,640 | 4.99 | 5.05 | 1,518,584 |
+| SHA-1 | Even and odd halves | 5.75 | 5.29 | 1,518,712 | 5.20 | 5.01 | 1,518,656 |
+| SHA-1 | Shuffled | 11.87 | 11.40 | 1,518,712 | 11.18 | 10.92 | 1,518,656 |
+| SHA-1 | Long fork | 5.73 | 5.52 | 1,516,824 | 5.39 | 5.23 | 1,516,768 |
+| SHA-1 | Long fork in two packs | 5.98 | 5.76 | 2,343,728 | 5.70 | 5.55 | 2,343,600 |
+| SHA-256 | Newest first | 10.82 | 9.44 | 1,884,544 | 10.39 | 9.21 | 1,884,488 |
+| SHA-256 | Grouped by type | 9.50 | 9.54 | 1,884,544 | 9.33 | 9.14 | 1,884,488 |
+| SHA-256 | Even and odd halves | 9.64 | 9.60 | 1,884,616 | 9.47 | 9.37 | 1,884,560 |
+| SHA-256 | Shuffled | 18.18 | 17.02 | 1,884,616 | 17.96 | 16.54 | 1,884,560 |
+| SHA-256 | Long fork | 9.68 | 9.38 | 1,882,488 | 9.73 | 9.05 | 1,882,432 |
+| SHA-256 | Long fork in two packs | 10.08 | 10.23 | 2,710,544 | 10.00 | 9.80 | 2,710,416 |
 
 The reader checks the other parent of a merge before following a
 single-parent chain. It can check short branches in the same 16 KiB
@@ -675,39 +683,41 @@ opened a fresh reader and walked that two-dot range. Use
 [prepared packs](../benchmarks/Lokad.Git.Workloads/README.md).
 
 The paired runs also cover this range with Git's default delta search.
-In two independent repeats, the ratios were 16.117 and 15.962 for
-fixed blocks, 29.884 and 29.657 for dynamic blocks and 31.206 and
-30.843 with delta search. Check the reported block counts when
+In two independent repeats, the ratios were 15.022 and 14.941 for
+fixed blocks, 29.476 and 29.432 for dynamic blocks and 31.107 and
+31.446 with delta search. Check the reported block counts when
 reproducing these cases. Git can select different encodings at the
 same compression level.
 
 | Runtime | Format | Blocks | Lokad.Git ms | Repeat ms | Lokad.Git B |
 | --- | --- | --- | ---: | ---: | ---: |
-| .NET 10 | SHA-1 | Fixed | 5.53 | 5.59 | 1,518,640 |
-| .NET 10 | SHA-1 | Dynamic | 14.08 | 14.05 | 1,518,640 |
-| .NET 11 | SHA-1 | Fixed | 5.23 | 5.34 | 1,518,584 |
-| .NET 11 | SHA-1 | Dynamic | 13.56 | 13.65 | 1,518,584 |
-| .NET 10 | SHA-256 | Fixed | 9.92 | 9.93 | 1,884,544 |
-| .NET 10 | SHA-256 | Dynamic | 19.42 | 19.53 | 1,884,768 |
-| .NET 11 | SHA-256 | Fixed | 9.45 | 9.44 | 1,884,488 |
-| .NET 11 | SHA-256 | Dynamic | 18.86 | 19.01 | 1,884,936 |
+| .NET 10 | SHA-1 | Fixed | 5.20 | 5.10 | 1,518,640 |
+| .NET 10 | SHA-1 | Dynamic | 13.73 | 13.51 | 1,518,640 |
+| .NET 11 | SHA-1 | Fixed | 4.98 | 4.97 | 1,518,584 |
+| .NET 11 | SHA-1 | Dynamic | 13.48 | 13.36 | 1,518,584 |
+| .NET 10 | SHA-256 | Fixed | 9.74 | 9.58 | 1,884,544 |
+| .NET 10 | SHA-256 | Dynamic | 19.22 | 19.65 | 1,884,768 |
+| .NET 11 | SHA-256 | Fixed | 9.12 | 9.20 | 1,884,488 |
+| .NET 11 | SHA-256 | Dynamic | 18.69 | 18.71 | 1,884,936 |
 
 Two longer .NET 11 runs of 91 SHA-1 requests per layout measured
-5.34 and 5.37 ms for fixed blocks, 13.73 and 13.82 ms for dynamic blocks.
+4.93 and 4.95 ms for fixed blocks, 13.46 and 13.42 ms for dynamic blocks.
 
 Both layouts verify older ancestry before returning the range. On AVX2
-processors the reader checks up to 16 small SHA-1 commits at a time
-on the calling thread. Each has its own hash state. The benchmark VM
+processors the reader checks up to 16 SHA-1 commits at a time on the
+calling thread. It groups payloads of up to 300 bytes separately from
+those of 301 to 1,515 bytes. Larger ones are checked individually.
+Each commit has its own hash state. The benchmark VM
 uses AVX-512 instructions to rotate all 16 words together. Other
 processors can have different costs for these vector operations.
 
 The reader decodes consecutive fixed Huffman blocks in one output
 buffer. On AVX2 it can decode up to 32 consecutive eight-bit literals
-at once. It also handles single dynamic blocks with short codes in zlib
-streams up to 512 bytes. It reads up to eight code lengths from one
-load. With 256-bit vector support it checks 32 lengths at a time to
-find the symbols in use. Other encodings go through the framework zlib
-reader.
+at once. It also handles single dynamic blocks in zlib streams up to
+1,024 bytes with literal and length codes up to ten bits and distance
+codes up to six bits. It reads up to eight code lengths from one load.
+With 256-bit vector support it checks 32 lengths at a time to find the
+symbols in use. Other encodings go through the framework zlib reader.
 
 For long ranges the reader borrows a 256 KiB array from the pool. In
 packs of 2,048 to 65,535 objects it does so after 512 lookups. From
@@ -726,13 +736,13 @@ reader for the next request in the same process allocated 10.70 MB on each.
 The cost depends on how the pack stores the commits. On the shuffled
 pack, refilling the read buffers took about a quarter of the time spent
 checking ancestry. With Git's default compression and delta search
-disabled, decompression took 71%.
+disabled, decompression took 73%.
 
 | SHA-1 history | Requests | Commit hash checks | Decompression | Parent ID lookup | Header parsing | Pack buffer refills |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| 100,000 commits, oldest first | 90 | 31% | 22% | 10% | 10% | 4% |
-| 10,000 commits, shuffled | 440 | 22% | 21% | 4% | 8% | 25% |
-| 10,000 commits, Git default compression | 310 | 13% | 71% | 2% | 4% | 1% |
+| 100,000 commits, oldest first | 90 | 30% | 23% | 12% | 8% | 4% |
+| 10,000 commits, shuffled | 440 | 22% | 22% | 5% | 8% | 24% |
+| 10,000 commits, Git default compression | 310 | 13% | 73% | 2% | 3% | <1% |
 
 These are shares of sampled thread time inside `CheckTwoDotRange` in
 separate local Linux profiles with `dotnet-trace` on .NET 11. The
@@ -779,20 +789,20 @@ latency check.
 
 | Format | Query | µs | Repeat µs | Allocated B |
 | --- | --- | ---: | ---: | ---: |
-| SHA-1 | Fresh | 16,696.66 | 16,607.50 | 5,168,224 |
-| SHA-1 | Identical | 2.86 | 2.84 | 552 |
-| SHA-1 | Alternating | 22.23 | 21.71 | 76,176 |
-| SHA-256 | Fresh | 21,700.26 | 22,008.81 | 5,591,064 |
-| SHA-256 | Identical | 2.87 | 2.82 | 552 |
-| SHA-256 | Alternating | 21.14 | 21.26 | 76,176 |
+| SHA-1 | Fresh | 16,752.30 | 16,647.63 | 5,168,224 |
+| SHA-1 | Identical | 2.92 | 2.88 | 552 |
+| SHA-1 | Alternating | 21.71 | 21.78 | 76,176 |
+| SHA-256 | Fresh | 21,243.81 | 21,494.07 | 5,591,064 |
+| SHA-256 | Identical | 2.75 | 2.69 | 552 |
+| SHA-256 | Alternating | 21.03 | 20.96 | 76,176 |
 
 While a pack is open, a walk can reuse small verified commit delta bases
 within an estimated 1 MiB budget.
 An identical completed query can reuse the result.
 The alternating queries still need to establish the common boundary.
-Two longer SHA-1 runs of 55 requests per case measured 2.85 and 2.83 µs
-for identical queries, 20.84 and 20.75 µs for alternating endpoints and
-16.46 and 16.26 ms for fresh queries.
+Two longer SHA-1 runs of 55 requests per case both measured 2.85 µs
+for identical queries. Alternating endpoints took 20.74 and 21.02 µs.
+Fresh queries took 16.35 and 16.86 ms.
 
 ### Resolving two names
 
@@ -935,25 +945,30 @@ reader. The allocation column reports managed bytes for the first run.
 
 | Repository and operation | Lokad.Git ms | Repeat ms | Lokad.Git B |
 | --- | ---: | ---: | ---: |
-| libgit2, first parents | 27.80 | 27.27 | 11,846,264 |
-| libgit2, all parents | 86.48 | 82.25 | 32,383,736 |
-| libgit2, 15,631 files | 17.30 | 17.44 | 13,869,560 |
-| libgit2, 4,096 shuffled paths | 23.84 | 26.46 | 4,448,600 |
-| libgit2, four blobs | 4.65 | 5.11 | 1,817,656 |
-| GitHub Explore, first parents | 23.56 | 23.43 | 9,278,680 |
-| GitHub Explore, all parents | 71.27 | 75.39 | 26,407,376 |
-| GitHub Explore, 2,254 files | 5.92 | 6.01 | 4,418,232 |
-| GitHub Explore, 2,254 shuffled paths | 3.53 | 3.49 | 1,544,448 |
-| GitHub Explore, four blobs | 1.22 | 1.20 | 655,928 |
+| libgit2, first parents | 24.91 | 24.37 | 11,128,976 |
+| libgit2, all parents | 75.52 | 78.40 | 29,633,248 |
+| libgit2, range of 243 commits | 57.59 | 57.20 | 6,130,384 |
+| libgit2, 15,631 files | 20.46 | 20.53 | 13,881,656 |
+| libgit2, 4,096 shuffled paths | 23.82 | 21.95 | 4,448,600 |
+| libgit2, four blobs | 4.56 | 4.48 | 1,817,656 |
+| GitHub Explore, first parents | 19.73 | 19.38 | 8,310,464 |
+| GitHub Explore, all parents | 58.61 | 58.21 | 23,546,976 |
+| GitHub Explore, range of 321 commits | 44.44 | 44.59 | 4,041,984 |
+| GitHub Explore, 2,254 files | 6.25 | 6.28 | 4,417,912 |
+| GitHub Explore, 2,254 shuffled paths | 3.54 | 3.49 | 1,544,448 |
+| GitHub Explore, four blobs | 1.43 | 1.44 | 655,928 |
 
 The libgit2 history had 16,593 commits, 3,991 merges and a maximum
 delta depth of 50. GitHub Explore had 11,282 commits, 4,956 merges
 and a maximum depth of 27.
 
 The [snapshot runner](../benchmarks/Lokad.Git.Workloads/README.md#opt-in-local-snapshots)
-checked first-parent order, the full reachable set, every file's path,
-mode and ID, and shuffled lookups with seed 731204. It verified all
-bytes of the four largest distinct blobs up to 8 MiB each at the tip,
+checked first-parent order and the full reachable set against Git.
+For each range it opened a fresh repository and excluded the ancestor
+100 first-parent steps behind the tip. It checked the count and set
+of commit IDs, including commits brought in by merges. It also checked
+every file's path, mode and ID, and shuffled lookups with seed 731204.
+It verified the four largest distinct blobs up to 8 MiB each at the tip,
 3,191,233 bytes combined for libgit2 and 647,622 for GitHub Explore.
 
 ## Reference, storage and concurrency costs
@@ -1101,9 +1116,11 @@ ranges, the full history with merges, its topological order, the
 100-commit limit and the first-parent walks. Each release seed ran
 four times.
 
-Five load samples before and after each run showed at most 0.50% busy
-CPU time. During each reader comparison the other three vCPUs were
-at most 0.10% busy, with no reported steal time.
+Five load samples before and after each full run showed at most 0.25%
+busy CPU time. One sample before a focused run reached 4.51%. During
+the paired comparisons the other three vCPUs were at most 0.09% busy,
+with no reported steal time.
+
 The three Git repacks for first-parent walks preserve the same 3,035
 objects. Git 2.54 produced fixed blocks at level 1 and dynamic blocks at
 default compression. Only default delta search produced deltas, two
@@ -1113,10 +1130,10 @@ runs used the same prepared packs as the managed comparison. With
 delta search, 9,145 commits used dynamic blocks. The pack had 855 deltas.
 Git checked each pack and both readers returned the same ordered IDs.
 
-The two additional runs used the VM's Git to generate both packs without
-deltas. All 10,000 commits used dynamic blocks at both compression levels.
-The level 1 ratios were 32.100 and 32.124. The default compression ratios
-were 31.437 and 31.668. With delta search the ratios were 30.813 and 31.323.
+The two additional runs of all 15 ranges used the same prepared packs.
+Their ratios were 15.050 and 14.994 for fixed blocks, 28.595 and 29.467
+for dynamic blocks without delta search and 30.772 and 30.868 with
+delta search.
 
 These measurements cover warm OS pages on Linux. Cold storage, Windows
 performance and network throughput remain unmeasured. Raw measurements,

@@ -6,24 +6,24 @@ namespace Lokad.Git;
 
 internal static partial class SmallInflater
 {
-    private static readonly byte[] Reversed = ReverseTable();
+    private const int MaxBits = 10;
+    private static readonly ushort[] Reversed = ReverseTable();
     private static ReadOnlySpan<byte> Order => [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15];
 
-    private static byte[] ReverseTable()
+    private static ushort[] ReverseTable()
     {
-        var table = new byte[256];
+        var table = new ushort[1 << MaxBits];
         for (int i = 1; i < table.Length; i++)
-            table[i] = (byte)((table[i >> 1] >> 1) | ((i & 1) << 7));
+            table[i] = (ushort)((table[i >> 1] >> 1) | ((i & 1) << (MaxBits - 1)));
         return table;
     }
 
     // RFC 1951 section 3.2.2. Assign canonical codes in symbol order,
     // then reverse for wire order and replicate over unused high bits.
-    // The common case is a sparse alphabet with at most eight-bit codes.
-    // Let zlib handle wider trees and degenerate single-code alphabets.
+    // Let zlib handle trees beyond our limits and single-code alphabets.
     private static bool Build(ReadOnlySpan<byte> lengths, Span<ushort> table)
     {
-        Span<int> codes = stackalloc int[9];
+        Span<int> codes = stackalloc int[MaxBits + 1];
         codes.Clear();
         Span<ushort> symbols = stackalloc ushort[286];
         int used = 0, max = BitOperations.Log2((uint)table.Length);
@@ -67,7 +67,7 @@ internal static partial class SmallInflater
         foreach (ushort item in symbols[..used])
         {
             int n = item >> 9;
-            int start = Reversed[codes[n]++ << (8 - n)];
+            int start = Reversed[codes[n]++] >> (MaxBits - n);
             // Shorter codes have a power-of-two number of copies.
             int stride = 1 << n;
             if (stride == table.Length) table[start] = item;
@@ -107,24 +107,25 @@ internal static partial class SmallInflater
         for (int pos = 0; pos < size;)
         {
             if (bit >= end) return false;
-            // Eight codes fit in 56 bits. Stop before a repeat symbol
-            // (16..18) so the normal path can check its extra bits.
+            // Eight codes fit in 56 bits. Stop at a repeat symbol
+            // (16..18) to check its extra bits.
+            int code;
             if (end - bit >= 56 && size - pos >= 8)
             {
                 ulong window = BinaryPrimitives.ReadUInt64LittleEndian(data[(bit >> 3)..]) >> (bit & 7);
                 int run = 0;
                 do
                 {
-                    int item = codeTable[(int)window & (codeTable.Length - 1)];
-                    if ((item & 16) != 0) break;
-                    lengths[pos++] = (byte)item;
-                    int width = item >> 9;
+                    code = codeTable[(int)window & (codeTable.Length - 1)];
+                    if ((code & 16) != 0) break;
+                    lengths[pos++] = (byte)code;
+                    int width = code >> 9;
                     window >>= width;
                     bit += width;
                 } while (++run < 8);
                 if (run == 8) continue;
             }
-            int code = codeTable[Peek(data, bit) & (codeTable.Length - 1)];
+            else code = codeTable[Peek(data, bit) & (codeTable.Length - 1)];
             bit += code >> 9;
             int symbol = code & 511;
             if (symbol < 16)
@@ -140,33 +141,43 @@ internal static partial class SmallInflater
             lengths.Slice(pos, count).Fill(symbol == 16 ? lengths[pos - 1] : (byte)0);
             pos += count;
         }
-        Span<ushort> symbols = stackalloc ushort[256];
-        Span<ushort> distances = stackalloc ushort[16];
-        if (lengths[256] == 0 || !Build(lengths[..literalCount], symbols) ||
-            !Build(lengths.Slice(literalCount, distanceCount), distances))
+        // Keep the tables small for common eight-bit literals and
+        // four-bit distances. Wider trees need more replicated entries.
+        Span<ushort> allSymbols = stackalloc ushort[1 << MaxBits];
+        Span<ushort> allDistances = stackalloc ushort[64];
+        var distLengths = lengths.Slice(literalCount, distanceCount);
+        var distances = distLengths.ContainsAnyExceptInRange((byte)0, (byte)4) ? allDistances : allDistances[..16];
+        var litLengths = lengths[..literalCount];
+        int literalBits = !litLengths.ContainsAnyExceptInRange((byte)0, (byte)8) ? 8 :
+            !litLengths.ContainsAnyExceptInRange((byte)0, (byte)9) ? 9 : MaxBits;
+        var symbols = allSymbols[..(1 << literalBits)];
+        if (lengths[256] == 0 || !Build(litLengths, symbols) ||
+            !Build(distLengths, distances))
             return false;
 
+        int runLimit = 56 / literalBits;
         int written = 0;
         while (bit < end)
         {
-            // Seven codes fit in one unaligned 64-bit load, even at
-            // the maximum width. Leave a non-literal for the main loop.
-            if (end - bit >= 56 && output.Length - written >= 7)
+            // At least 56 bits remain after alignment. Reuse the first
+            // non-literal code when the run stops at a match or end marker.
+            int code;
+            if (end - bit >= 56 && output.Length - written >= runLimit)
             {
                 ulong window = BinaryPrimitives.ReadUInt64LittleEndian(data[(bit >> 3)..]) >> (bit & 7);
                 int run = 0;
                 do
                 {
-                    int item = symbols[(byte)window];
-                    if ((item & 256) != 0) break;
-                    output[written++] = (byte)item;
-                    int width = item >> 9;
+                    code = symbols[(int)window & (symbols.Length - 1)];
+                    if ((code & 256) != 0) break;
+                    output[written++] = (byte)code;
+                    int width = code >> 9;
                     window >>= width;
                     bit += width;
-                } while (++run < 7);
-                if (run == 7) continue;
+                } while (++run < runLimit);
+                if (run == runLimit) continue;
             }
-            int code = symbols[Peek(data, bit) & 255];
+            else code = symbols[Peek(data, bit) & (symbols.Length - 1)];
             bit += code >> 9;
             int symbol = code & 511;
             if (symbol < 256)

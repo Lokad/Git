@@ -107,6 +107,13 @@ if (snapshot != null)
         .Select(c => c.Id).ToArray(), actual => actual.SequenceEqual(oracle.History));
     Run("snapshot-reachable", () => Repository.Open(snapshot).WalkHistory(tip)
         .Select(c => c.Id).ToArray(), actual => actual.Length == oracle.Reachable.Count && oracle.Reachable.SetEquals(actual));
+    if (oracle.Range.Count > 0)
+    {
+        // Merges can bring in more than 100 commits. As for the full
+        // walk, compare membership and count independently of date order.
+        Run("snapshot-range", () => Repository.Open(snapshot).WalkRange(oracle.History[100], tip)
+            .Select(c => c.Id).ToArray(), actual => actual.Length == oracle.Range.Count && oracle.Range.SetEquals(actual));
+    }
     Run("snapshot-tree", () => Repository.Open(snapshot).EnumerateFiles(tip).ToArray(),
         actual => actual.SequenceEqual(oracle.Files));
     var shuffled = oracle.Files.ToArray();

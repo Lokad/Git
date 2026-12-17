@@ -45,7 +45,7 @@ internal static partial class SmallInflater
     internal static bool CanDecode(ReadOnlySpan<byte> data) =>
         data.Length >= 8 && data[0] == 0x78 && (data[1] & 32) == 0 &&
         (0x7800 + data[1]) % 31 == 0 && ((data[2] & 6) == 2 ||
-            (data.Length is >= 10 and <= 512 && (data[2] & 7) == 5));
+            (data.Length is >= 10 and <= 1024 && (data[2] & 7) == 5));
 
     internal static bool TryDecode(ReadOnlySpan<byte> data, Span<byte> output)
     {
@@ -115,7 +115,7 @@ internal static partial class SmallInflater
         }
         else
         {
-            int code = distances[Peek(data, bit) & 15];
+            int code = distances[Peek(data, bit) & (distances.Length - 1)];
             distanceCode = code & 511;
             bit += code >> 9;
         }

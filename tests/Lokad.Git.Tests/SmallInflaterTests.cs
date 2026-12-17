@@ -96,6 +96,81 @@ public sealed class SmallInflaterTests
             Assert.False(SmallInflater.TryDecode(input.AsSpan(0, n), actual));
     }
 
+    [Theory]
+    [InlineData(8, 4, true)]
+    [InlineData(9, 5, true)]
+    [InlineData(10, 6, true)]
+    [InlineData(11, 6, false)]
+    [InlineData(10, 7, false)]
+    public void DynamicBlocksUseTheLongestLiteralAndDistanceCodes(int width, int depth, bool supported)
+    {
+        var data = new byte[1024];
+        data[0] = 0x78;
+        data[1] = 1;
+        int bit = 16;
+        void Bits(int n, int count)
+        {
+            for (int i = 0; i < count; i++, bit++)
+                data[bit >> 3] |= (byte)(((n >> i) & 1) << (bit & 7));
+        }
+
+        // 258 literal/length codes. The alphabet for lengths 0..14
+        // and repeat symbol 18 consists of sixteen four-bit codes.
+        Bits(5, 3);
+        Bits(1, 5);
+        Bits(depth, 5);
+        Bits(14, 4);
+        int[] order = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1];
+        foreach (int i in order) Bits(i is 16 or 17 ? 0 : 4, 3);
+        void Length(int value)
+        {
+            for (int i = 3; i >= 0; i--) Bits(value >> i, 1);
+        }
+
+        // Each tree has one code at each shorter length and two
+        // codes at its maximum length, ending in 0 and 1 respectively.
+        for (int i = 1; i < width; i++) Length(i);
+        foreach (int count in new[] { 138, 257 - width - 138 })
+        {
+            Bits(15, 4);
+            Bits(count - 11, 7);
+        }
+        Length(width); // end
+        Length(width); // match of length 3
+        for (int i = 1; i <= depth; i++) Length(i);
+        Length(depth);
+
+        var expected = new byte[1003];
+        for (int i = 0; i < 1000; i++)
+        {
+            int value = i % (width - 1);
+            expected[i] = (byte)value;
+            Bits((1 << value) - 1, value + 1);
+        }
+        Bits((1 << width) - 1, width);
+        Bits((1 << depth) - 1, depth);
+        Bits(0, depth / 2 - 1);
+        int distance = depth switch { 4 => 5, 5 => 7, 6 => 9, _ => 13 };
+        expected.AsSpan(1000 - distance, 3).CopyTo(expected.AsSpan(1000));
+        Bits((1 << (width - 1)) - 1, width);
+        int size = (bit + 7) / 8;
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(data.AsSpan(size), Checksum(expected));
+        var input = data[..(size + 4)];
+
+        using var zlib = new ZLibStream(new MemoryStream(input), CompressionMode.Decompress);
+        var actual = new byte[expected.Length];
+        zlib.ReadExactly(actual);
+        Assert.Equal(-1, zlib.ReadByte());
+        Assert.Equal(expected, actual);
+        Array.Fill(actual, (byte)0xee);
+        Assert.Equal(supported, SmallInflater.TryDecode(input, actual));
+        if (supported) Assert.Equal(expected, actual);
+        Assert.False(SmallInflater.TryDecode([.. input, 0], actual));
+        Assert.False(SmallInflater.TryDecode(input.AsSpan(0, input.Length - 1), actual));
+        input[^1] ^= 1;
+        Assert.False(SmallInflater.TryDecode(input, actual));
+    }
+
     [Fact]
     public void SmallDynamicBlocksDecodeRandomLiteralRunsAndOverlappingMatches()
     {

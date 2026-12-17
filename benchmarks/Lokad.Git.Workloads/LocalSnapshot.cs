@@ -8,6 +8,7 @@ namespace Lokad.Git.Benchmarks;
 internal sealed class LocalSnapshot
 {
     internal HashSet<ObjectId> Reachable { get; }
+    internal HashSet<ObjectId> Range { get; } = [];
     internal (ObjectId Id, byte[] Bytes)[] Blobs { get; }
     internal ObjectId[] History { get; }
     internal GitTreeEntry[] Files { get; }
@@ -23,6 +24,11 @@ internal sealed class LocalSnapshot
         var history = Text("rev-list", "--parents", tip).Split('\n');
         Reachable = history.Select(line => ObjectId.Parse(line[..tip.Length])).ToHashSet();
         History = Text("rev-list", "--first-parent", tip).Split('\n').Select(ObjectId.Parse).ToArray();
+        if (History.Length > 100)
+        {
+            Range = Text("rev-list", $"{History[100]}..{tip}").Split('\n').Select(ObjectId.Parse).ToHashSet();
+            Console.WriteLine($"# range first_parent_steps=100 commits={Range.Count}");
+        }
         int merges = history.Count(line => line.Count(c => c == ' ') > 1);
         int refs = Text("for-each-ref", "--format=X").Count(c => c == 'X');
         var tree = Read("ls-tree", "-r", "-l", "-z", tip);

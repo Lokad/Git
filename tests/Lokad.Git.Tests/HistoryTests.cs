@@ -390,18 +390,32 @@ public sealed class HistoryTests
         foreach (var malformed in new[]
         {
             header.Replace(fixture.TipTreeId, "bad"),
+            header.Replace(fixture.TipTreeId, new string('0', fixture.TipTreeId.Length)),
+            header.Replace(fixture.TipTreeId, fixture.TipTreeId[..^1] + "g"),
             header.Replace(fixture.FirstCommitId, "bad"),
+            header.Replace("A <", "A\0<"),
             header.Replace("100 +0000", "abc +0000"),
             header.Replace("200 +0100", "200 +0160"),
+            header.Replace("100 +0000", "-62135596801 +1400"),
+            header.Replace("200 +0100", "253402300800 -1400"),
+            header.Replace("100 +0000", "-62135546401 -1400"),
+            header.Replace("200 +0100", "253402250400 +1400"),
+            header.Replace("100 +0000", "-9223372036854775808 +0000"),
+            header.Replace("200 +0100", "9223372036854775807 +0000"),
             header + $"parent {fixture.TipId}\n",
             header + "extra\n"
         })
         {
             var bad = Write(malformed);
             Assert.Throws<InvalidDataException>(() => repo.WalkRange(bad, tip).First());
+            Assert.Throws<InvalidDataException>(() => repo.ReadCommit(bad));
         }
-        var valid = Write(header + "encoding UTF-8\ngpgsig data\n more data\n");
+        // Both local times land exactly at the limits of DateTimeOffset.
+        var valid = Write(header.Replace(fixture.TipTreeId, fixture.TipTreeId.ToUpperInvariant())
+            .Replace("100 +0000", "-62135546400 -1400")
+            .Replace("200 +0100", "253402250399 +1400") + "encoding UTF-8\ngpgsig data\n more data\n");
         Assert.Equal([tip, ObjectId.Parse(fixture.TaggedCommitId)], Ids(repo.WalkRange(valid, tip)));
+        Assert.Equal(ObjectId.Parse(fixture.TipTreeId), repo.ReadCommit(valid).TreeId);
 
         ObjectId Write(string headers) =>
             ObjectId.Parse(fixture.WriteLoose("commit", Encoding.UTF8.GetBytes(headers + "\nmessage\n")));

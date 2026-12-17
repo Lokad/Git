@@ -93,6 +93,15 @@ public readonly struct ObjectId : IEquatable<ObjectId>
         return false;
     }
 
+    private static readonly SearchValues<byte> HexDigits = SearchValues.Create("0123456789abcdefABCDEF"u8);
+
+    internal static void ValidateHeader(ReadOnlySpan<byte> text, GitObjectFormat format)
+    {
+        if (text.Length != format.ByteLength() * 2 || text.ContainsAnyExcept(HexDigits) ||
+            !text.ContainsAnyExcept((byte)'0'))
+            throw new InvalidDataException("Invalid object ID in Git header.");
+    }
+
     internal static ObjectId FromHeader(ReadOnlySpan<byte> text, GitObjectFormat format)
     {
         Span<byte> bytes = stackalloc byte[32];

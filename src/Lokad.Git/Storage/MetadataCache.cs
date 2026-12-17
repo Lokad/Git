@@ -14,6 +14,8 @@ internal sealed class MetadataCache<TKey, T>(int budget, IEqualityComparer<TKey>
     private readonly int _maxEntryCost = budget / 4;
     private int _remaining = budget;
 
+    internal bool IsEmpty => _entries.IsEmpty;
+
     internal T? Find(TKey id) => _entries.TryGetValue(id, out var value) ? value : null;
 
     internal void Clear()

@@ -19,12 +19,25 @@ public sealed record GitIdentity(string Name, string Email, DateTimeOffset When)
 
     internal static GitIdentity Parse(ReadOnlySpan<byte> value)
     {
-        var when = Validate(value, out int open, out int close);
+        long seconds = ReadFields(value, out int open, out int close, out int offset);
+        var when = Timestamp(seconds, offset);
         return new GitIdentity(Encoding.UTF8.GetString(value[..open].TrimEnd((byte)' ')),
             Encoding.UTF8.GetString(value[(open + 1)..close]), when);
     }
 
-    internal static DateTimeOffset Validate(ReadOnlySpan<byte> value, out int open, out int close)
+    private static readonly long FirstSecond = DateTimeOffset.MinValue.ToUnixTimeSeconds();
+    private static readonly long LastSecond = DateTimeOffset.MaxValue.ToUnixTimeSeconds();
+
+    internal static void Validate(ReadOnlySpan<byte> value)
+    {
+        long seconds = ReadFields(value, out _, out _, out int offset);
+        // Only times near the limits can overflow with a valid offset.
+        // Use the full conversion there to check both UTC and local time.
+        if (seconds < FirstSecond + 14 * 3600 || seconds > LastSecond - 14 * 3600)
+            Timestamp(seconds, offset);
+    }
+
+    private static long ReadFields(ReadOnlySpan<byte> value, out int open, out int close, out int offset)
     {
         open = value.IndexOf((byte)'<');
         close = value.IndexOf((byte)'>');
@@ -40,10 +53,15 @@ public sealed record GitIdentity(string Name, string Email, DateTimeOffset When)
         int minutes = (time[^2] - '0') * 10 + time[^1] - '0';
         if (minutes > 59 || hours * 60 + minutes > 14 * 60)
             throw new InvalidDataException("Invalid Git time zone.");
-        var offset = TimeSpan.FromMinutes((time[end + 1] == '-' ? -1 : 1) * (hours * 60 + minutes));
+        offset = (time[end + 1] == '-' ? -1 : 1) * (hours * 60 + minutes);
+        return seconds;
+    }
+
+    private static DateTimeOffset Timestamp(long seconds, int offset)
+    {
         try
         {
-            return DateTimeOffset.FromUnixTimeSeconds(seconds).ToOffset(offset);
+            return DateTimeOffset.FromUnixTimeSeconds(seconds).ToOffset(TimeSpan.FromMinutes(offset));
         }
         catch (ArgumentOutOfRangeException e)
         {
@@ -149,13 +167,13 @@ public sealed class GitCommit
     internal static void ReadAncestry(ReadOnlySpan<byte> bytes, GitObjectFormat format, Stack<ObjectId> pending)
     {
         var header = new GitHeaders(bytes);
-        ObjectId.FromHeader(header.Require("tree "u8), format);
+        ObjectId.ValidateHeader(header.Require("tree "u8), format);
         while (header.Take("parent "u8, out var parent))
             pending.Push(ObjectId.FromHeader(parent, format));
         var author = header.Require("author "u8);
         var committer = header.Require("committer "u8);
-        GitIdentity.Validate(author, out _, out _);
-        if (!committer.SequenceEqual(author)) GitIdentity.Validate(committer, out _, out _);
+        GitIdentity.Validate(author);
+        if (!committer.SequenceEqual(author)) GitIdentity.Validate(committer);
         ReadExtraHeaders(ref header, decode: false);
     }
 
@@ -245,8 +263,8 @@ internal ref struct GitHeaders(ReadOnlySpan<byte> bytes)
     private ReadOnlySpan<byte> Line()
     {
         var rest = Remaining;
-        int length = rest.IndexOf((byte)'\n');
-        if (length < 0 || rest[..length].Contains((byte)0))
+        int length = rest.IndexOfAny((byte)'\n', (byte)0);
+        if (length < 0 || rest[length] == 0)
             throw new InvalidDataException("Invalid or unterminated Git header.");
         _offset += length + 1;
         return rest[..length];

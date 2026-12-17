@@ -43,7 +43,7 @@ public sealed class SmallObjectTests
     {
         var random = new Random(4871);
         var batch = new CommitBatch();
-        var sizes = Enumerable.Range(0, 360).ToArray();
+        var sizes = Enumerable.Range(0, 1600).ToArray();
         random.Shuffle(sizes);
         foreach (var size in sizes)
         {
@@ -57,17 +57,20 @@ public sealed class SmallObjectTests
         batch.Flush();
     }
 
-    [Fact]
-    public void CommitBatchChecksEveryLaneAndTheLastPartialBatch()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void CommitBatchChecksEveryLaneAndTheLastPartialBatch(bool longMessages)
     {
         for (int count = 1; count <= 16; count++)
         for (int corrupt = 0; corrupt < count; corrupt++)
             Assert.Throws<InvalidDataException>(() => Check(count, corrupt));
 
-        static void Check(int count, int corrupt)
+        void Check(int count, int corrupt)
         {
-            int[] lengths = [46, 300, 109, 110, 45, 237, 238, 173,
-                172, 44, 236, 111, 47, 299, 174, 108];
+            int[] lengths = longMessages
+                ? [301, 1515, 364, 365, 428, 429, 492, 493, 556, 557, 999, 1000, 1003, 1004, 1451, 1452]
+                : [46, 300, 109, 110, 45, 237, 238, 173, 172, 44, 236, 111, 47, 299, 174, 108];
             var batch = new CommitBatch();
             for (int i = 0; i < count; i++)
             {

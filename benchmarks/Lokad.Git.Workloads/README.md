@@ -130,8 +130,11 @@ latency distributions. Keep OS page caches warm.
 It checks the pinned first-parent order, reachable commit set and recursive
 tree against Git, including raw names, IDs and modes. It also checks up to
 4,096 shuffled file lookups and all bytes of the four largest distinct blobs
-at the tip that fit within 8 MiB each. Both walks and enumeration include
-open. Path lookups and verified raw blob reads use a warm reader.
+at the tip that fit within 8 MiB each. When the tip has at least 100
+first-parent steps, `snapshot-range` checks the count and full set of
+commits in `HEAD~100..HEAD` against Git. Merges can add more commits
+to that range. The walks, range and enumeration include opening the
+repository. Path lookups and verified raw blob reads use a warm reader.
 The command records local tip and pack IDs, counts, object size distributions
 and delta depth. Keep the entire output local. Compare identical manifests,
 and report only aggregate shapes. Use a separate input or seed for a final

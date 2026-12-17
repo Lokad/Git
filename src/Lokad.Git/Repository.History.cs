@@ -137,6 +137,10 @@ public sealed partial class Repository
         // storage, reporting a boundary or traversing the visible side.
         scoped CommitBatch batch = new();
         using var lookup = new PackIndex.AncestryLookup();
+        // Excluded commits never populate the cache. If empty, avoid
+        // a dictionary probe per ancestor for the rest of this search.
+        bool useCache = !_commits.IsEmpty;
+        bool shallow = boundaries.Count != 0;
         pending.Push(left);
         bool afterMerge = false;
         while (pending.TryPop(out var id))
@@ -159,7 +163,7 @@ public sealed partial class Repository
                 excluded[ordinal] = true;
             }
             else if (!hidden.Add(id)) continue;
-            if (_commits.Find(id) is { } cached)
+            if (useCache && _commits.Find(id) is { } cached)
             {
                 foreach (var parent in cached.ParentIds) pending.Push(parent);
             }
@@ -195,7 +199,7 @@ public sealed partial class Repository
                 pending.Push(parent);
                 pending.Push(other);
             }
-            if (boundaries.Contains(id))
+            if (shallow && boundaries.Contains(id))
             {
                 batch.Flush();
                 throw new ShallowHistoryException(id);
