@@ -1,0 +1,107 @@
+using System.Text;
+using Lokad.Git.Fixtures;
+
+namespace Lokad.Git.Tests;
+
+public sealed class WirePackTests
+{
+    [Fact]
+    public void HandlesRepeatedZlibChecksumsAndLargeMembersFromAFile()
+    {
+        using var remote = new ReaderFixture(false, false, empty: true);
+        using var local = new ReaderFixture(false, false, empty: true);
+        byte[] first = [98, 98, 98], second = [99, 96, 99];
+        Assert.Equal(FixedInflater.Adler32(first), FixedInflater.Adler32(second));
+        byte[] large = new byte[(2 << 20) + 1];
+        new Random(1729).NextBytes(large);
+        var rows = new[] { first, second, large, first[..1] }.Select(x => PackFixture.Blob(x)).ToArray();
+        string file = PackFixture.Write(Path.Combine(remote.DirectoryPath, "objects/pack"), false, rows);
+        var repo = Repository.Open(local.DirectoryPath);
+        using var input = File.OpenRead(file);
+        using var incoming = new IncomingPack(repo);
+        WirePack.Ingest(repo, input, incoming, default);
+        incoming.Prepare(default);
+        incoming.Publish(default);
+        foreach (var row in rows) repo.ReadObject(ObjectId.Parse(row.Id)).Dispose();
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    public void ResolvesForwardReferencesOffsetDeltasAndThinBases(bool sha256, bool thin)
+    {
+        using var remote = new ReaderFixture(sha256, false, empty: true);
+        using var local = new ReaderFixture(sha256, false, empty: true);
+        var repo = Repository.Open(local.DirectoryPath);
+        var a = PackFixture.Blob("abc"u8.ToArray(), sha256);
+        var b = PackFixture.Blob("abcd"u8.ToArray(), sha256);
+        var c = PackFixture.Blob("abcde"u8.ToArray(), sha256);
+        if (thin) repo.WriteObject(GitObjectKind.Blob, a.Data);
+        string file = PackFixture.Write(Path.Combine(remote.DirectoryPath, "objects/pack"), sha256,
+            thin ? [b, c] : [b, c, a], (stream, i) =>
+            {
+                if (i == 0) PackFixture.WriteEntry(stream, 7, [3, 4, 0x90, 3, 1, (byte)'d'], Convert.FromHexString(a.Id));
+                if (i == 1) PackFixture.WriteEntry(stream, 6, [4, 5, 0x90, 4, 1, (byte)'e'], [(byte)(stream.Position - 12)]);
+                if (i == 2) PackFixture.WriteEntry(stream, 3, a.Data);
+            });
+        using var input = File.OpenRead(file);
+        using var pack = new IncomingPack(repo);
+        WirePack.Ingest(repo, input, pack, default);
+        Assert.Equal(thin ? 2 : 3, pack.Count);
+        pack.Prepare(default);
+        Assert.Throws<GitObjectNotFoundException>(() => repo.ReadObject(ObjectId.Parse(c.Id)));
+        pack.Publish(default);
+        foreach (var item in new[] { a, b, c })
+        {
+            using var obj = repo.ReadObject(ObjectId.Parse(item.Id));
+            var bytes = new byte[obj.Length];
+            obj.Content.ReadExactly(bytes);
+            Assert.Equal(item.Data, bytes);
+        }
+    }
+
+    [Fact]
+    public void RejectsChecksumFailureMissingBaseAndExpansionBeyondBudget()
+    {
+        using var remote = new ReaderFixture(false, true);
+        using var local = new ReaderFixture(false, false, empty: true);
+        string packs = Path.Combine(remote.DirectoryPath, "objects/pack");
+        byte[] bytes = File.ReadAllBytes(Assert.Single(Directory.GetFiles(packs, "*.pack")));
+        var repo = Repository.Open(local.DirectoryPath);
+        using var pack = new IncomingPack(repo);
+        Assert.Throws<OperationCanceledException>(() => WirePack.Ingest(repo, new MemoryStream(bytes), pack, new(true)));
+        Assert.Throws<NotSupportedException>(() => WirePack.Ingest(repo, new MemoryStream(bytes), pack, default, 1));
+        bytes[14] ^= 32;
+        Assert.Throws<InvalidDataException>(() => WirePack.Ingest(repo, new MemoryStream(bytes), pack, default));
+        var delta = PackFixture.Blob("abc"u8.ToArray());
+        var missing = PackFixture.Write(packs, false, [delta], (s, _) =>
+            PackFixture.WriteEntry(s, 7, [2, 3, 0x90, 2, 1, (byte)'c'], new byte[20]));
+        using var stream = File.OpenRead(missing);
+        Assert.Throws<InvalidDataException>(() => WirePack.Ingest(repo, stream, pack, default));
+        Assert.Empty(Directory.GetFiles(Path.Combine(local.DirectoryPath, "objects/pack")));
+    }
+
+    [GitTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task IngestsGitPackObjectsOutputAndPublishesReadablePack(bool sha256)
+    {
+        using var remote = new ReaderFixture(sha256, false);
+        using var local = new ReaderFixture(sha256, false, empty: true);
+        var additional = Enumerable.Range(0, 20).Select(i =>
+            remote.WriteLoose("blob", Encoding.UTF8.GetBytes(new string('x', 8192) + i))).ToArray();
+        var ids = remote.Objects.Select(x => x.Id).Concat(additional).ToArray();
+        var bytes = await GitCli.RunWithInputAsync(remote.DirectoryPath,
+            Encoding.ASCII.GetBytes(string.Join('\n', ids) + "\n"), "pack-objects", "--stdout", "--delta-base-offset");
+        var repo = Repository.Open(local.DirectoryPath);
+        using var incoming = new IncomingPack(repo);
+        WirePack.Ingest(repo, new MemoryStream(bytes), incoming, default);
+        incoming.Prepare(default);
+        incoming.Publish(default);
+        Assert.Equal(ids.Length, incoming.Count);
+        foreach (var id in ids) repo.ReadObject(ObjectId.Parse(id)).Dispose();
+        await GitCli.RunAsync(local.DirectoryPath, "fsck", "--strict");
+    }
+}

@@ -299,7 +299,7 @@ internal sealed class PackStore(string objectsDirectory, GitObjectFormat format)
         return value < 0 ? throw new InvalidDataException("Truncated pack entry header.") : value;
     }
 
-    private static long ReadLength(Stream pack, int value)
+    internal static long ReadLength(Stream pack, int value)
     {
         long size = value & 15;
         for (int shift = 4; value >= 128; shift += 7)
@@ -313,7 +313,7 @@ internal sealed class PackStore(string objectsDirectory, GitObjectFormat format)
     }
 
     // Each continuation adds one before shifting, unlike the little-endian sizes.
-    private static long ReadDistance(Stream pack)
+    internal static long ReadDistance(Stream pack)
     {
         int value = ReadByte(pack);
         long distance = value & 127;

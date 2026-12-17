@@ -98,9 +98,9 @@ internal static class FixedInflater
     private static int Peek(ReadOnlySpan<byte> data, int bit) =>
         (int)(BinaryPrimitives.ReadUInt32LittleEndian(data[(bit >> 3)..]) >> (bit & 7));
 
-    private static uint Adler32(ReadOnlySpan<byte> bytes)
+    internal static uint Adler32(ReadOnlySpan<byte> bytes, uint seed = 1)
     {
-        uint a = 1, b = 0;
+        uint a = seed & 65535, b = seed >> 16;
         while (!bytes.IsEmpty)
         {
             // At most 5552 bytes can be accumulated without overflowing b.
