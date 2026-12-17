@@ -196,6 +196,34 @@ deltas, verifies object IDs and traverses requested history in quarantine.
 Limits per transfer are 8 GiB of incoming pack bytes, 16 GiB of expanded
 scratch data and one million objects. Published packs contain whole objects.
 
+## Push a branch and tag
+
+```csharp
+var updates = new GitPushUpdate[]
+{
+    new("refs/heads/release", repo.ResolveCommit("release")),
+    new("refs/tags/v2", repo.Resolve("refs/tags/v2"))
+};
+var result = await repo.PushAsync("origin", updates, actor,
+    new() { Atomic = true }, transfer);
+foreach (var update in result.Updates)
+    Console.WriteLine($"{update.Name} {update.Status} {update.Reason}");
+```
+
+`Push` accepts a configured local path or file URL. `PushAsync` also
+supports smart HTTPS and SSH with the same transfer providers as fetch.
+It uses the remote's effective `PushUrls`. Select a `DestinationIndex`
+when several are configured. Network pushes require receive-pack status
+reports and, when requested, atomic support.
+
+An ordinary branch update must fast-forward. Use `Lease: new(expectedId)`
+to allow replacement only at a known tip, `Lease: new(null)` to require
+absence or `Force: true` to skip the fast-forward check. A null target
+requests deletion. Check each outcome. If a reply is lost, the update
+can be `Unknown`. Call `ReadPushReferencesAsync` on the same destination
+before deciding whether to retry. Local pushes protect checked-out
+branches and never execute server hooks.
+
 ## Publish refs
 
 Each `GitReferenceUpdate` names a full ref or `HEAD` and supplies its
@@ -292,7 +320,8 @@ pairings can differ when several edited files compete.
 | Revisions | Files and packed refs, detached and symbolic HEAD, branch and remote names, lightweight and annotated tags, unique hex prefixes of at least four digits, `^`, `~`, `^{}` and typed peeling | Reftable, alternates, promisor remotes, replacement objects and grafts are unsupported. Packed refs and shallow metadata are limited to 32 MiB each. |
 | History | Bounded first-parent walks, full ancestry in time or topological order, ancestor tests, merge bases, two-dot and symmetric ranges, tag globs, merged tags and nearest tag | A fresh two-dot range in time order tracks reachable IDs. Topological and symmetric queries retain graph edges. Description considers ten candidates. Renamed annotations requiring a long description are unsupported. |
 | Trees | Point lookup, recursive file enumeration, executable bits, symlinks, gitlinks, raw blobs, text and diffs with optional rename detection | Symlinks and submodules are never followed. No copy detection, text hunks or diffstat yet. Limits are 64 MiB per metadata object or text read, 128 MiB of active tree data, 1,024 directory levels and 1 MiB per path. |
-| Platform | Both targets run in the Windows and Linux CI matrix | Development measurements use Linux x64. Push remains future work. |
+| Transfers | Local paths, file URLs, smart HTTPS and provider-backed SSH | Network interop is tested against isolated Git services on loopback. Fetch requires protocol v2. Push sends whole objects and requires complete source history. |
+| Platform | Both targets run in the Windows and Linux CI matrix | Development measurements use Linux x64. |
 
 Missing revisions raise `KeyNotFoundException`. A missing named object raises
 `GitObjectNotFoundException`. Ambiguous references and prefixes raise

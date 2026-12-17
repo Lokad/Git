@@ -350,6 +350,14 @@ foreach (string name in new[] { "fetch-first", "fetch-noop", "fetch-incremental"
     }
 }
 
+foreach (string name in new[] { "push-first", "push-noop", "push-incremental" })
+{
+    if (!Include(name)) continue;
+    using var fixture = new PushWorkload(name, sha256);
+    Run(name, fixture.Push, fixture.Check);
+    if (!smoke) Console.WriteLine($"# {name} pack_bytes_including_preflight={fixture.Bytes} calls={samples + 3}");
+}
+
 if (Include("write-refs"))
 {
     using var fixture = new ReaderFixture(sha256, true);
