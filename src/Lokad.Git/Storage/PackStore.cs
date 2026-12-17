@@ -111,7 +111,7 @@ internal sealed class PackStore(string objectsDirectory, GitObjectFormat format,
         // whole entries into caller-owned scratch without allocating a payload.
         // Leave deltas and large entries to the full reader.
         internal bool TryReadAncestry(ObjectId id, Span<byte> scratch, Stack<ObjectId> pending,
-            PackIndex? known, int ordinal, ref CommitBatch batch)
+            PackIndex? known, int ordinal, int rank, ref CommitBatch batch)
         {
             if (_active == null) return false;
             var (index, pack, _) = _active.Current;
@@ -120,7 +120,9 @@ internal sealed class PackStore(string objectsDirectory, GitObjectFormat format,
             if (offset < 0) return false;
             try
             {
-                long end = index.GetEntry(offset, pack.Length).End;
+                long end = index == known && rank >= 0
+                    ? index.EndAt(rank, pack.Length)
+                    : index.GetEntry(offset, pack.Length).End;
                 pack = pack.WindowFor(offset, ref _alternate);
                 pack.SeekCommit(offset, end);
                 int first = ReadByte(pack);

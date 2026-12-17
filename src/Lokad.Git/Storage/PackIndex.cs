@@ -234,8 +234,40 @@ internal sealed class PackIndex
     {
         private int _reads;
         private int[]? _hints;
+        private int _rank, _stride, _misses;
 
-        internal int Find(PackIndex index, ObjectId id)
+        // Parent chains often follow a regular spacing in pack order.
+        // Predict a physical rank from the last two hits. Only a complete
+        // ID match permits reuse, even if the stride has been stable.
+        internal int Find(PackIndex index, ObjectId id, out int rank)
+        {
+            rank = -1;
+            if (index._blocks == null || _misses >= 32)
+                return Search(index, id);
+
+            int next = _rank + _stride;
+            if ((uint)next < (uint)index._ordinals.Length)
+            {
+                int candidate = index._ordinals[next];
+                if (new ObjectId(index.Name(candidate)) == id)
+                {
+                    _misses = 0;
+                    _rank = rank = next;
+                    return candidate;
+                }
+            }
+
+            // Give up after repeated misses on scattered histories.
+            _misses++;
+            int ordinal = Search(index, id);
+            if (ordinal < 0) return -1;
+            rank = PackIndex.Rank(index._blocks, (int)index.Offset(ordinal));
+            _stride = rank - _rank;
+            _rank = rank;
+            return ordinal;
+        }
+
+        private int Search(PackIndex index, ObjectId id)
         {
             // Larger packs take longer to scan. Keep the table bounded
             // and wait until the walk can amortize the scan.
@@ -311,6 +343,10 @@ internal sealed class PackIndex
         }
     }
 
+    // The rank must come from an exact lookup in this index.
+    internal long EndAt(int rank, long packLength) =>
+        rank + 1 < _count ? Offset(_ordinals[rank + 1]) : packLength - _hashSize;
+
     internal (ObjectId Id, long End) GetEntry(long start, long packLength)
     {
         if (_slots is { } slots)
@@ -334,7 +370,7 @@ internal sealed class PackIndex
             // A gap and an interior byte can have the rank of a real entry.
             if (Offset(ordinal) != start)
                 throw new InvalidDataException("Delta base is not an indexed object.");
-            return (new ObjectId(Name(ordinal)), rank + 1 < _count ? Offset(_ordinals[rank + 1]) : packLength - _hashSize);
+            return (new ObjectId(Name(ordinal)), EndAt(rank, packLength));
         }
         int index = Array.BinarySearch(_offsets, start);
         if (index < 0) throw new InvalidDataException("Delta base is not an indexed object.");

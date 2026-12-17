@@ -155,16 +155,33 @@ public sealed class PackStoreTests : IDisposable
         var rows = Enumerable.Range(0, count).Select(i => (Name(i / run, i % run), "blob", Array.Empty<byte>())).ToArray();
         // The index is the only input. Reuse an encoded empty blob.
         byte[] empty = [0x30, 0x78, 0x9c, 3, 0, 0, 0, 0, 1];
-        string path = PackFixture.Write(Packs, sha256, rows, (s, _) => s.Write(empty));
+        // Pack order is the reverse of the name table.
+        string path = PackFixture.Write(Packs, sha256, rows.Reverse().ToArray(), (s, _) => s.Write(empty));
         using var file = File.OpenHandle(Path.ChangeExtension(path, ".idx"));
         var index = new PackIndex(file, sha256 ? GitObjectFormat.Sha256 : GitObjectFormat.Sha1, 4 * 1024 * 1024, default);
+        using (var ordered = new PackIndex.AncestryLookup())
+        {
+            // Change the stride within a prefix, reverse direction and
+            // cross the pack boundary. A prediction must match every byte.
+            foreach (int i in new[] { 1, 3, 5, 6, 7, 6, 5, 4, 3, 2, 1, 0 })
+                Assert.Equal(i, ordered.Find(index, ObjectId.Parse(rows[i].Item1), out _));
+            Assert.Equal(-1, ordered.Find(index, ObjectId.Parse(Name(0, run)), out _));
+            for (int i = count - 1; i >= count - 16; i--)
+                Assert.Equal(i, ordered.Find(index, ObjectId.Parse(rows[i].Item1), out _));
+            Assert.Equal(-1, ordered.Find(index, ObjectId.Parse(Name(count / run - 1, run)), out _));
+        }
+
+        // Vary the stride so the prefix table and binary fallback are
+        // exercised even when the index also supports physical order.
         using var lookup = new PackIndex.AncestryLookup();
-        for (int i = 0; i < rows.Length; i++)
-            Assert.Equal(i, lookup.Find(index, ObjectId.Parse(rows[i].Item1)));
+        var order = Enumerable.Range(0, count).ToArray();
+        new Random(2178).Shuffle(order);
+        foreach (int i in order)
+            Assert.Equal(i, lookup.Find(index, ObjectId.Parse(rows[i].Item1), out _));
         for (int i = 0; i < count / run; i++)
-            Assert.Equal(-1, lookup.Find(index, ObjectId.Parse(Name(i, run))));
-        Assert.Equal(0, lookup.Find(index, ObjectId.Parse(Name(0, 0))));
-        Assert.Equal(-1, lookup.Find(index, ObjectId.Parse(Name(65535, 0))));
+            Assert.Equal(-1, lookup.Find(index, ObjectId.Parse(Name(i, run)), out _));
+        Assert.Equal(0, lookup.Find(index, ObjectId.Parse(Name(0, 0)), out _));
+        Assert.Equal(-1, lookup.Find(index, ObjectId.Parse(Name(65535, 0)), out _));
     }
 
     [Theory]
@@ -237,11 +254,15 @@ public sealed class PackStoreTests : IDisposable
         long length = Start(count) + width;
         var index = Load();
         Assert.True(index.Size < data.Length + count * 12);
+        using var lookup = new PackIndex.AncestryLookup();
         for (int i = 0; i < count; i++)
         {
             var (id, end) = index.GetEntry(Start(i), length);
             Assert.Equal(new ObjectId(data.AsSpan(names + (count - 1 - i) * width, width)), id);
             Assert.Equal(Start(i + 1), end);
+            Assert.Equal(count - 1 - i, lookup.Find(index, id, out int rank));
+            Assert.Equal(i, rank);
+            Assert.Equal(end, index.EndAt(rank, length));
         }
         foreach (long offset in new long[] { -1, 0, 11, 13, 16, Start(100) - 260, Start(count - 1) + 1, long.MaxValue })
             Assert.Throws<InvalidDataException>(() => index.GetEntry(offset, length));

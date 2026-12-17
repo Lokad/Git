@@ -156,7 +156,8 @@ public sealed partial class Repository
                 hasSibling = false;
             }
             int count = pending.Count;
-            int ordinal = primary is null ? -1 : lookup.Find(primary, id);
+            int rank = -1;
+            int ordinal = primary is null ? -1 : lookup.Find(primary, id, out rank);
             if (ordinal >= 0)
             {
                 if (excluded![ordinal]) continue;
@@ -167,7 +168,7 @@ public sealed partial class Repository
             {
                 foreach (var parent in cached.ParentIds) pending.Push(parent);
             }
-            else if (!cursor.TryReadAncestry(id, scratch, pending, primary, ordinal, ref batch))
+            else if (!cursor.TryReadAncestry(id, scratch, pending, primary, ordinal, rank, ref batch))
             {
                 batch.Flush();
                 using var obj = ReadObject(id, token, cursor);
@@ -186,13 +187,13 @@ public sealed partial class Repository
                     }
                 }
             }
-            // Visit the other parent of a merge before following the
-            // first parent's chain. Short branches then share a read
-            // window. Resume depth-first traversal on long branches to
-            // avoid switching packs at every step.
+            // Visit the two parents of a merge in their listed order.
+            // A short branch often follows pack order if we visit the
+            // sibling before continuing down a single-parent chain.
+            // Resume depth-first traversal to avoid switching packs.
             int parents = pending.Count - count;
             afterMerge = parents > 1;
-            if (hasSibling && parents == 1)
+            if (parents == 2 || (hasSibling && parents == 1))
             {
                 var parent = pending.Pop();
                 var other = pending.Pop();
