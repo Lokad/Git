@@ -13,6 +13,35 @@ public sealed class PackStoreTests : IDisposable
     public void Dispose() => _objects.Delete(recursive: true);
 
     [Fact]
+    public void EvictedLocationsStayBoundedAndExpireWhenPacksAreRetired()
+    {
+        PackIndex Load(params (string Id, string Type, byte[] Data)[] rows)
+        {
+            string path = PackFixture.Write(Packs, false, rows);
+            using var stream = File.OpenRead(Path.ChangeExtension(path, ".idx"));
+            return new PackIndex(stream, GitObjectFormat.Sha1, 8192, default);
+        }
+
+        var rows = Enumerable.Range(0, 65).Select(i => PackFixture.Blob(BitConverter.GetBytes(i))).ToArray();
+        var ids = rows.Select(row => ObjectId.Parse(row.Id)).ToArray();
+        var large = Load(rows);
+        var small = Load(PackFixture.Blob("other"u8.ToArray()));
+        var cache = new PackIndexCache(large.Size);
+        cache.Remember("large", large);
+        cache.RememberLocation(ids[0], "large");
+        cache.Remember("small", small);
+        Assert.Null(cache.Candidate(ids[0], default)); // No hints before pressure.
+
+        cache.Remember("large", large);
+        foreach (var id in ids) cache.RememberLocation(id, "large");
+        cache.Remember("small", small);
+        Assert.InRange(ids.Count(id => cache.Candidate(id, default) != null), 1, 64);
+        Assert.Equal("large", cache.Candidate(ids[^1], default));
+        cache.Forget("large");
+        Assert.All(ids, id => Assert.Null(cache.Candidate(id, default)));
+    }
+
+    [Fact]
     public void IndexPressureEvictsOnlyEnoughColdEntriesAndAccountsForReplacement()
     {
         PackIndex Index(int first, int count)
