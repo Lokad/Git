@@ -12,6 +12,44 @@ public sealed class PackStoreTests : IDisposable
 
     public void Dispose() => _objects.Delete(recursive: true);
 
+    [Fact]
+    public void IndexPressureEvictsOnlyEnoughColdEntriesAndAccountsForReplacement()
+    {
+        PackIndex Index(int first, int count)
+        {
+            var rows = Enumerable.Range(first, count).Select(i => PackFixture.Blob(BitConverter.GetBytes(i))).ToArray();
+            var path = PackFixture.Write(Packs, false, rows);
+            using var stream = File.OpenRead(Path.ChangeExtension(path, ".idx"));
+            return new PackIndex(stream, GitObjectFormat.Sha1, 8192, default);
+        }
+
+        var a = Index(0, 1);
+        var b = Index(1, 1);
+        var c = Index(2, 1);
+        var d = Index(3, 1);
+        var large = Index(4, 10);
+        var cache = new PackIndexCache(3 * a.Size);
+        cache.Remember("a", a);
+        cache.Remember("b", b);
+        cache.Remember("c", c);
+        var first = ObjectId.Parse(PackFixture.Blob(BitConverter.GetBytes(0)).Id);
+        Assert.Equal("a", cache.Candidate(first, default));
+        Assert.Same(b, cache.Find("b"));
+        cache.Remember("d", d);
+        Assert.Null(cache.Find("b"));
+        Assert.Same(c, cache.Find("c"));
+        Assert.Same(a, cache.Find("a"));
+        cache.Remember("d", large);
+        Assert.Same(large, cache.Find("d"));
+        Assert.Null(cache.Find("c"));
+        Assert.Same(a, cache.Find("a"));
+        cache.Forget("d");
+        cache.Remember("c", c);
+        cache.Remember("b", b);
+        Assert.Same(a, cache.Find("a"));
+        Assert.Throws<OperationCanceledException>(() => cache.Candidate(first, new CancellationToken(true)));
+    }
+
     [Theory]
     [InlineData("valid")]
     [InlineData("truncated")]

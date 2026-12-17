@@ -7,9 +7,8 @@ internal sealed class PackStore(string objectsDirectory, GitObjectFormat format)
     private const long CacheLimit = 256L * 1024 * 1024;
     private const int MaxChainLength = 4096;
     private readonly string _directory = Path.Combine(objectsDirectory, "pack");
-    private readonly Dictionary<string, PackIndex> _indexes = new();
-    private readonly Lock _gate = new();
-    private long _cachedBytes;
+    private readonly PackIndexCache _indexes = new(CacheLimit);
+    private readonly Lock _loadIndex = new();
     private sealed record Snapshot(PackIndex Index, byte[] Contents);
     private volatile Snapshot? _snapshot;
 
@@ -87,28 +86,13 @@ internal sealed class PackStore(string objectsDirectory, GitObjectFormat format)
                 yield return id;
     }
 
-    // A cached index can suggest a filename, never supply the result of a
-    // raw read. Reopen the index and pack and verify the requested object.
-    private string? Candidate(ObjectId id, CancellationToken token)
-    {
-        lock (_gate)
-        {
-            foreach (var (path, index) in _indexes)
-            {
-                token.ThrowIfCancellationRequested();
-                if (index.FindOffset(id) >= 0) return path;
-            }
-        }
-        return null;
-    }
-
     // Always enumerate on a miss, including a stale suggestion. Retry a
     // race with an unlink once and retain the handle through extraction.
     private IEnumerable<(PackIndex Index, PackReader Pack, long Offset)> OpenPacks(
         ObjectId? id, CancellationToken token, bool retainSnapshot = false)
     {
         token.ThrowIfCancellationRequested();
-        string? candidate = id.HasValue ? Candidate(id.Value, token) : null;
+        string? candidate = id.HasValue ? _indexes.Candidate(id.Value, token) : null;
         for (int attempt = candidate is null ? 0 : -1; attempt < 2; attempt++)
         {
             IEnumerable<string> paths;
@@ -128,7 +112,7 @@ internal sealed class PackStore(string objectsDirectory, GitObjectFormat format)
                 var index = GetIndex(path, token);
                 if (index == null)
                 {
-                    Forget(path);
+                    _indexes.Forget(path);
                     missing = true;
                     continue;
                 }
@@ -138,7 +122,7 @@ internal sealed class PackStore(string objectsDirectory, GitObjectFormat format)
                 using var file = TryOpen(Path.ChangeExtension(path, ".pack"));
                 if (file == null)
                 {
-                    Forget(path);
+                    _indexes.Forget(path);
                     missing = true;
                     continue;
                 }
@@ -169,17 +153,10 @@ internal sealed class PackStore(string objectsDirectory, GitObjectFormat format)
     // GetIndex. A possible hit still reopens both files through that path.
     private bool KnownMiss(string path, ObjectId id)
     {
-        PackIndex? cached;
-        lock (_gate) _indexes.TryGetValue(path, out cached);
+        var cached = _indexes.Find(path);
         if (cached is null || cached.FindOffset(id) >= 0) return false;
         var file = new FileInfo(path);
         return file.Exists && file.Length == cached.IndexLength && file.LastWriteTimeUtc == cached.LastWriteTimeUtc;
-    }
-
-    private void Forget(string path)
-    {
-        lock (_gate)
-            if (_indexes.Remove(path, out var stale)) _cachedBytes -= stale.Size;
     }
 
     private static FileStream? TryOpen(string path)
@@ -196,12 +173,21 @@ internal sealed class PackStore(string objectsDirectory, GitObjectFormat format)
     {
         using var file = TryOpen(path);
         if (file == null) return null;
-        lock (_gate)
+        token.ThrowIfCancellationRequested();
+        var cached = _indexes.Find(path);
+        if (cached != null && cached.IndexLength == file.Length &&
+            cached.LastWriteTimeUtc == File.GetLastWriteTimeUtc(file.SafeFileHandle))
+            return cached;
+
+        // Serialize large allocations without making cache hits wait for disk
+        // reads or checksum validation. A competing load may have just finished.
+        lock (_loadIndex)
         {
             token.ThrowIfCancellationRequested();
-            if (_indexes.TryGetValue(path, out var cached) && cached.IndexLength == file.Length &&
-                cached.LastWriteTimeUtc == File.GetLastWriteTimeUtc(file.SafeFileHandle))
-                return cached;
+            var current = _indexes.Find(path);
+            if (current != null && current != cached && current.IndexLength == file.Length &&
+                current.LastWriteTimeUtc == File.GetLastWriteTimeUtc(file.SafeFileHandle))
+                return current;
 
             PackIndex index;
             try
@@ -212,14 +198,7 @@ internal sealed class PackStore(string objectsDirectory, GitObjectFormat format)
             {
                 throw new InvalidDataException("Truncated pack index.", error);
             }
-            if (_cachedBytes + index.Size > CacheLimit)
-            {
-                _indexes.Clear();
-                _cachedBytes = 0;
-            }
-            else if (cached != null) _cachedBytes -= cached.Size;
-            _indexes[path] = index;
-            _cachedBytes += index.Size;
+            _indexes.Remember(path, index);
             return index;
         }
     }
