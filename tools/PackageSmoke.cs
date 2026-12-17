@@ -4,6 +4,19 @@ using Lokad.Git.Fixtures;
 foreach (bool sha256 in new[] { false, true })
 {
     using var fixture = new ReaderFixture(sha256, packed: false);
+    var destination = Repository.Init(Path.Combine(fixture.DirectoryPath, "new"), new()
+    {
+        Format = sha256 ? GitObjectFormat.Sha256 : GitObjectFormat.Sha1,
+        InitialBranch = "trunk"
+    });
+    destination.AddRemote("origin", "file:///local");
+    destination.SetRemoteUrls("origin", ["file:///updated"]);
+    destination.SetConfigValues("branch", "trunk", "remote", ["origin"]);
+    destination.SetConfigValues("branch", "trunk", "merge", ["refs/heads/trunk"]);
+    if (destination.FindUpstream()?.TrackingRef != "refs/remotes/origin/trunk" ||
+        destination.FindRemote("origin")?.FetchUrls.Single() != "file:///updated" ||
+        destination.WriteObject(GitObjectKind.Blob, ReaderFixture.FileContent).ToString() != fixture.BlobId)
+        throw new InvalidOperationException("The packaged writer returned an unexpected result.");
     var repository = Repository.Open(fixture.DirectoryPath);
     Verify();
     fixture.Repack();

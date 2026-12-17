@@ -145,6 +145,63 @@ if (parallel || smoke)
     }
 }
 
+foreach (bool bare in new[] { true, false })
+{
+    string label = bare ? "write-init-bare" : "write-init-working";
+    if (!Include(label)) continue;
+    using var fixture = Empty();
+    var options = new RepositoryInitOptions
+    {
+        Bare = bare,
+        Format = sha256 ? GitObjectFormat.Sha256 : GitObjectFormat.Sha1
+    };
+    string root = Path.Combine(fixture.DirectoryPath, "project");
+    Run(label, () => Repository.Init(root, options), repo =>
+    {
+        bool ok = repo.Format == options.Format && repo.IsBare == bare &&
+            repo.FindReference("HEAD") == new GitReference("HEAD", null, "refs/heads/main") &&
+            !repo.EnumerateReferences().Any();
+        Directory.Delete(root, recursive: true);
+        return ok;
+    });
+}
+
+foreach (int size in new[] { 4096, 2 << 20 })
+{
+    string label = $"write-blob-{size}";
+    if (!Include(label)) continue;
+    using var fixture = Empty();
+    var repo = Repository.Open(fixture.DirectoryPath);
+    byte[] data = new byte[size], buffer = new byte[size];
+    new Random(seed).NextBytes(data);
+    var hex = PackFixture.Blob(data, sha256).Id;
+    var expected = ObjectId.Parse(hex);
+    string path = Path.Combine(fixture.DirectoryPath, "objects", hex[..2], hex[2..]);
+    Run(label, () => repo.WriteObject(GitObjectKind.Blob, data, expected), id =>
+    {
+        using var obj = repo.ReadObject(id);
+        obj.Content.ReadExactly(buffer);
+        File.Delete(path);
+        return id == expected && obj.Kind == GitObjectKind.Blob && obj.Length == size &&
+            buffer.AsSpan().SequenceEqual(data);
+    });
+}
+
+if (Include("write-remote"))
+{
+    using var fixture = Empty();
+    var reader = Repository.Open(fixture.DirectoryPath);
+    string[][] urls = [["file:///one", "alias:backup"], ["file:///two", "alias:backup"]];
+    reader.AddRemote("origin", "file:///initial");
+    int step = 0;
+    Run("write-remote", () =>
+    {
+        var next = urls[step++ % 2];
+        reader.SetRemoteUrls("origin", next);
+        return next;
+    }, expected => Repository.Open(fixture.DirectoryPath).FindRemote("origin")!.StoredUrls.SequenceEqual(expected));
+}
+
 if (Include("release-replay"))
 {
     using var fixture = Empty();
