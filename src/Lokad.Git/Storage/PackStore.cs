@@ -124,9 +124,11 @@ internal sealed class PackStore(string objectsDirectory, GitObjectFormat format)
             foreach (string path in paths)
             {
                 token.ThrowIfCancellationRequested();
+                if (attempt >= 0 && id.HasValue && KnownMiss(path, id.Value)) continue;
                 var index = GetIndex(path, token);
                 if (index == null)
                 {
+                    Forget(path);
                     missing = true;
                     continue;
                 }
@@ -136,6 +138,7 @@ internal sealed class PackStore(string objectsDirectory, GitObjectFormat format)
                 using var file = TryOpen(Path.ChangeExtension(path, ".pack"));
                 if (file == null)
                 {
+                    Forget(path);
                     missing = true;
                     continue;
                 }
@@ -159,6 +162,24 @@ internal sealed class PackStore(string objectsDirectory, GitObjectFormat format)
             }
             if (attempt >= 0 && !missing) yield break;
         }
+    }
+
+    // Enumerate the live directory even on a repeated miss. An unchanged
+    // validated index can exclude a pack using the same metadata checks as
+    // GetIndex. A possible hit still reopens both files through that path.
+    private bool KnownMiss(string path, ObjectId id)
+    {
+        PackIndex? cached;
+        lock (_gate) _indexes.TryGetValue(path, out cached);
+        if (cached is null || cached.FindOffset(id) >= 0) return false;
+        var file = new FileInfo(path);
+        return file.Exists && file.Length == cached.IndexLength && file.LastWriteTimeUtc == cached.LastWriteTimeUtc;
+    }
+
+    private void Forget(string path)
+    {
+        lock (_gate)
+            if (_indexes.Remove(path, out var stale)) _cachedBytes -= stale.Size;
     }
 
     private static FileStream? TryOpen(string path)

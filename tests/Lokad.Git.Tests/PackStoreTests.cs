@@ -391,6 +391,33 @@ public sealed class PackStoreTests : IDisposable
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public void RepeatedMissesNoticeNewPacksAndChangedOrCorruptIndexes(bool sha256)
+    {
+        var first = PackFixture.Blob("first"u8.ToArray(), sha256);
+        var next = PackFixture.Blob("next"u8.ToArray(), sha256);
+        string path = PackFixture.Write(Packs, sha256, [first]);
+        var store = new PackStore(_objects.FullName, sha256 ? GitObjectFormat.Sha256 : GitObjectFormat.Sha1);
+        var id = ObjectId.Parse(next.Id);
+        Assert.Null(store.TryRead(id, default));
+        Assert.Null(store.TryRead(id, default));
+        string added = PackFixture.Write(Packs, sha256, [next]);
+        Verify(store, id, next.Data);
+        File.Delete(added);
+        File.Delete(Path.ChangeExtension(added, ".idx"));
+        Assert.Null(store.TryRead(id, default));
+        string replacement = PackFixture.Write(Packs, sha256, [first, next]);
+        File.Move(replacement, path, true);
+        var index = Path.ChangeExtension(path, ".idx");
+        File.Move(Path.ChangeExtension(replacement, ".idx"), index, true);
+        Verify(store, id, next.Data);
+        var absent = ObjectId.Parse(PackFixture.Blob("absent"u8.ToArray(), sha256).Id);
+        File.WriteAllBytes(index, [0]);
+        Assert.Throws<InvalidDataException>(() => store.TryRead(absent, default));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public void WarmIndexHitReopensStorageAndFallsBackAfterRepacking(bool sha256)
     {
         var row = PackFixture.Blob("contents"u8.ToArray(), sha256);
