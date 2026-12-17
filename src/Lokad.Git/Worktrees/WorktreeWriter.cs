@@ -43,4 +43,53 @@ internal sealed class WorktreeWriter(Repository repo, WorktreePaths paths, Workt
         using var output = new FileStream(destination, options);
         conversion.Checkout(stream, output, token);
     }
+
+    internal bool Matches(string name, GitTreeEntry entry, DiskKind kind, CancellationToken token)
+    {
+        string path = paths.Full(name);
+        if (entry.Mode == GitFileMode.GitLink) return kind == DiskKind.Directory;
+        using var stream = repo.OpenBlob(entry.Id, token);
+        if (entry.Mode == GitFileMode.SymbolicLink && paths.Symlinks)
+            return kind == DiskKind.Link && new FileInfo(path).LinkTarget == WorktreePaths.LinkTarget(stream, name);
+        if (kind != DiskKind.File) return false;
+        if (!OperatingSystem.IsWindows() && paths.FileMode && entry.Mode != GitFileMode.SymbolicLink &&
+            File.GetUnixFileMode(path).HasFlag(UnixFileMode.UserExecute) != (entry.Mode == GitFileMode.Executable))
+            return false;
+        using var disk = File.OpenRead(path);
+        using var compare = new Comparison(disk);
+        var conversion = entry.Mode == GitFileMode.SymbolicLink ? default : attributes.For(name, token);
+        conversion.Checkout(stream, compare, token);
+        return compare.Equal && disk.ReadByte() == -1;
+    }
+
+    private sealed class Comparison(Stream disk) : Stream
+    {
+        internal bool Equal { get; private set; } = true;
+        public override void Write(byte[] buffer, int offset, int count) => Write(buffer.AsSpan(offset, count));
+        public override void Write(ReadOnlySpan<byte> buffer)
+        {
+            if (!Equal || buffer.IsEmpty) return;
+            Span<byte> actual = stackalloc byte[4096];
+            while (!buffer.IsEmpty)
+            {
+                int n = disk.Read(actual[..Math.Min(actual.Length, buffer.Length)]);
+                if (n == 0 || !actual[..n].SequenceEqual(buffer[..n]))
+                {
+                    Equal = false;
+                    return;
+                }
+                buffer = buffer[n..];
+            }
+        }
+        public override void WriteByte(byte value) => Equal = Equal && disk.ReadByte() == value;
+        public override bool CanRead => false;
+        public override bool CanSeek => false;
+        public override bool CanWrite => true;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+    }
 }

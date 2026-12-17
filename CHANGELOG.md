@@ -7,6 +7,7 @@
 - Initialize bare and working repositories and publish verified loose objects.
 - Clone local repositories into independent bare or working repositories with branch, tag or exact commit selection.
 - Preview or clean untracked paths with origin verification and separate directory and ignore controls.
+- Switch local branches, check out revisions detached and hard-reset tracked files.
 - Edit local configuration and manage remote settings under Git file locks.
 - Publish conditional reference updates, including symbolic refs, packed deletions and worktree reflogs.
 - Resolve revisions, upstreams and tags, inspect commits and read effective fetch URLs.

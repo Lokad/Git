@@ -1,0 +1,176 @@
+namespace Lokad.Git;
+
+/// <summary>A checkout would overwrite a staged change, local edit or untracked path.</summary>
+public sealed class GitCheckoutConflictException : InvalidOperationException
+{
+    internal GitCheckoutConflictException(string name) : base("A working tree or index change blocks checkout.") =>
+        Path = new GitPath(name);
+
+    /// <summary>The first conflicting path.</summary>
+    public GitPath Path { get; }
+}
+
+// Prepare all replacement files in private storage and inspect every affected
+// path before touching the visible tree. Never recursively delete a directory.
+internal sealed class WorktreeChanges(Repository repo, WorktreePaths paths, CancellationToken token) : IDisposable
+{
+    private readonly string _stage = Path.Combine(repo.GitDirectory, "checkout-" + Guid.NewGuid().ToString("N"));
+    private readonly Dictionary<string, DiskKind> _remove = new(paths.Comparer);
+    private readonly HashSet<string> _prune = new(paths.Comparer);
+    private readonly List<(string Name, string? Source)> _put = [];
+    private bool _created;
+
+    internal IndexEntry[] Prepare(ObjectId? current, ObjectId target, IndexEntry[] index, bool hard)
+    {
+        if (index.Any(e => e.Stage != 0) && !hard)
+            throw new InvalidOperationException("Resolve index conflicts before switching branches.");
+        var staged = paths.Validate(index.DistinctBy(e => e.Path).Select(e => e.File), token);
+        var next = paths.Validate(repo.EnumerateFiles(target, token), token);
+        if (!hard)
+        {
+            var head = paths.Validate(current.HasValue ? repo.EnumerateFiles(current.Value, token) : [], token);
+            // Carry staged changes only when the two commits agree at this
+            // path, or the index already contains the incoming version.
+            foreach (string name in staged.Keys.Union(head.Keys, paths.Comparer))
+            {
+                token.ThrowIfCancellationRequested();
+                var existing = staged.GetValueOrDefault(name);
+                var original = head.GetValueOrDefault(name);
+                var incoming = next.GetValueOrDefault(name);
+                if (existing == original || existing == incoming) continue;
+                if (original != incoming) throw new GitCheckoutConflictException(name);
+                if (existing == default) next.Remove(name);
+                else next[name] = existing;
+            }
+            next = paths.Validate(next.Values, token);
+        }
+
+        var oldAttributes = hard ? null : new WorktreeAttributes(repo, paths, staged, token);
+        var old = oldAttributes == null ? null : new WorktreeWriter(repo, paths, oldAttributes);
+        var writer = new WorktreeWriter(repo, paths, new WorktreeAttributes(repo, paths, next, token));
+        foreach (var (name, entry) in staged)
+        {
+            token.ThrowIfCancellationRequested();
+            var incoming = next.GetValueOrDefault(name);
+            if (!hard && incoming == entry) continue;
+            var kind = Inspect(name);
+            if (kind == DiskKind.Missing) continue;
+            if (kind == DiskKind.Directory)
+            {
+                if (entry.Mode != GitFileMode.GitLink) throw new GitCheckoutConflictException(name);
+                if (incoming == default && !Directory.EnumerateFileSystemEntries(paths.Full(name)).Any()) _prune.Add(name);
+                continue;
+            }
+            if (old != null && !old.Matches(name, entry, kind, token))
+                throw new GitCheckoutConflictException(name);
+            _remove.Add(name, kind);
+            for (int i = name.LastIndexOf('/'); i > 0; i = name.LastIndexOf('/', i - 1))
+                if (!_prune.Add(name[..i])) break;
+        }
+        foreach (var (name, entry) in next)
+        {
+            token.ThrowIfCancellationRequested();
+            if (!hard && entry == staged.GetValueOrDefault(name)) continue;
+            var kind = Inspect(name);
+            if (kind == DiskKind.Directory)
+            {
+                if (entry.Mode == GitFileMode.GitLink)
+                {
+                    _prune.Remove(name);
+                    continue;
+                }
+                CheckDirectory(name, 0);
+            }
+            else if (kind != DiskKind.Missing && !_remove.ContainsKey(name))
+                throw new GitCheckoutConflictException(name);
+
+            string? source = null;
+            if (entry.Mode != GitFileMode.GitLink)
+            {
+                if (!_created)
+                {
+                    Repository.EnsureDirectory(_stage);
+                    _created = true;
+                }
+                source = Path.Combine(_stage, Path.GetRandomFileName());
+                writer.Create(name, entry, source, token);
+            }
+            _put.Add((name, source));
+        }
+        return next.Values.OrderBy(e => e.Path).Select(e => new IndexEntry(e)).ToArray();
+    }
+
+    private DiskKind Inspect(string name)
+    {
+        for (int i = name.IndexOf('/'); i > 0; i = name.IndexOf('/', i + 1))
+        {
+            string parent = name[..i];
+            var kind = paths.Kind(parent);
+            if (kind == DiskKind.Missing || _remove.ContainsKey(parent)) return DiskKind.Missing;
+            if (kind != DiskKind.Directory || paths.Nested(parent)) throw new GitCheckoutConflictException(parent);
+        }
+        return paths.Kind(name);
+    }
+
+    private void CheckDirectory(string name, int depth)
+    {
+        if (depth > 512 || paths.Nested(name)) throw new GitCheckoutConflictException(name);
+        foreach (var entry in Directory.EnumerateFileSystemEntries(paths.Full(name)))
+        {
+            token.ThrowIfCancellationRequested();
+            string child = name + "/" + Path.GetFileName(entry);
+            if (_remove.ContainsKey(child)) continue;
+            if (paths.Kind(child) != DiskKind.Directory) throw new GitCheckoutConflictException(child);
+            CheckDirectory(child, depth + 1);
+        }
+        _prune.Add(name);
+    }
+
+    internal void Apply(List<GitPath> changed, Action<string>? before)
+    {
+        foreach (var (name, kind) in _remove)
+        {
+            token.ThrowIfCancellationRequested();
+            before?.Invoke(name);
+            paths.CheckParents(name);
+            if (paths.Kind(name) != kind) throw new GitCheckoutConflictException(name);
+            paths.Delete(name, kind);
+            changed.Add(new GitPath(name));
+        }
+        foreach (string name in _prune.OrderByDescending(n => n.Length))
+        {
+            token.ThrowIfCancellationRequested();
+            paths.CheckParents(name);
+            if (paths.Kind(name) == DiskKind.Directory && !Directory.EnumerateFileSystemEntries(paths.Full(name)).Any())
+            {
+                Directory.Delete(paths.Full(name));
+                changed.Add(new GitPath(name));
+            }
+        }
+        foreach (var (name, source) in _put)
+        {
+            token.ThrowIfCancellationRequested();
+            before?.Invoke(name);
+            for (int i = name.IndexOf('/'); i > 0; i = name.IndexOf('/', i + 1))
+            {
+                string parent = name[..i];
+                if (paths.Kind(parent) == DiskKind.Missing)
+                {
+                    Repository.EnsureDirectory(paths.Full(parent));
+                    changed.Add(new GitPath(parent));
+                }
+                else if (paths.Kind(parent) != DiskKind.Directory || paths.Nested(parent))
+                    throw new GitCheckoutConflictException(parent);
+            }
+            if (paths.Kind(name) != DiskKind.Missing) throw new GitCheckoutConflictException(name);
+            if (source == null) Repository.EnsureDirectory(paths.Full(name));
+            else File.Move(source, paths.Full(name));
+            changed.Add(new GitPath(name));
+        }
+    }
+
+    public void Dispose()
+    {
+        if (_created) Directory.Delete(_stage, recursive: true);
+    }
+}

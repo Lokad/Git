@@ -96,12 +96,22 @@ paths. Windows clones store symlink targets as regular files. Linux clones
 create symlinks with relative targets confined to the tree. External
 filters, attribute macros, ident and working-tree encodings are unsupported.
 
+`repo.Checkout(revision, actor)` switches to a local branch or detaches
+at a tag or commit. It carries compatible edits and raises
+`GitCheckoutConflictException` for conflicting paths.
+`repo.HardReset(commitId, actor, expectedOrigin)` moves the current branch
+or detached HEAD and replaces tracked files. Both operations protect
+untracked collisions. Clean those separately. Index versions 2–4 are
+readable. Split, sparse, extended and assume-unchanged entries are unsupported.
+
 `repo.Clean()` previews untracked files. Set `Directories` to descend into
 untracked directories, `IncludeIgnored` to include ignored paths and
 `Delete` to remove the selected paths. Deletion in a clone requires
 `ExpectedOrigin` to match its current effective origin URL. Nested
 repositories and gitlinks stay in place. A `GitWorktreeException` lists
 paths already changed if a write fails or cancellation interrupts it.
+Keep other processes from editing the worktree until the operation ends.
+Files change individually before index and ref publication.
 
 ## Publish refs
 

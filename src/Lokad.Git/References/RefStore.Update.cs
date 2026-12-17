@@ -9,6 +9,14 @@ internal sealed partial class RefStore
     internal void Update(Repository repo, IReadOnlyList<GitReferenceUpdate> changes, GitIdentity? actor,
         string message, CancellationToken token, Action<ReferenceWriteStep, string>? before = null)
     {
+        using var transaction = new ReferenceFiles(before);
+        StageUpdates(transaction, repo, changes, actor, message, token);
+        transaction.Publish(token);
+    }
+
+    internal void StageUpdates(ReferenceFiles transaction, Repository repo, IReadOnlyList<GitReferenceUpdate> changes,
+        GitIdentity? actor, string message, CancellationToken token)
+    {
         token.ThrowIfCancellationRequested();
         string? logSuffix = actor == null ? null : ReflogSuffix(actor, message);
         var updates = new Dictionary<string, GitReferenceUpdate>(StringComparer.Ordinal);
@@ -22,7 +30,6 @@ internal sealed partial class RefStore
         }
         if (updates.Count == 0) return;
 
-        using var transaction = new ReferenceFiles(before);
         transaction.Reserve(_packedPath);
         var files = new Files(this, token);
         var packed = files.Packed;
@@ -54,7 +61,7 @@ internal sealed partial class RefStore
 
         // Updating the checked-out branch also records a HEAD transition in
         // this worktree. A different worktree owns its own HEAD and log.
-        if (!updates.ContainsKey("HEAD") && updates.Keys.Any(n => n.StartsWith("refs/heads/", StringComparison.Ordinal)))
+        if (!logs.ContainsKey("HEAD") && updates.Keys.Any(n => n.StartsWith("refs/heads/", StringComparison.Ordinal)))
         {
             transaction.Reserve(Destination("HEAD", log: false));
             var oldHead = ResolveId("HEAD", planned: false);
@@ -91,8 +98,6 @@ internal sealed partial class RefStore
                 transaction.Stage(path, stream => stream.Write(StrictUtf8.GetBytes(text)), token);
             }
         }
-        transaction.Publish(token);
-
         GitReferenceValue? Current(string name)
         {
             var key = new RefName(name);
