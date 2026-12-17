@@ -624,7 +624,10 @@ if ((large || smoke) && Include("moves-limit"))
     }
 }
 
-foreach (var blob in BlobCase.Cases.Where(b => b.Depth == 50 || b is { Depth: > 0, Size: > 1048576 }))
+var binaryChain = BlobCase.Cases.Single(b => b.Name == "mixed50binary");
+foreach (var blob in BlobCase.Cases.Where(b => b.Depth == 50 || b is { Depth: > 0, Size: > 1048576 })
+    .Append(binaryChain with { Name = "mixed50middle", EditAt = smoke ? 2048 : binaryChain.Size / 2 })
+    .Append(binaryChain with { Name = "mixed50last", EditAt = ^1 }))
 {
     string label = "delta-" + blob.Name;
     if (!Include(label)) continue;

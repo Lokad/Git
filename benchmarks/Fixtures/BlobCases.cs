@@ -3,7 +3,7 @@ using Lokad.Git.Fixtures;
 namespace Lokad.Git.Benchmarks;
 
 internal sealed record BlobCase(string Name, int Size, bool Entropy = false, bool Loose = false,
-    int Depth = 0, bool Mixed = false, bool EditFirstByte = false)
+    int Depth = 0, bool Mixed = false, Index? EditAt = null)
 {
     internal static readonly BlobCase[] Cases =
     [
@@ -15,7 +15,7 @@ internal sealed record BlobCase(string Name, int Size, bool Entropy = false, boo
         new("mixed32", 4096, Depth: 32, Mixed: true),
         new("mixed8large", 256 << 10, Depth: 8, Mixed: true),
         new("mixed50text", 256 << 10, Depth: 50, Mixed: true),
-        new("mixed50binary", 256 << 10, Entropy: true, Depth: 50, Mixed: true, EditFirstByte: true),
+        new("mixed50binary", 256 << 10, Entropy: true, Depth: 50, Mixed: true, EditAt: 0),
         new("mixed8spill", 2 << 20, Depth: 8, Mixed: true)
     ];
 
@@ -47,11 +47,11 @@ internal sealed record BlobCase(string Name, int Size, bool Entropy = false, boo
             };
             int remove = step % 4 == 1 ? 0 : 1;
             byte[] insert = step % 4 == 3 ? [] : [(byte)(step + 1)];
-            if (EditFirstByte)
+            if (EditAt is { } location)
             {
-                position = 0;
+                position = location.GetOffset(bytes.Length);
                 remove = 1;
-                insert = [unchecked((byte)(bytes[0] + 1))];
+                insert = [unchecked((byte)(bytes[position] + 1))];
             }
             byte[] next = [.. bytes.AsSpan(0, position), .. insert, .. bytes.AsSpan(position + remove)];
             edits.Add(Delta(bytes.Length, next.Length, position, remove, insert));
