@@ -42,17 +42,22 @@ Network transfers use asynchronous I/O.
 
 `Repository` holds no open handles between operations. A history, tag or
 tree traversal can hold a pack open until its enumerator is disposed.
-The repository caches pack indexes and verified objects by ID. Commits,
-encoded trees (including lookup offsets) and small blobs (up to 64 KiB)
-each have a 4 MiB cache.
+The repository caches up to 256 MiB of pack indexes, favoring indexes
+reused for exact lookups. Commits, encoded trees (including lookup
+offsets) and small blobs (up to 64 KiB) each have a 4 MiB cache.
+During topological sorting, a walk can also hold up to 12 MiB of
+decoded commits by estimated size, in addition to the graph.
 Annotated tags and resolved paths each have a 1 MiB cache. Path lookups
 use the root tree ID and exact path bytes. A repository can also retain
 one peeled commit up to 64 KiB awaiting decoding and one checksummed
 pack up to 64 KiB with its index up to 256 KiB. It can retain the parsed
 packed refs for one table of up to 131,072 entries. The table limit is
 8 MiB plus 24 bytes per entry for SHA-256 IDs (11 MiB maximum). Each
-lookup that needs the table checks all current bytes before reuse. The reader also
-keeps one fully traversed range of up to 1,024 commit IDs, reusable only
+lookup that needs the table checks all current bytes before reuse.
+Reftable readers use the same retention limits per stack and check
+`tables.list` on each lookup. They reuse the unchanged prefix of an
+immutable stack after an append. The reader also keeps one fully
+traversed range of up to 1,024 commit IDs, reusable only
 without shallow boundaries. A later range can skip the older history if
 every path from both endpoints reaches a previously verified tip.
 Snapshots can outlive their storage files.
