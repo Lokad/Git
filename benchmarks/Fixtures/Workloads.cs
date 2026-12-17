@@ -51,10 +51,25 @@ internal sealed partial class Workloads(ReaderFixture fixture, bool sha256 = fal
 
     internal ObjectId[] Graph(int count, bool merges)
     {
+        var ids = ExtendGraph([], count, merges);
+        var repo = Repository.Open(DirectoryPath);
+        var expected = ids.Reverse();
+        if (!repo.WalkHistory(ids[^1]).Select(c => c.Id).SequenceEqual(expected) ||
+            !repo.WalkHistory(ids[^1], GitHistoryOrder.Topological).Select(c => c.Id).SequenceEqual(expected) ||
+            !repo.WalkRange(ids[^11], ids[^1]).Select(c => c.Id).SequenceEqual(expected.Take(10)) ||
+            !repo.MergeBases(ids[^2], ids[^3]).SequenceEqual([ids[merges ? ^4 : ^3]]))
+            throw new InvalidDataException("Unexpected history order, range or merge base.");
+        return ids;
+    }
+
+    internal ObjectId[] ExtendGraph(ObjectId[] previous, int count, bool merges)
+    {
         // Every tenth commit merges two branches forked three commits earlier.
         // Unique increasing dates give a known order for both traversals.
+        _rows.Clear();
         var ids = new ObjectId[count];
-        for (int i = 0; i < count; i++)
+        previous.CopyTo(ids, 0);
+        for (int i = previous.Length; i < count; i++)
         {
             var blob = Add("blob", Encoding.UTF8.GetBytes(FormattableString.Invariant($"version = {i}\n")));
             var tree = Tree([("100644 version", blob)]);
@@ -63,13 +78,6 @@ internal sealed partial class Workloads(ReaderFixture fixture, bool sha256 = fal
                 Commit(tree, i, ids[i - (merges && i % 10 == 8 ? 2 : 1)]);
         }
         Publish(ids[^1]);
-        var repo = Repository.Open(DirectoryPath);
-        var expected = ids.Reverse();
-        if (!repo.WalkHistory(ids[^1]).Select(c => c.Id).SequenceEqual(expected) ||
-            !repo.WalkHistory(ids[^1], GitHistoryOrder.Topological).Select(c => c.Id).SequenceEqual(expected) ||
-            !repo.WalkRange(ids[^11], ids[^1]).Select(c => c.Id).SequenceEqual(expected.Take(10)) ||
-            !repo.MergeBases(ids[^2], ids[^3]).SequenceEqual([ids[merges ? ^4 : ^3]]))
-            throw new InvalidDataException("Unexpected history order, range or merge base.");
         return ids;
     }
 

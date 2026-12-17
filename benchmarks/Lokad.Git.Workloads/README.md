@@ -18,6 +18,8 @@ dotnet "$app" --sha256 --smoke
 dotnet "$app" > tmp/scenarios/default.csv
 dotnet "$app" --large --filter 'refs-*,graph-*' --samples 5 > tmp/scenarios/large.csv
 dotnet "$app" --parallel --samples 2000 > tmp/scenarios/workers.csv
+# Opt in to an installed Git for a separate graph experiment.
+dotnet "$app" --git --filter commit-graph --samples 11 > tmp/scenarios/graphs.csv
 ```
 
 Change `net11.0` to `net10.0` to compare runtimes. Use `--sha256` for the
@@ -31,11 +33,19 @@ Specify a comma-separated case-sensitive `--filter` on workload names.
 | `tags-10`, `tags-1000` | Describe the tip and enumerate merged tags matching a glob. Include nested annotations, a second tag on the same commit and an unreachable tag. |
 | `open-*` | Discover a bare repo, nested directory, gitfile or linked checkout. |
 | `moves-*` | Compare two directories with 128 files, including 64 exact moves, 32 edited moves and 32 replacements. Check ordered raw paths, both modes, IDs and scores in each detection mode. Similarity scores 4,096 pairs after exact matching and reads 128 different blobs. |
+| `commit-graph` with `--git` | Read 100 and 5,000 commits by range from a fresh 10,000-commit repository. Use identical packs with no graph, a graph missing the last 200 commits, two split layers and one complete graph. Verify both sequences against generated IDs. Compare layouts within each reader. |
 | `payload-*` | Verify a packed blob and copy every byte. Sweep payload sizes around 47 bytes (55 canonical SHA-1 bytes), 8 KiB, 16 KiB, 64 KiB and the 1 MiB scratch spill. Check the actual stream type. |
 | `compressed-*`, `pack-*` | Open a fresh repository and copy a blob. Generate and check the exact compressed member length around 16 KiB or the exact whole pack length around 64 KiB. |
 | `seek-*` | Read the first and last 64 bytes on a warm repository. Cross the blob cache limit and the spill limit. |
 | `--large` | Add `graph-100000` (300,000 objects, full merge walk from fresh open) and `refs-100000` (remote lookup and full enumeration with a loose override). |
 | `--parallel` | Run the worker suite separately. Use 1, 2 and 4 dedicated threads reading either the same object or disjoint sets of 2 KiB blobs across eight packs. Compare one shared repository with one per worker. Give these runs a dedicated CPU set. |
+
+The graph experiment measures Git's optional acceleration and checks
+Lokad.Git's fallback to object reads in every layout. The Git rows include
+process startup and output collection. Their allocation figures cover
+only the calling thread of the harness. Git can skip excluded ancestry.
+Lokad.Git checks it, including on a fresh short range. These rows cannot
+establish in-process parity.
 
 The default is 32 requests after three checked warmups. `--samples` controls
 this count, per worker in parallel runs. Replay always uses its fixed

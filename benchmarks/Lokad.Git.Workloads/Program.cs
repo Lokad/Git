@@ -283,6 +283,56 @@ if ((large || smoke) && Include("refs-100000"))
     Run("refs-100000-enumerate", () => reader.EnumerateReferences().Count(), actual => actual == n);
 }
 
+if (git && Include("commit-graph"))
+{
+    using var fixture = Empty();
+    var generator = Generate(fixture);
+    string root = fixture.DirectoryPath;
+    int total = smoke ? 100 : 10000, take = smoke ? 10 : 100;
+    var first = generator.Graph(total - 2 * take, merges: true);
+    byte[] Git(params string[] arguments) => GitCli.RunAsync(root, arguments).GetAwaiter().GetResult();
+    Git("commit-graph", "write", "--reachable", "--split=no-merge");
+    var ids = generator.ExtendGraph(first, total, merges: true);
+    string info = Path.Combine(root, "objects", "info");
+    var chain = Path.Combine(info, "commit-graphs");
+    var hidden = Path.Combine(root, "held");
+    void Query(string layout, int layers)
+    {
+        if (layers > 0 && File.ReadAllLines(Path.Combine(chain, "commit-graph-chain")).Length != layers)
+            throw new InvalidDataException("Unexpected split graph layer count.");
+        if (layout != "plain") Git("commit-graph", "verify");
+        Range("short", take);
+        Range("long", total / 2);
+
+        void Range(string kind, int length)
+        {
+            string label = $"commit-graph-{layout}-{kind}";
+            var left = ids[^(length + 1)];
+            var expected = ids.TakeLast(length).Reverse().ToArray();
+            var output = System.Text.Encoding.ASCII.GetBytes(string.Join("\n", expected.AsEnumerable()) + "\n");
+            var buffer = new ObjectId[length];
+            Run(label + "-git", () => Git("-c", "core.commitGraph=true", "rev-list",
+                $"{left}..{ids[^1]}"), bytes => bytes.AsSpan().SequenceEqual(output));
+            Run(label + "-managed", () =>
+            {
+                int n = 0;
+                foreach (var commit in Repository.Open(root).WalkRange(left, ids[^1]))
+                    buffer[n++] = commit.Id;
+                return n;
+            }, n => n == buffer.Length && buffer.SequenceEqual(expected));
+        }
+    }
+    Directory.Move(chain, hidden);
+    Query("plain", 0);
+    Directory.Move(hidden, chain);
+    Query("stale", 1);
+    Git("commit-graph", "write", "--reachable", "--split=no-merge");
+    Query("split", 2);
+    Git("commit-graph", "write", "--reachable");
+    if (!File.Exists(Path.Combine(info, "commit-graph"))) throw new InvalidDataException("Missing graph.");
+    Query("single", 0);
+}
+
 if (large && Include("graph-100000"))
 {
     using var fixture = Empty();

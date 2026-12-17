@@ -5,6 +5,24 @@ namespace Lokad.Git.Tests;
 
 public sealed class HistoryTests
 {
+    [GitTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ACommitGraphCannotConcealMissingExcludedAncestry(bool sha256)
+    {
+        using var fixture = new ReaderFixture(sha256, false);
+        var root = fixture.DirectoryPath;
+        await GitCli.RunAsync(root, "commit-graph", "write", "--reachable");
+        await GitCli.RunAsync(root, "commit-graph", "verify");
+        var left = ObjectId.Parse(fixture.TaggedCommitId);
+        var tip = ObjectId.Parse(fixture.TipId);
+        Assert.Equal([tip], Repository.Open(root).WalkRange(left, tip).Select(c => c.Id));
+        var id = fixture.FirstCommitId;
+        File.Delete(Path.Combine(root, "objects", id[..2], id[2..]));
+        var e = Assert.Throws<GitObjectNotFoundException>(() => Repository.Open(root).WalkRange(left, tip).First());
+        Assert.Equal(id, e.Id.ToString());
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
