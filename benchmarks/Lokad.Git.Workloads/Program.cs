@@ -1022,6 +1022,29 @@ foreach (int roots in new[] { 128, 2048, 2049, 4096 })
     Run(label, Read, Check);
 }
 
+if ((large || smoke) && Include("subtree-access"))
+{
+    using var fixture = Empty();
+    // Each short path costs 512 B of the 1 MiB budget.
+    int capacity = smoke ? 8 : 2048;
+    var (tips, _, last) = Generate(fixture).SharedSubtree(smoke ? 32 : 4096, 2 * capacity);
+    var access = new PathAccess(capacity, seed);
+    foreach (var (name, passes) in access.Orders())
+    {
+        string label = "subtree-access-" + name;
+        var reader = Repository.Open(fixture.DirectoryPath);
+        var output = new GitTreeEntry?[passes[0].Length];
+        int step = 0;
+        Run(label, () =>
+        {
+            var order = passes[step++ % passes.Length];
+            for (int i = 0; i < order.Length; i++) output[i] = reader.FindEntry(tips[order[i]], last.Path);
+            return output;
+        }, entries => entries.All(entry => entry == last));
+        if (!smoke) access.Report(label, passes, samples);
+    }
+}
+
 if (git && Include("multi-pack-index"))
 {
     using var fixture = Empty();
