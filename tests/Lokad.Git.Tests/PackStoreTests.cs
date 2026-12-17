@@ -458,6 +458,70 @@ public sealed class PackStoreTests : IDisposable
     }
 
     [Fact]
+    public void ScatteredCommitReadsBufferOnlySmallPacksOnTheOriginalHandle()
+    {
+        const int limit = 4 * 1024 * 1024;
+        var bytes = new byte[limit + 1];
+        new Random(764).NextBytes(bytes);
+        var path = Path.Combine(_objects.FullName, "scattered.pack");
+        foreach (int length in new[] { limit, limit + 1 })
+        {
+            File.WriteAllBytes(path, bytes.AsSpan(0, length));
+            using var file = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+            using var reader = new PackReader(file, length);
+            reader.SeekCommit(12, 100);
+            File.Move(path, path + length);
+            File.WriteAllBytes(path, "new contents"u8.ToArray());
+
+            // A nearby refill between jumps keeps the small window.
+            for (int i = 0; i < 200; i++)
+            {
+                int start = i % 2 == 0 ? 50000 : 180000;
+                reader.SeekCommit(start, start + 300);
+                reader.SeekCommit(start + 300, start + 600);
+                Assert.True(reader.Peek(300).SequenceEqual(bytes.AsSpan(start + 300, 300)));
+            }
+            Assert.True(reader.Peek(32768).IsEmpty);
+
+            for (int i = 0; i < 200; i++)
+            {
+                int start = (i % 2 == 0 ? 180000 : 50000) + 71 * i;
+                reader.SeekCommit(start, start + 300);
+                Assert.True(reader.Peek(300).SequenceEqual(bytes.AsSpan(start, 300)));
+                if (i == 0) Assert.True(reader.Peek(32768).IsEmpty);
+            }
+
+            reader.SeekCommit(12, 100);
+            if (length == limit)
+                Assert.True(reader.Peek(32768).SequenceEqual(bytes.AsSpan(12, 32768)));
+            else
+                Assert.True(reader.Peek(32768).IsEmpty);
+            reader.SeekCommit(length - 100, length);
+            Assert.True(reader.Peek(100).SequenceEqual(bytes.AsSpan(length - 100, 100)));
+            Assert.Throws<EndOfStreamException>(() => reader.SeekCommit(length - 1, length + 1));
+        }
+    }
+
+    [Fact]
+    public void BufferingAScatteredPackRejectsATruncatedTail()
+    {
+        string path = Path.Combine(_objects.FullName, "short.pack");
+        File.WriteAllBytes(path, new byte[120000]);
+        using var file = File.OpenHandle(path);
+        using var reader = new PackReader(file, 120001);
+        // Every requested entry is present. Reading the entire pack must
+        // still fail if the file ends before the advertised length.
+        Assert.Throws<EndOfStreamException>(() =>
+        {
+            for (int i = 0; i < 100; i++)
+            {
+                int start = i % 2 == 0 ? 30000 : 80000;
+                reader.SeekCommit(start, start + 200);
+            }
+        });
+    }
+
+    [Fact]
     public void CommitWindowCoversAdjacentAndDistantEntriesInEitherDirection()
     {
         var bytes = new byte[130123];

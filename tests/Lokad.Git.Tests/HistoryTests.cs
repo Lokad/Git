@@ -334,6 +334,44 @@ public sealed class HistoryTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ScatteredHistoryChecksExcludedCommitsAfterBuffering(bool sha256)
+    {
+        using var fixture = new ReaderFixture(sha256, false, empty: true);
+        var tree = fixture.Tree();
+        var random = new Random(553);
+        var message = new byte[768];
+        string? parent = null;
+        for (int i = 0; i < 180; i++)
+        {
+            random.NextBytes(message);
+            parent = fixture.Commit(tree, parent, 1000 + i, Convert.ToBase64String(message));
+        }
+
+        // Put successive parents in three distant regions of the same
+        // pack. The two normal read windows cannot follow all three.
+        var commits = fixture.Objects.Where(o => o.Type == "commit").ToArray();
+        var left = ObjectId.Parse(commits[^2].Id);
+        var right = ObjectId.Parse(commits[^1].Id);
+        string objects = Path.Combine(fixture.DirectoryPath, "objects");
+        foreach (var (id, _, _) in commits)
+            File.Delete(Path.Combine(objects, id[..2], id[2..]));
+        var rows = Enumerable.Range(0, commits.Length).OrderBy(i => i % 3).Select(i => commits[i]).ToArray();
+        string packs = Path.Combine(objects, "pack");
+        string pack = PackFixture.Write(packs, sha256, rows);
+        Assert.Equal(right, Repository.Open(fixture.DirectoryPath).WalkRange(left, right).Single().Id);
+
+        File.Delete(pack);
+        File.Delete(Path.ChangeExtension(pack, ".idx"));
+        commits[0].Data[^1] ^= 1;
+        PackFixture.Write(packs, sha256, rows);
+        var repo = Repository.Open(fixture.DirectoryPath);
+        var error = Assert.Throws<InvalidDataException>(() => repo.WalkRange(left, right).First());
+        Assert.Contains("hash mismatch", error.Message);
+    }
+
+    [Theory]
     [InlineData("valid")]
     [InlineData("short")]
     [InlineData("long")]

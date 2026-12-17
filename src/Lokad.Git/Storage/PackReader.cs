@@ -9,9 +9,10 @@ internal sealed class PackReader : Stream
 {
     internal const int SnapshotLimit = 64 * 1024;
     private readonly SafeFileHandle? _file;
-    private readonly byte[] _buffer;
+    private byte[] _buffer;
     private long _start;
     private int _count;
+    private ushort _distantReads;
     private bool _returned;
 
     internal PackReader(byte[] snapshot) : this(snapshot, 0, snapshot.Length) { }
@@ -96,10 +97,23 @@ internal sealed class PackReader : Stream
         int behind = room / 2;
         if (ancestry)
         {
-            // Bias the window towards the next likely parent when we
-            // cross a nearby edge. For a distant jump read just the entry.
-            if (!Nearby(Position)) exact = true;
-            else behind = Position < _start ? room - room / 8 : room / 8;
+            if (Nearby(Position))
+            {
+                // Bias the window towards the next likely parent.
+                _distantReads = 0;
+                behind = Position < _start ? room - room / 8 : room / 8;
+            }
+            else if (Length <= 4 * 1024 * 1024 && ++_distantReads == 32 + Length / 32768)
+            {
+                // Scattered commits can cost one system call apiece. For a
+                // small pack, read the whole file into this cursor's window
+                // after 32 distant refills plus one per 32 KiB of pack.
+                var all = ArrayPool<byte>.Shared.Rent((int)Length);
+                ArrayPool<byte>.Shared.Return(_buffer);
+                _buffer = all;
+                behind = (int)Position;
+            }
+            else exact = true;
         }
         _start = exact ? Position : Math.Max(0, Position - behind);
         int size = exact ? count : (int)Math.Min(Length - _start, _buffer.Length);

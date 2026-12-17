@@ -34,7 +34,7 @@ internal ref struct CommitBatch
     internal void Add(ObjectId id, ReadOnlySpan<byte> payload)
     {
         // Reserve 9 bytes for padding and 11 or 12 bytes for the header.
-        if (!Avx2.IsSupported || id.Format != GitObjectFormat.Sha1 || payload.Length > LongStride - 21)
+        if (!Avx2.IsSupported || !Ssse3.IsSupported || id.Format != GitObjectFormat.Sha1 || payload.Length > LongStride - 21)
             GitObject.VerifyPayload(id, GitObjectKind.Commit, payload);
         else if (payload.Length <= ShortStride - 20)
             _short.Add(id, payload, _buffer);
@@ -69,6 +69,34 @@ internal ref struct CommitBatch
             if (_count == Width) Flush(buffer);
         }
 
+        private static void Transpose(ReadOnlySpan<Vector128<uint>> input, int offset, Span<Words> words)
+        {
+            // Transpose a four-by-four tile at a time. Interleave pairs
+            // of 32-bit words, then pairs of 64-bit halves to collect
+            // one big-endian word from each of four messages.
+            int step = input.Length / Width;
+            var swap = Vector128.Create((byte)3, 2, 1, 0, 7, 6, 5, 4, 11, 10, 9, 8, 15, 14, 13, 12);
+            var rows = MemoryMarshal.Cast<Words, Vector128<uint>>(words);
+            for (int group = 0; group < 4; group++)
+            for (int i = 0; i < 4; i++)
+            {
+                int j = i + offset / 16 + group * 4 * step;
+                var x0 = input[j];
+                var x1 = input[j + step];
+                var x2 = input[j + 2 * step];
+                var x3 = input[j + 3 * step];
+                var a0 = Sse2.UnpackLow(x0, x1).AsUInt64();
+                var a1 = Sse2.UnpackHigh(x0, x1).AsUInt64();
+                var a2 = Sse2.UnpackLow(x2, x3).AsUInt64();
+                var a3 = Sse2.UnpackHigh(x2, x3).AsUInt64();
+                int p = 16 * i + group;
+                rows[p] = Ssse3.Shuffle(Sse2.UnpackLow(a0, a2).AsByte(), swap).AsUInt32();
+                rows[p + 4] = Ssse3.Shuffle(Sse2.UnpackHigh(a0, a2).AsByte(), swap).AsUInt32();
+                rows[p + 8] = Ssse3.Shuffle(Sse2.UnpackLow(a1, a3).AsByte(), swap).AsUInt32();
+                rows[p + 12] = Ssse3.Shuffle(Sse2.UnpackHigh(a1, a3).AsByte(), swap).AsUInt32();
+            }
+        }
+
         internal void Flush(ReadOnlySpan<byte> buffer)
         {
             if (_count == 0) return;
@@ -77,33 +105,29 @@ internal ref struct CommitBatch
             var h2 = Vector512.Create(0x98badcfeu);
             var h3 = Vector512.Create(0x10325476u);
             var h4 = Vector512.Create(0xc3d2e1f0u);
-            Span<Words> words = stackalloc Words[80];
-            var input = MemoryMarshal.Cast<byte, uint>(buffer);
+            Span<Words> words = stackalloc Words[16];
+            var input = MemoryMarshal.Cast<byte, Vector128<uint>>(buffer);
             for (int offset = 0; offset < _max; offset += 64)
             {
-                // Transpose one block per lane into sixteen big-endian words.
-                int step = input.Length / Width;
-                var swap = Vector128.Create((byte)3, 2, 1, 0, 7, 6, 5, 4, 11, 10, 9, 8, 15, 14, 13, 12);
-                var rows = MemoryMarshal.Cast<Words, Vector256<uint>>(words);
-                for (int group = 0; group < 2; group++)
-                for (int i = 0; i < 16; i++)
-                {
-                    int j = i + offset / 4 + group * 8 * step;
-                    var x = Vector256.Create(input[j], input[j + step], input[j + 2 * step], input[j + 3 * step],
-                        input[j + 4 * step], input[j + 5 * step], input[j + 6 * step], input[j + 7 * step]);
-                    rows[2 * i + group] = Avx2.Shuffle(x.AsByte(), Vector256.Create(swap, swap)).AsUInt32();
-                }
-                for (int i = 16; i < words.Length; i++)
-                {
-                    var x = words[i - 3] ^ words[i - 8] ^ words[i - 14] ^ words[i - 16];
-                    words[i] = Avx512F.IsSupported ? Avx512F.RotateLeft(x, 1) : (x << 1) | (x >> 31);
-                }
+                Transpose(input, offset, words);
 
                 Words a = h0, b = h1, c = h2, d = h3, e = h4;
-                for (int i = 0; i < 20; i++) Round(words[i], (b & c) | (~b & d), 0x5a827999);
-                for (int i = 20; i < 40; i++) Round(words[i], b ^ c ^ d, 0x6ed9eba1);
-                for (int i = 40; i < 60; i++) Round(words[i], (b & c) | ((b | c) & d), 0x8f1bbcdc);
-                for (int i = 60; i < 80; i++) Round(words[i], b ^ c ^ d, 0xca62c1d6);
+                for (int i = 0; i < 16; i++) Round(words[i], (b & c) | (~b & d), 0x5a827999);
+                for (int i = 16; i < 20; i++) Round(Expand(words, i), (b & c) | (~b & d), 0x5a827999);
+                for (int i = 20; i < 40; i++) Round(Expand(words, i), b ^ c ^ d, 0x6ed9eba1);
+                for (int i = 40; i < 60; i++) Round(Expand(words, i), (b & c) | ((b | c) & d), 0x8f1bbcdc);
+                for (int i = 60; i < 80; i++) Round(Expand(words, i), b ^ c ^ d, 0xca62c1d6);
+
+                // FIPS 180-4 section 6.1.3. Only the last sixteen words
+                // are needed. Replace W[i-16] after consuming it.
+                [MethodImpl(MethodImplOptions.AggressiveInlining)]
+                static Words Expand(Span<Words> values, int i)
+                {
+                    var x = values[(i - 3) & 15] ^ values[(i - 8) & 15] ^ values[(i - 14) & 15] ^ values[i & 15];
+                    Words next = Avx512F.IsSupported ? Avx512F.RotateLeft(x, 1) : (x << 1) | (x >> 31);
+                    values[i & 15] = next;
+                    return next;
+                }
 
                 h0 += a;
                 h1 += b;
