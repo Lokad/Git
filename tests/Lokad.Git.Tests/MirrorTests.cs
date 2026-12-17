@@ -10,20 +10,26 @@ public sealed class MirrorTests : IDisposable
     public void Dispose() => _root.Delete(recursive: true);
 
     [Theory]
-    [InlineData(true, false)]
-    [InlineData(false, false)]
-    [InlineData(true, true)]
-    [InlineData(false, true)]
-    public async Task HeldReadersSurviveUpdatesAndRewrites(bool sha256, bool scoped) =>
-        await Interleave(sha256, scoped, git: false);
+    [InlineData(true, false, GitReferenceStorage.Files)]
+    [InlineData(false, false, GitReferenceStorage.Files)]
+    [InlineData(true, true, GitReferenceStorage.Files)]
+    [InlineData(false, true, GitReferenceStorage.Files)]
+    [InlineData(true, false, GitReferenceStorage.Reftable)]
+    [InlineData(false, false, GitReferenceStorage.Reftable)]
+    [InlineData(true, true, GitReferenceStorage.Reftable)]
+    [InlineData(false, true, GitReferenceStorage.Reftable)]
+    public async Task HeldReadersSurviveUpdatesAndRewrites(bool sha256, bool scoped, GitReferenceStorage storage) =>
+        await Interleave(sha256, scoped, storage, git: false);
 
     [GitTheory]
-    [InlineData(true, false)]
-    [InlineData(false, true)]
-    public async Task HeldReadersSurviveIndependentGitRepacks(bool sha256, bool scoped) =>
-        await Interleave(sha256, scoped, git: true);
+    [InlineData(true, false, GitReferenceStorage.Files)]
+    [InlineData(false, true, GitReferenceStorage.Files)]
+    [InlineData(true, true, GitReferenceStorage.Reftable)]
+    [InlineData(false, false, GitReferenceStorage.Reftable)]
+    public async Task HeldReadersSurviveIndependentGitRepacks(bool sha256, bool scoped, GitReferenceStorage storage) =>
+        await Interleave(sha256, scoped, storage, git: true);
 
-    private async Task Interleave(bool sha256, bool scoped, bool git)
+    private async Task Interleave(bool sha256, bool scoped, GitReferenceStorage storage, bool git)
     {
         using var source = new ReaderFixture(sha256, false);
         var repo = Create();
@@ -119,7 +125,10 @@ public sealed class MirrorTests : IDisposable
 
         Repository Create()
         {
-            var result = Repository.Init(Mirror, new() { Bare = true, Format = ObjectId.Parse(source.TipId).Format });
+            var result = Repository.Init(Mirror, new()
+            {
+                Bare = true, Format = ObjectId.Parse(source.TipId).Format, ReferenceStorage = storage
+            });
             result.AddRemote("origin", source.DirectoryPath);
             return result;
         }
