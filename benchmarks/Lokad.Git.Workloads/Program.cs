@@ -187,6 +187,32 @@ foreach (int size in new[] { 4096, 2 << 20 })
     });
 }
 
+if (Include("clone-bare"))
+{
+    using var fixture = new ReaderFixture(sha256, true);
+    var parent = Directory.CreateTempSubdirectory("lokad-clone-");
+    try
+    {
+        string destination = Path.Combine(parent.FullName, "copy");
+        Run("clone-bare", () => Repository.CloneBare(fixture.DirectoryPath, destination), repo =>
+        {
+            bool ok = repo.IsBare && repo.Resolve("HEAD") == ObjectId.Parse(fixture.TipId) &&
+                repo.Resolve("v1") == ObjectId.Parse(fixture.TagId) &&
+                repo.FindRemote("origin")?.FetchUrls.Single() == fixture.DirectoryPath;
+            foreach (var (id, _, bytes) in fixture.Objects)
+            {
+                using var obj = repo.ReadObject(ObjectId.Parse(id));
+                using var copy = new MemoryStream();
+                obj.Content.CopyTo(copy);
+                ok &= bytes.AsSpan().SequenceEqual(copy.ToArray());
+            }
+            Directory.Delete(destination, recursive: true);
+            return ok;
+        });
+    }
+    finally { parent.Delete(recursive: true); }
+}
+
 if (Include("write-refs"))
 {
     using var fixture = new ReaderFixture(sha256, true);
