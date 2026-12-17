@@ -44,8 +44,10 @@ Network transfers use asynchronous I/O.
 `Repository` holds no open handles between operations. A history, tag or
 tree traversal can hold a pack open until its enumerator is disposed.
 The repository caches up to 256 MiB of pack indexes, favoring indexes
-reused for exact lookups. Commits, encoded trees (including lookup
-offsets) and small blobs (up to 64 KiB) each have a 4 MiB cache.
+reused for exact lookups. After an eviction it can remember up to 64
+object locations. Each hint is checked against the current files.
+Commits, encoded trees (including lookup offsets) and small blobs
+(up to 64 KiB) each have a 4 MiB cache.
 During topological sorting, a walk can also hold up to 12 MiB of
 decoded commits by estimated size, in addition to the graph.
 Annotated tags and resolved paths each have a 1 MiB cache. Path lookups
