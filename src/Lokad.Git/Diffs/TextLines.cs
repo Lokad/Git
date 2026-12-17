@@ -7,13 +7,14 @@ internal readonly record struct TextEdit(int Start, int End, int NewStart, int N
 internal sealed class TextLines
 {
     internal const int Limit = 64 << 20;
+    internal const int BinaryProbe = 8000;
     private readonly byte[] _bytes;
     private readonly int[] _offsets;
     internal int Count => _offsets.Length - 1;
     internal ReadOnlyMemory<byte> Line(int i) => _bytes.AsMemory(_offsets[i], _offsets[i + 1] - _offsets[i]);
     internal ReadOnlySpan<byte> Range(int start, int end) => _bytes.AsSpan(_offsets[start], _offsets[end] - _offsets[start]);
 
-    internal static bool Binary(ReadOnlySpan<byte> bytes) => bytes[..Math.Min(bytes.Length, 8000)].Contains((byte)0);
+    internal static bool Binary(ReadOnlySpan<byte> bytes) => bytes[..Math.Min(bytes.Length, BinaryProbe)].Contains((byte)0);
 
     internal TextLines(byte[] bytes, CancellationToken token)
     {

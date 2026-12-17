@@ -38,11 +38,20 @@ public sealed partial class Repository
         }
     }
 
-    private byte[] ContentBytes(GitTreeEntry? file, CancellationToken token)
+    private byte[] ContentBytes(GitTreeEntry? file, CancellationToken token, bool binaryPrefixOnly = false)
     {
         if (file is not { } entry) return [];
         if (entry.Mode == GitFileMode.GitLink) return HeaderEncoding.GetBytes($"Subproject commit {entry.Id}\n");
         using var stream = OpenBlob(entry.Id, token);
+        // OpenBlob already verified the full payload. A binary patch needs
+        // only its classification, even when the object spilled to disk.
+        if (binaryPrefixOnly && stream.Length > TextLines.BinaryProbe)
+        {
+            Span<byte> prefix = stackalloc byte[TextLines.BinaryProbe];
+            stream.ReadExactly(prefix);
+            if (TextLines.Binary(prefix)) return prefix.ToArray();
+            stream.Position = 0;
+        }
         return TextBytes(stream, token);
     }
 
@@ -60,8 +69,9 @@ public sealed partial class Repository
 
     private GitPatch Patch(GitChange change, byte[]? disk, int context, CancellationToken token)
     {
-        var before = ContentBytes(change.Before, token);
-        var after = disk ?? (change.After?.Id == change.Before?.Id ? before : ContentBytes(change.After, token));
+        var before = ContentBytes(change.Before, token, binaryPrefixOnly: true);
+        var after = disk ?? (change.After?.Id == change.Before?.Id ? before :
+            ContentBytes(change.After, token, binaryPrefixOnly: true));
         if (TextLines.Binary(before) || TextLines.Binary(after)) return new(change, true, null, null, []);
         var left = new TextLines(before, token);
         var right = new TextLines(after, token);

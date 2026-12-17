@@ -6,7 +6,7 @@ namespace Lokad.Git;
 internal sealed class WorktreeReader(Repository repo, WorktreePaths paths, WorktreeAttributes attributes)
 {
     internal GitTreeEntry? Read(string name, GitTreeEntry? previous, bool write, CancellationToken token,
-        Action<Stream>? inspect = null)
+        Func<Stream, byte[]>? inspect = null)
     {
         token.ThrowIfCancellationRequested();
         var kind = paths.Inspect(name);
@@ -54,9 +54,10 @@ internal sealed class WorktreeReader(Repository repo, WorktreePaths paths, Workt
             if (inspect != null && id != previous?.Id)
             {
                 content.Position = 0;
-                inspect(content);
-                content.Position = 0;
-                if (HashBlob(content, repo.Format, token) != id)
+                // Verify the exact bytes that the diff will consume. A third
+                // read of the path could miss an intervening same-size edit.
+                using var captured = new MemoryStream(inspect(content), writable: false);
+                if (HashBlob(captured, repo.Format, token) != id)
                     throw new IOException("Working file changed during comparison.");
             }
             if (write && id != previous?.Id)

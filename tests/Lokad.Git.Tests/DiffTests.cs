@@ -41,6 +41,36 @@ public sealed class DiffTests : IDisposable
     }
 
     [Fact]
+    public void BinaryProbeUsesExactlyTheFirstEightThousandBytesAcrossSpilledBlobs()
+    {
+        var repo = Repository.Init(Root);
+        string suffix = new string('x', 1 << 20);
+        Put("inside", new string('a', 7999) + "\0" + suffix);
+        Put("outside", new string('a', 8000) + "\0" + suffix);
+        repo.StageAll();
+        var first = repo.Commit(Author, Actor, "before"u8);
+        Put("inside", new string('b', 7999) + "\0" + suffix);
+        Put("outside", new string('b', 8000) + "\0" + suffix);
+        repo.StageAll();
+        var next = repo.Commit(Author, Actor, "after"u8);
+        var patches = repo.Diff(first, next).ToArray();
+        Assert.True(patches[0].IsBinary);
+        Assert.Empty(patches[0].Hunks);
+        Assert.False(patches[1].IsBinary);
+        Assert.Equal(8001 + suffix.Length, patches[1].Hunks.Single().Lines.Last().Bytes.Length);
+    }
+
+    [Fact]
+    public void UnstagedDiffVerifiesTheCapturedBytes()
+    {
+        var repo = Repository.Init(Root);
+        Put("file", "abc");
+        var paths = new WorktreePaths(repo);
+        var reader = new WorktreeReader(repo, paths, new(repo, paths, [], default));
+        Assert.Throws<IOException>(() => reader.Read("file", null, false, default, _ => "xyz"u8.ToArray()));
+    }
+
+    [Fact]
     public void PreservesLineBytesAndReportsIssuesOnlyOnAddedLines()
     {
         var repo = Repository.Init(Root);
