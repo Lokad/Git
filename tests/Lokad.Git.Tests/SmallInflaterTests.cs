@@ -241,19 +241,19 @@ public sealed class SmallInflaterTests
     }
 
     [Fact]
-    public void LiteralRunsMayStartAtEveryBitOffsetAndEndWithANineBitCode()
+    public void LiteralRunsAtEveryBitOffsetStopAtNineBitCodesAndBlockEnds()
     {
         // Emit one fixed block directly. A nine-bit literal changes the
         // alignment of every subsequent eight-bit literal by one bit.
-        // With the suffix, the nine-bit code can stop any SIMD lane.
-        // Without it, the same runs test the end of the output buffer.
+        // Stop the run at each lane, including the last partial group
+        // after several full vectors. The block end uses seven zero bits.
         for (int prefix = 0; prefix < 8; prefix++)
-        foreach (int tail in new[] { 0, 64 })
-        for (int count = 0; count <= 67; count++)
+        foreach (int tail in new[] { 0, 3, 67 })
+        for (int count = 0; count <= 129; count++)
         {
+            byte[] suffix = tail == 0 ? [] : [144, 143, 0, .. Enumerable.Repeat((byte)42, tail - 3)];
             byte[] expected = [.. Enumerable.Repeat((byte)255, prefix),
-                .. Enumerable.Range(0, count).Select(i => (byte)(i * 13 % 144)), 144, 143, 0,
-                .. Enumerable.Repeat((byte)42, tail)];
+                .. Enumerable.Range(0, count).Select(i => (byte)(i * 13 % 144)), .. suffix];
             byte[] input = new byte[expected.Length * 2 + 8];
             input[0] = 0x78;
             input[1] = 1;
@@ -273,6 +273,17 @@ public sealed class SmallInflaterTests
             Assert.Equal(expected, actual[1..^1]);
             Assert.Equal(0xcc, actual[0]);
             Assert.Equal(0xcc, actual[^1]);
+            if (tail != 0 || count < 16) continue;
+
+            var encoded = input.AsSpan(0, end + 4);
+            actual[^2] = 0xcc;
+            Assert.False(SmallInflater.TryDecode(encoded, actual.AsSpan(1, expected.Length - 1)));
+            Assert.Equal(0xcc, actual[^2]);
+            Assert.False(SmallInflater.TryDecode(encoded, actual.AsSpan(1)));
+            // Remove the byte containing the last bit of the end marker
+            // but preserve the correct Adler-32 for the entire output.
+            input.AsSpan(end, 4).CopyTo(input.AsSpan(end - 1));
+            Assert.False(SmallInflater.TryDecode(input.AsSpan(0, end + 3), actual.AsSpan(1, expected.Length)));
         }
     }
 

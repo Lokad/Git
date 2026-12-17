@@ -57,21 +57,25 @@ internal static partial class SmallInflater
         int written = 0;
         while (bit < end)
         {
-            int code = Symbols[Peek(data, bit) & 511];
+            int bits = Peek(data, bit);
+            // A prefix of 11 rules out an eight-bit literal. Check the
+            // first two bits at offsets 0, 8 and 16 before trying a run.
+            if (Ssse3.IsSupported && (bits & (bits >> 1) & 0x010101) == 0 &&
+                end - bit >= 128 && output.Length - written >= 16)
+            {
+                int count = CopyLiterals(data[(bit >> 3)..], bit & 7, output[written..], (end - bit) >> 3);
+                written += count;
+                bit += 8 * count;
+                if (bit >= end) return false;
+                bits = Peek(data, bit);
+            }
+            int code = Symbols[bits & 511];
             bit += code >> 9;
             int symbol = code & 511;
             if (symbol < 256)
             {
                 if (written == output.Length) return false;
                 output[written++] = (byte)symbol;
-                if (Ssse3.IsSupported && symbol < 144 && end - bit >= 120 && output.Length - written >= 16)
-                {
-                    int count = Avx2.IsSupported && end - bit >= 256 && output.Length - written >= 32
-                        ? Literals32(data[(bit >> 3)..], bit & 7, output[written..])
-                        : Literals(data[(bit >> 3)..], bit & 7, output[written..]);
-                    written += count;
-                    bit += 8 * count;
-                }
                 continue;
             }
 
@@ -128,8 +132,14 @@ internal static partial class SmallInflater
             bit += extra;
         }
         if (distance > written) return false;
-        // Copies can overlap. Double the available prefix on each step.
         int start = written - distance;
+        if (distance == 1)
+        {
+            output.Slice(written, length).Fill(output[start]);
+            written += length;
+            return true;
+        }
+        // Copies can overlap. Double the available prefix on each step.
         while (length > 0)
         {
             int n = Math.Min(written - start, length);
@@ -140,45 +150,84 @@ internal static partial class SmallInflater
         return true;
     }
 
+    // GFNI reads one matrix row per output bit, high byte first.
+    // Select input bit 7 for output bit 0, bit 6 for bit 1, and so on.
+    // Without GFNI, reverse the two nibbles by table lookup and swap them.
+    private const ulong ReverseBits = 0x8040201008040201UL;
     private static Vector128<byte> ReverseNibbles =>
         Vector128.Create((byte)0, 8, 4, 12, 2, 10, 6, 14, 1, 9, 5, 13, 3, 11, 7, 15);
 
-    // Fixed codes for literals 0..143 occupy exactly eight bits. Align
-    // adjacent pairs with two overlapping loads, then reverse bits in each
-    // byte. The check for 256 remaining bits leaves a lookahead byte in
-    // the input even for an unaligned run. Stop at any other prefix.
+    // Fixed literals 0..143 take eight bits each, so the bit alignment
+    // stays constant. Leave the first other code to the scalar decoder.
+    // Bytes stored beyond the matched prefix are overwritten before use.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int CopyLiterals(ReadOnlySpan<byte> data, int shift, Span<byte> output, int bytes)
+    {
+        int length = Math.Min(bytes, output.Length);
+        int start = 0;
+        int width = Avx2.IsSupported && length >= 32 ? 32 : 16;
+        while (true)
+        {
+            int count = width == 32
+                ? Literals32(data[start..], shift, output[start..])
+                : Literals16(data[start..], shift, output[start..]);
+            if (count < width || start + count == length) return start + count;
+            // Overlap the last vector with bytes already confirmed as
+            // literals. Both the input and output stay within bounds.
+            start = Math.Min(length - width, start + width);
+        }
+    }
+
+    // The four-byte checksum leaves a lookahead byte for the two
+    // overlapping loads even when the last complete code is unaligned.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static int Literals32(ReadOnlySpan<byte> data, int shift, Span<byte> output)
     {
         var even = Vector256.Create(data).AsUInt16() >> shift;
         var odd = Vector256.Create(data[1..]).AsUInt16() >> shift;
         var aligned = ((even & Vector256.Create((ushort)255)) | (odd << 8)).AsByte();
-        var reverse = Vector256.Create(ReverseNibbles, ReverseNibbles);
-        var mask = Vector256.Create((byte)15);
-        var low = Avx2.Shuffle(reverse, aligned & mask);
-        var high = Avx2.Shuffle(reverse, (aligned.AsUInt16() >> 4).AsByte() & mask);
-        var values = (high | (low.AsUInt16() << 4).AsByte()) - Vector256.Create((byte)48);
+        Vector256<byte> values;
+        if (Gfni.V256.IsSupported)
+        {
+            var matrix = Vector256.Create(ReverseBits).AsByte();
+            values = Gfni.V256.GaloisFieldAffineTransform(aligned, matrix, 0) - Vector256.Create((byte)48);
+        }
+        else
+        {
+            var reverse = Vector256.Create(ReverseNibbles, ReverseNibbles);
+            var mask = Vector256.Create((byte)15);
+            var low = Avx2.Shuffle(reverse, aligned & mask);
+            var high = Avx2.Shuffle(reverse, (aligned.AsUInt16() >> 4).AsByte() & mask);
+            values = (high | (low.AsUInt16() << 4).AsByte()) - Vector256.Create((byte)48);
+        }
         uint stop = Vector256.GreaterThan(values, Vector256.Create((byte)143)).ExtractMostSignificantBits();
         values.CopyTo(output);
         return BitOperations.TrailingZeroCount(stop);
     }
 
-    // With only one load the final lane has no lookahead byte.
-    private static int Literals(ReadOnlySpan<byte> data, int shift, Span<byte> output)
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int Literals16(ReadOnlySpan<byte> data, int shift, Span<byte> output)
     {
-        var input = Vector128.Create(data);
-        var even = input.AsUInt16() >> shift;
-        var odd = Sse2.ShiftRightLogical128BitLane(input, 1).AsUInt16() >> shift;
+        var even = Vector128.Create(data).AsUInt16() >> shift;
+        var odd = Vector128.Create(data[1..]).AsUInt16() >> shift;
         var aligned = ((even & Vector128.Create((ushort)255)) | (odd << 8)).AsByte();
-        var reverse = ReverseNibbles;
-        var mask = Vector128.Create((byte)15);
-        var low = Ssse3.Shuffle(reverse, aligned & mask);
-        var high = Ssse3.Shuffle(reverse, (aligned.AsUInt16() >> 4).AsByte() & mask);
-        var values = (high | (low.AsUInt16() << 4).AsByte()) - Vector128.Create((byte)48);
+        Vector128<byte> values;
+        if (Gfni.IsSupported)
+        {
+            var matrix = Vector128.Create(ReverseBits).AsByte();
+            values = Gfni.GaloisFieldAffineTransform(aligned, matrix, 0) - Vector128.Create((byte)48);
+        }
+        else
+        {
+            var reverse = ReverseNibbles;
+            var mask = Vector128.Create((byte)15);
+            var low = Ssse3.Shuffle(reverse, aligned & mask);
+            var high = Ssse3.Shuffle(reverse, (aligned.AsUInt16() >> 4).AsByte() & mask);
+            values = (high | (low.AsUInt16() << 4).AsByte()) - Vector128.Create((byte)48);
+        }
         uint stop = Vector128.GreaterThan(values, Vector128.Create((byte)143)).ExtractMostSignificantBits();
-        // Only advance by valid literals. The last lane lacks a lookahead
-        // byte, and any unconsumed output will be overwritten.
         values.CopyTo(output);
-        return BitOperations.TrailingZeroCount(stop | (1u << 15));
+        return BitOperations.TrailingZeroCount(stop | (1u << 16));
     }
 
     // Only called before the four-byte checksum. Speculative bits in the
