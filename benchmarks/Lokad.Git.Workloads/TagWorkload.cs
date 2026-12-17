@@ -5,7 +5,7 @@ namespace Lokad.Git.Benchmarks;
 
 internal sealed partial class Workloads
 {
-    internal ObjectId CompetingTags(int count, bool skew)
+    internal ObjectId CompetingTags(int count, bool skew, bool annotated)
     {
         var tree = Tree([]);
         var stem = Commit(tree, 100);
@@ -23,6 +23,17 @@ internal sealed partial class Workloads
         entries["long"] = Commit(tree, date + 1, Commit(tree, date, stem));
         entries["short"] = Commit(tree, date + 2, stem);
         var tip = Commit(tree, 103 + count, entries["short"], entries["long"]);
+        if (annotated)
+        {
+            // Both the lightweight tag and the older annotation sort
+            // before the winner. Each branch still counts as one candidate.
+            foreach (string branch in new[] { "long", "short" })
+            {
+                string older = branch + "-a", newer = branch + "-b";
+                entries[older] = Annotation(entries[branch], older, "commit");
+                entries[newer] = Annotation(entries[branch], newer, "commit", 1700000200);
+            }
+        }
         Publish(tip);
         WriteTags(entries);
         return tip;
@@ -50,13 +61,11 @@ internal sealed partial class Workloads
         PackFixture.Write(Packs, sha256, _rows);
         WriteTags(entries);
         return ids;
-
-        ObjectId Annotation(ObjectId target, string name, string kind)
-        {
-            return Add("tag", Encoding.UTF8.GetBytes($"object {target}\ntype {kind}\ntag {name}\n" +
-                "tagger Build <build@example.org> 1700000100 +0000\n\nRelease\n"));
-        }
     }
+
+    private ObjectId Annotation(ObjectId target, string name, string kind, int date = 1700000100) =>
+        Add("tag", Encoding.UTF8.GetBytes($"object {target}\ntype {kind}\ntag {name}\n" +
+            $"tagger Build <build@example.org> {date} +0000\n\nRelease\n"));
 
     private void WriteTags(SortedDictionary<string, ObjectId> entries)
     {

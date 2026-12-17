@@ -636,13 +636,16 @@ foreach (int count in new[] { 10, 1000 })
         names => names.SequenceEqual(expected));
 }
 
-if (Include("tags-competing"))
+foreach (bool annotated in new[] { false, true })
 {
+    string group = annotated ? "tags-annotated" : "tags-competing";
+    if (!Include(group)) continue;
     foreach (bool skew in new[] { false, true })
     {
         using var fixture = Empty();
-        var tip = Generate(fixture).CompetingTags(smoke ? 16 : 1000, skew);
+        var tip = Generate(fixture).CompetingTags(smoke ? 16 : 1000, skew, annotated);
         string expected = skew ? "short" : "long";
+        if (annotated) expected += "-b";
         if (git)
         {
             var name = GitCli.RunAsync(fixture.DirectoryPath, "describe", "--tags", "--abbrev=0", tip.ToString())
@@ -650,7 +653,7 @@ if (Include("tags-competing"))
             if (System.Text.Encoding.ASCII.GetString(name).TrimEnd() != expected)
                 throw new InvalidDataException("Git chose a different competing tag.");
         }
-        string label = skew ? "tags-competing-skew" : "tags-competing-ordered";
+        string label = group + (skew ? "-skew" : "-ordered");
         var reader = Repository.Open(fixture.DirectoryPath);
         Run(label + "-fresh", () => Repository.Open(fixture.DirectoryPath).DescribeTag(tip), name => name == expected);
         Run(label + "-warm", () => reader.DescribeTag(tip), name => name == expected);
