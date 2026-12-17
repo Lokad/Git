@@ -6,15 +6,17 @@ public sealed partial class Repository
     public GitRemote? FindRemote(string name)
     {
         ArgumentException.ThrowIfNullOrEmpty(name);
-        var entries = Configuration.Where(e => e.Section == "remote" && e.Subsection == name).ToArray();
-        return entries.Length == 0 ? null : ReadRemote(name, entries, UrlRules());
+        var config = Configuration;
+        var entries = config.Where(e => e.Section == "remote" && e.Subsection == name).ToArray();
+        return entries.Length == 0 ? null : ReadRemote(name, entries, UrlRules(config));
     }
 
     /// <summary>Enumerates configured remotes in ordinal name order without contacting them.</summary>
     public IEnumerable<GitRemote> EnumerateRemotes()
     {
-        var rules = UrlRules();
-        foreach (var group in Configuration.Where(e => e.Section == "remote" && e.Subsection is not null)
+        var config = Configuration;
+        var rules = UrlRules(config);
+        foreach (var group in config.Where(e => e.Section == "remote" && e.Subsection is not null)
                      .GroupBy(e => e.Subsection!).OrderBy(g => g.Key, StringComparer.Ordinal))
             yield return ReadRemote(group.Key, group, rules);
     }
@@ -22,10 +24,10 @@ public sealed partial class Repository
     private static string RequiredValue(GitConfigEntry entry) =>
         entry.Value ?? throw new InvalidDataException("A configuration setting requires a value.");
 
-    private (string Prefix, string Base)[] UrlRules()
+    private static (string Prefix, string Base)[] UrlRules(IReadOnlyList<GitConfigEntry> config)
     {
         // Git breaks equal-length ties by the order of the rewrite bases.
-        return Configuration.Where(e => e is { Section: "url", Name: "insteadof", Subsection: not null })
+        return config.Where(e => e is { Section: "url", Name: "insteadof", Subsection: not null })
             .GroupBy(e => e.Subsection!)
             .SelectMany(group => group.Select(entry => (Prefix: RequiredValue(entry), Base: group.Key)))
             .OrderByDescending(rule => rule.Prefix.Length).ToArray();

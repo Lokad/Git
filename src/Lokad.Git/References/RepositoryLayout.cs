@@ -9,7 +9,9 @@ internal sealed class RepositoryLayout
     internal string? WorkingDirectory { get; }
     internal bool IsBare { get; }
     internal GitObjectFormat Format { get; }
-    internal IReadOnlyList<GitConfigEntry> Configuration { get; }
+    private volatile IReadOnlyList<GitConfigEntry> _configuration;
+    internal IReadOnlyList<GitConfigEntry> Configuration => _configuration;
+    private readonly RepositoryOptions? _options;
 
     internal static RepositoryLayout Open(string path, RepositoryOptions? options = null)
     {
@@ -54,7 +56,28 @@ internal sealed class RepositoryLayout
         return new RepositoryLayout(directory, Path.GetDirectoryName(file), options);
     }
 
-    private RepositoryLayout(string gitDirectory, string? worktree, RepositoryOptions? options, bool discovered = false)
+    internal RepositoryLayout PreviewConfig(string stagedConfig)
+    {
+        var next = new RepositoryLayout(GitDirectory, WorkingDirectory, _options, stagedConfig: stagedConfig);
+        if (next.CommonDirectory != CommonDirectory || next.Format != Format || next.IsBare != IsBare ||
+            next.WorkingDirectory != WorkingDirectory)
+            throw new InvalidOperationException("Repository layout changed during configuration editing.");
+        return next;
+    }
+
+    internal void PublishConfig(GitLockFile file, RepositoryLayout next)
+    {
+        // A second writer can acquire config.lock immediately after the
+        // rename. Keep the two in-process snapshots in publication order.
+        lock (this)
+        {
+            file.Commit(overwrite: true);
+            _configuration = next.Configuration;
+        }
+    }
+
+    private RepositoryLayout(string gitDirectory, string? worktree, RepositoryOptions? options, bool discovered = false,
+        string? stagedConfig = null)
     {
         GitDirectory = gitDirectory;
         var commonFile = Path.Combine(gitDirectory, "commondir");
@@ -65,9 +88,17 @@ internal sealed class RepositoryLayout
             throw new InvalidDataException("Missing repository HEAD.");
 
         var config = new GitConfigReader(options?.FollowConfigIncludes == true);
+        _options = options;
         if (options?.GlobalConfigPath is { } global)
-            config.Read(Path.GetFullPath(global));
-        var local = config.Read(Path.Combine(CommonDirectory, "config"));
+        {
+            _options = new RepositoryOptions
+            {
+                GlobalConfigPath = Path.GetFullPath(global),
+                FollowConfigIncludes = options.FollowConfigIncludes
+            };
+            config.Read(_options.GlobalConfigPath);
+        }
+        var local = config.Read(stagedConfig ?? Path.Combine(CommonDirectory, "config"));
         Format = ReadFormat(local, out var worktreeConfig);
         bool checkObjects = !discovered || common is not null;
         if ((checkObjects && !Directory.Exists(Path.Combine(CommonDirectory, "objects"))) ||
@@ -76,7 +107,7 @@ internal sealed class RepositoryLayout
 
         if (worktreeConfig)
             local.AddRange(config.Read(Path.Combine(gitDirectory, "config.worktree")));
-        Configuration = config.Entries;
+        _configuration = config.Entries;
         if (local.Any(entry => entry is { Section: "remote", Name: "promisor" } && Boolean(entry.Value)))
             throw new NotSupportedException("Promisor remotes are unsupported.");
 

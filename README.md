@@ -55,8 +55,8 @@ keeps one fully traversed range of up to 1,024 commit IDs, reusable only
 without shallow boundaries. A later range can skip the older history if
 every path from both endpoints reaches a previously verified tip.
 Snapshots can outlive their storage files.
-Use `ReadObject` to check the current stored bytes. Reopen after changing the
-repository configuration or storage format.
+Use `ReadObject` to check the current stored bytes. Reopen after external
+changes to the repository configuration or storage format.
 
 Dispose every `GitObject` and every stream returned by
 `OpenFile` or `OpenBlob`. Each stream is a seekable snapshot verified before
@@ -81,6 +81,12 @@ leaves the input stream open. This low-level operation neither updates refs
 nor checks that referenced objects exist.
 
 ## Inspect tracking and remotes
+
+`SetConfigValues("user", null, "name", ["Ada"])` replaces the local
+values of one key. Pass an empty list to remove the key. Each edit holds
+`config.lock`, preserves unrelated entries and refreshes this instance's
+configuration snapshot. Included files, user and worktree settings remain
+untouched. Changes to storage, layout and include directives are unsupported.
 
 `FindUpstream()` looks up the current branch, including an unborn branch.
 Pass a short branch name to inspect another branch. A detached HEAD or

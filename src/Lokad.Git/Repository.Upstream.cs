@@ -15,8 +15,9 @@ public sealed partial class Repository
     {
         if (!RefName.IsValid("refs/heads/" + branch))
             throw new ArgumentException("Expected a branch name.", nameof(branch));
+        var config = Configuration;
         string? remote = null, merge = null;
-        foreach (var entry in Configuration)
+        foreach (var entry in config)
         {
             if (entry.Section != "branch" || entry.Subsection != branch) continue;
             if (entry.Name == "remote") remote = RequiredValue(entry);
@@ -33,7 +34,7 @@ public sealed partial class Repository
         }
         else
         {
-            foreach (var entry in Configuration)
+            foreach (var entry in config)
             {
                 if (entry.Section != "remote" || entry.Subsection != remote || entry.Name != "fetch") continue;
                 var spec = FetchRefSpec.Parse(RequiredValue(entry));

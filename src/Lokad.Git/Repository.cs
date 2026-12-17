@@ -2,7 +2,7 @@ using System.Globalization;
 
 namespace Lokad.Git;
 
-/// <summary>A local Git repository. Configuration is captured at open. Ref lookups see subsequent updates.</summary>
+/// <summary>A local Git repository. Ref lookups see subsequent updates.</summary>
 /// <remarks>Each returned stream owns its snapshot. The repository retains no open file handles.</remarks>
 public sealed partial class Repository
 {
@@ -43,7 +43,7 @@ public sealed partial class Repository
     public bool IsBare => _layout.IsBare;
     /// <summary>The repository object format.</summary>
     public GitObjectFormat Format => _layout.Format;
-    /// <summary>Configuration in read order, including repeated values.</summary>
+    /// <summary>Configuration at open or the last edit through this instance, in read order.</summary>
     public IReadOnlyList<GitConfigEntry> Configuration => _layout.Configuration;
 
     /// <summary>Finds a ref, including an unborn HEAD. Returns null when absent.</summary>

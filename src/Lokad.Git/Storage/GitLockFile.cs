@@ -16,13 +16,23 @@ internal sealed class GitLockFile : IDisposable
     private bool _owned;
     private bool _prepared;
 
-    internal GitLockFile(string destination)
+    internal GitLockFile(string destination, bool preservePermissions = false)
     {
         _destination = destination;
         _path = destination + ".lock";
         try
         {
-            _stream = new FileStream(_path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+            if (preservePermissions && !OperatingSystem.IsWindows())
+            {
+                var mode = File.Exists(destination) ? File.GetUnixFileMode(destination) :
+                    UnixFileMode.UserRead | UnixFileMode.UserWrite;
+                _stream = new FileStream(_path, new FileStreamOptions
+                {
+                    Mode = FileMode.CreateNew, Access = FileAccess.Write, Share = FileShare.None,
+                    UnixCreateMode = mode & (UnixFileMode)0x1ff
+                });
+            }
+            else _stream = new FileStream(_path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
             _owned = true;
         }
         catch (IOException) when (File.Exists(_path) || Directory.Exists(_path))
@@ -32,6 +42,7 @@ internal sealed class GitLockFile : IDisposable
     }
 
     internal Stream Content => _stream;
+    internal string Path => _path;
 
     internal void Prepare()
     {
