@@ -892,6 +892,47 @@ if (git && Include("multi-pack-index"))
     }
 }
 
+void FreshRange(string root, string label, ObjectId[] ids, int take, bool timeGit)
+{
+    var left = ids[^(take + 1)];
+    var expected = ids.TakeLast(take).Reverse().ToArray();
+    var output = System.Text.Encoding.ASCII.GetBytes(string.Join("\n", expected.AsEnumerable()) + "\n");
+    byte[] GitRange() => GitCli.RunAsync(root, "-c", "core.commitGraph=true", "rev-list",
+        $"{left}..{ids[^1]}").GetAwaiter().GetResult();
+    if (timeGit) Run(label + "-git", GitRange, bytes => bytes.AsSpan().SequenceEqual(output));
+    else if (!GitRange().AsSpan().SequenceEqual(output))
+        throw new InvalidDataException("Unexpected range from the Git-generated pack.");
+
+    var buffer = new ObjectId[take];
+    Run(timeGit ? label + "-managed" : label, () =>
+    {
+        int n = 0;
+        foreach (var commit in Repository.Open(root).WalkRange(left, ids[^1]))
+            buffer[n++] = commit.Id;
+        return n;
+    }, n => n == buffer.Length && buffer.SequenceEqual(expected));
+}
+
+foreach (string layout in new[] { "level1", "default" })
+{
+    string label = "range-repack-" + layout;
+    if (!git || !Include(label)) continue;
+    using var fixture = Empty();
+    var ids = Generate(fixture).Graph(smoke ? 100 : 10000, merges: true);
+    string root = fixture.DirectoryPath;
+    byte[] Git(params string[] args) => GitCli.RunAsync(root, args).GetAwaiter().GetResult();
+    // Keep deltas out of both packs to isolate compression on the same IDs.
+    Git("-c", "pack.threads=1", "-c", "pack.compression=" + (layout == "level1" ? "1" : "-1"),
+        "repack", "-adfF", "--window=0");
+    Git("fsck", "--strict");
+    string file = Directory.GetFiles(Path.Combine(root, "objects", "pack"), "*.pack").Single();
+    var blocks = PackLayout.Inspect(file, ids[0].Format);
+    if (blocks.Fixed + blocks.Dynamic != ids.Length || blocks.Deltas != 0)
+        throw new InvalidDataException("Expected one fixed or dynamic block per commit and no deltas.");
+    Console.WriteLine($"# {label} commits_fixed={blocks.Fixed} commits_dynamic={blocks.Dynamic} {Path.GetFileName(file)}");
+    FreshRange(root, label, ids, smoke ? 10 : 100, timeGit: false);
+}
+
 if (git && Include("commit-graph"))
 {
     using var fixture = Empty();
@@ -910,26 +951,8 @@ if (git && Include("commit-graph"))
         if (layers > 0 && File.ReadAllLines(Path.Combine(chain, "commit-graph-chain")).Length != layers)
             throw new InvalidDataException("Unexpected split graph layer count.");
         if (layout != "plain") Git("commit-graph", "verify");
-        Range("short", take);
-        Range("long", total / 2);
-
-        void Range(string kind, int length)
-        {
-            string label = $"commit-graph-{layout}-{kind}";
-            var left = ids[^(length + 1)];
-            var expected = ids.TakeLast(length).Reverse().ToArray();
-            var output = System.Text.Encoding.ASCII.GetBytes(string.Join("\n", expected.AsEnumerable()) + "\n");
-            var buffer = new ObjectId[length];
-            Run(label + "-git", () => Git("-c", "core.commitGraph=true", "rev-list",
-                $"{left}..{ids[^1]}"), bytes => bytes.AsSpan().SequenceEqual(output));
-            Run(label + "-managed", () =>
-            {
-                int n = 0;
-                foreach (var commit in Repository.Open(root).WalkRange(left, ids[^1]))
-                    buffer[n++] = commit.Id;
-                return n;
-            }, n => n == buffer.Length && buffer.SequenceEqual(expected));
-        }
+        FreshRange(root, $"commit-graph-{layout}-short", ids, take, timeGit: true);
+        FreshRange(root, $"commit-graph-{layout}-long", ids, total / 2, timeGit: true);
     }
     Directory.Move(chain, hidden);
     Query("plain", 0);

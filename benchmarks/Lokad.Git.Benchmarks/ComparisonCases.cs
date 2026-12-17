@@ -174,7 +174,7 @@ internal static partial class LibGit2Comparison
                             history = new HistoryBenchmarks();
                             history.Setup();
                             string pack = Directory.GetFiles(Path.Combine(history.DirectoryPath, "objects", "pack"), "*.pack").Single();
-                            if (GitLayouts.Inspect(pack).Fixed != history.Commits.Count)
+                            if (PackLayout.Inspect(pack, GitObjectFormat.Sha1).Fixed != history.Commits.Count)
                                 throw new InvalidDataException("Generated history no longer has fixed-Huffman commits.");
                         }
                         if (group.Key == "history") Check(history.DirectoryPath, history.Tip, history.Previous);
