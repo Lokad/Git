@@ -65,7 +65,15 @@ Objects over 1 MiB use temporary files deleted on disposal. A delta may
 need space for both the base and result. Pass a cancellation token to
 interrupt long reads.
 
-## Inspect remotes
+## Inspect tracking and remotes
+
+`FindUpstream()` looks up the current branch, including an unborn branch.
+Pass a short branch name to inspect another branch. A detached HEAD or
+absent tracking configuration gives null. `TrackingRef` names the first
+local destination for the first merge source, or is null without a mapping.
+A pruned destination keeps its name and has a null `Id`. Use
+`ResolveCommit("@{upstream}")` or `ReadCommitPair("main@{u}", "main")`
+when the upstream must exist.
 
 `FindRemote("origin")` returns null for an unknown remote. `EnumerateRemotes()`
 lists configured remotes. `StoredUrls` preserves every configured URL, including

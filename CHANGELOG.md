@@ -4,6 +4,7 @@
 
 - Set up the .NET 10 and .NET 11 library, xUnit tests, BenchmarkDotNet baselines and NuGet packaging.
 - Read local SHA-1 and SHA-256 repositories, including packed objects and linked worktrees.
-- Resolve revisions and tags, inspect commits, stream files and compare trees by raw path.
+- Resolve revisions, upstreams and tags, inspect commits and read effective fetch URLs.
+- Stream files and compare trees by raw path with optional exact or similarity-based rename detection.
 - Walk history, query ranges and merge bases, and select reachable tags.
 - Add offline fixtures, optional Git comparisons, reader benchmarks and package consumer checks.

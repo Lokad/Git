@@ -144,7 +144,7 @@ public sealed partial class Repository
         return bytes;
     }
 
-    /// <summary>Resolves a ref or unique hexadecimal ID (at least four digits), with optional ^, ~ or peeling suffixes.</summary>
+    /// <summary>Resolves a ref, upstream or unique hexadecimal ID (at least four digits), with optional ^, ~ or peeling suffixes.</summary>
     public ObjectId Resolve(string revision, CancellationToken cancellationToken = default) =>
         ResolveCore(revision, false, cancellationToken);
 
@@ -160,7 +160,17 @@ public sealed partial class Repository
         cancellationToken.ThrowIfCancellationRequested();
         var from = BaseName(fromRevision);
         var to = BaseName(toRevision);
-        var refs = _refs.ResolvePair(from, to, cancellationToken);
+        string? head = null;
+        var leftName = LookupName(from, ref head);
+        var rightName = from == to ? leftName : LookupName(to, ref head);
+        // Pair HEAD with the branch selected when expanding its upstream, even
+        // if a concurrent checkout switches the symbolic HEAD between lookups.
+        if (head is not null)
+        {
+            if (leftName is "HEAD" or "@") leftName = "refs/heads/" + head;
+            if (rightName is "HEAD" or "@") rightName = "refs/heads/" + head;
+        }
+        var refs = _refs.ResolvePair(leftName, rightName, cancellationToken);
         var left = ResolveCore(fromRevision, from, refs.From, true, cancellationToken);
         var first = ReadCommit(left, cancellationToken);
         var right = ResolveCore(toRevision, to, refs.To, true, cancellationToken);
@@ -178,7 +188,8 @@ public sealed partial class Repository
     {
         token.ThrowIfCancellationRequested();
         var name = BaseName(revision);
-        return ResolveCore(revision, name, FindReference(name), requireCommit, token);
+        string? head = null;
+        return ResolveCore(revision, name, FindReference(LookupName(name, ref head)), requireCommit, token);
     }
 
     private ObjectId ResolveCore(string revision, string name, GitReference? reference,

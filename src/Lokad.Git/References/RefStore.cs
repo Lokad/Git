@@ -23,6 +23,15 @@ internal sealed class RefStore(RepositoryLayout layout)
         return files.Match(name, files.ReadCandidates(name));
     }
 
+    internal string? HeadBranch()
+    {
+        const string prefix = "refs/heads/";
+        var head = new Files(layout, _table).ReadCandidates("HEAD")[0];
+        if (head.Loose != null) ParseId(head.Loose, layout.Format);
+        var target = head.Target.Value;
+        return target.StartsWith(prefix, StringComparison.Ordinal) ? target[prefix.Length..] : null;
+    }
+
     internal (GitReference? From, GitReference? To) ResolvePair(string from, string to, CancellationToken token)
     {
         var files = new Files(layout, _table, token);
