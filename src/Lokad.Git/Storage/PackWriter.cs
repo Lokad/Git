@@ -1,0 +1,188 @@
+using System.Buffers;
+using System.Buffers.Binary;
+using System.IO.Compression;
+using System.Security.Cryptography;
+
+namespace Lokad.Git;
+
+// Encode whole objects for local transfers. Re-read the completed stream
+// once to checksum the exact compressed ranges and the patched header.
+internal sealed class PackWriter : IDisposable
+{
+    internal readonly record struct Member(ObjectId Id, long Offset, uint Crc);
+    private static readonly uint[] CrcTable = BuildTable();
+    private readonly List<Member> _members = [];
+    private readonly GitObjectFormat _format;
+    private readonly FileStream _stream;
+    private readonly byte[] _buffer;
+    private bool _disposed;
+
+    internal PackWriter(string file, GitObjectFormat format)
+    {
+        _format = format;
+        _stream = new FileStream(file, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None);
+        _stream.Position = 12;
+        _buffer = ArrayPool<byte>.Shared.Rent(65536);
+    }
+
+    internal int Count => _members.Count;
+
+    internal void Add(GitObject obj, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (obj.Id.Format != _format) throw new InvalidDataException("Object format mismatch.");
+        if (_members.Count >= 4_000_000) throw new NotSupportedException("Too many objects in one pack.");
+        _members.Add(new(obj.Id, _stream.Position, 0));
+        long length = obj.Length;
+        int b = (int)obj.Kind << 4 | (int)(length & 15);
+        for (long extra = length >> 4; extra > 0; extra >>= 7)
+        {
+            _stream.WriteByte((byte)(b | 128));
+            b = (int)(extra & 127);
+        }
+        _stream.WriteByte((byte)b);
+        obj.Content.Position = 0;
+        // A zero-byte write need not start a zlib stream on .NET 10.
+        // Emit an empty final block with Adler-32 equal to one.
+        if (length == 0)
+        {
+            _stream.Write([0x78, 0x01, 0x03, 0, 0, 0, 0, 1]);
+            return;
+        }
+        using var compressor = new ZLibStream(_stream, CompressionLevel.Fastest, leaveOpen: true);
+        while (length > 0)
+        {
+            token.ThrowIfCancellationRequested();
+            int n = obj.Content.Read(_buffer, 0, (int)Math.Min(_buffer.Length, length));
+            if (n == 0) throw new EndOfStreamException("Truncated transfer object.");
+            compressor.Write(_buffer, 0, n);
+            length -= n;
+        }
+    }
+
+    internal byte[] Finish(CancellationToken token)
+    {
+        long end = _stream.Position;
+        _stream.Position = 0;
+        Span<byte> header = stackalloc byte[12];
+        "PACK"u8.CopyTo(header);
+        BinaryPrimitives.WriteInt32BigEndian(header[4..], 2);
+        BinaryPrimitives.WriteInt32BigEndian(header[8..], Count);
+        _stream.Write(header);
+        using var hash = IncrementalHash.CreateHash(_format.HashAlgorithm());
+        hash.AppendData(header);
+        for (int i = 0; i < Count; i++)
+        {
+            long limit = i + 1 == Count ? end : _members[i + 1].Offset;
+            uint crc = uint.MaxValue;
+            while (_stream.Position < limit)
+            {
+                token.ThrowIfCancellationRequested();
+                int n = (int)Math.Min(_buffer.Length, limit - _stream.Position);
+                var part = _buffer.AsSpan(0, n);
+                _stream.ReadExactly(part);
+                hash.AppendData(part);
+                foreach (byte value in part) crc = CrcTable[(byte)(crc ^ value)] ^ (crc >> 8);
+            }
+            _members[i] = _members[i] with { Crc = ~crc };
+        }
+        byte[] checksum = hash.GetHashAndReset();
+        _stream.Write(checksum);
+        _stream.Flush(flushToDisk: true);
+        _stream.Dispose();
+        return checksum;
+    }
+
+    internal void WriteIndex(string path, byte[] checksum, CancellationToken token)
+    {
+        using var index = new FileStream(path, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None);
+        using var hash = IncrementalHash.CreateHash(_format.HashAlgorithm());
+        int size = _format.ByteLength();
+        token.ThrowIfCancellationRequested();
+        _members.Sort(static (a, b) => a.Id.CompareDigest(b.Id));
+        Span<int> fanout = stackalloc int[256];
+        fanout.Clear();
+        Span<byte> id = stackalloc byte[size];
+        ObjectId previous = default;
+        foreach (var member in _members)
+        {
+            token.ThrowIfCancellationRequested();
+            if (member.Id == previous) throw new InvalidDataException("Duplicate pack object.");
+            previous = member.Id;
+            member.Id.CopyTo(id);
+            fanout[id[0]]++;
+        }
+        Number(0xff744f63);
+        Number(2);
+        uint count = 0;
+        foreach (int n in fanout) Number(count += (uint)n);
+        foreach (var member in _members)
+        {
+            member.Id.CopyTo(id);
+            index.Write(id);
+        }
+        foreach (var member in _members) Number(member.Crc);
+        uint large = 0;
+        foreach (var member in _members)
+        {
+            token.ThrowIfCancellationRequested();
+            Number(member.Offset > int.MaxValue ? 0x80000000 | large++ : (uint)member.Offset);
+        }
+        Span<byte> offset = stackalloc byte[8];
+        foreach (var member in _members)
+            if (member.Offset > int.MaxValue)
+            {
+                BinaryPrimitives.WriteInt64BigEndian(offset, member.Offset);
+                index.Write(offset);
+            }
+        index.Write(checksum);
+        index.Position = 0;
+        int read;
+        while ((read = index.Read(_buffer)) != 0)
+        {
+            token.ThrowIfCancellationRequested();
+            hash.AppendData(_buffer, 0, read);
+        }
+        index.Write(hash.GetHashAndReset());
+        index.Flush(flushToDisk: true);
+
+        void Number(uint value)
+        {
+            Span<byte> bytes = stackalloc byte[4];
+            BinaryPrimitives.WriteUInt32BigEndian(bytes, value);
+            index.Write(bytes);
+        }
+    }
+
+    private static uint[] BuildTable()
+    {
+        var table = new uint[256];
+        for (uint i = 0; i < table.Length; i++)
+        {
+            uint state = i;
+            for (int bit = 0; bit < 8; bit++)
+                state = (state >> 1) ^ ((state & 1) == 0 ? 0 : 0xedb88320u);
+            table[i] = state;
+        }
+        return table;
+    }
+
+    internal void Verify(PackStore store, CancellationToken token)
+    {
+        using var cursor = new PackStore.Cursor(store);
+        foreach (var member in _members)
+        {
+            token.ThrowIfCancellationRequested();
+            using var obj = cursor.TryReadCurrent(member.Id, token) ?? cursor.TryRead(member.Id, token) ??
+                throw new InvalidDataException("Missing object in new pack.");
+        }
+    }
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        ArrayPool<byte>.Shared.Return(_buffer);
+        _stream.Dispose();
+    }
+}

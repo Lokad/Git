@@ -122,6 +122,15 @@ public readonly struct ObjectId : IEquatable<ObjectId>
     /// <inheritdoc />
     public override int GetHashCode() => HashCode.Combine(Format, _a, _b, _c, _d);
 
+    // Pack index order within a single object format.
+    internal int CompareDigest(ObjectId other)
+    {
+        int order = _a.CompareTo(other._a);
+        if (order == 0) order = _b.CompareTo(other._b);
+        if (order == 0) order = _c.CompareTo(other._c);
+        return order == 0 ? _d.CompareTo(other._d) : order;
+    }
+
     // Verified objects already have uniformly distributed digests. The cache
     // needs just a bucket number here and still checks the full ID on a hit.
     internal sealed class DigestComparer : IEqualityComparer<ObjectId>

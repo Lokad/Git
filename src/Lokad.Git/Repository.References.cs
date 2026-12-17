@@ -25,12 +25,16 @@ public sealed partial class Repository
         var kinds = new Dictionary<ObjectId, GitObjectKind>(ObjectId.DigestComparer.Instance);
         var pending = new Stack<(ObjectId Id, GitObjectKind? Expected)>();
         foreach (var id in roots) pending.Push((id, null));
+        using var cursor = new PackStore.Cursor(_packs);
         while (pending.TryPop(out var item))
         {
             token.ThrowIfCancellationRequested();
             if (!kinds.TryGetValue(item.Id, out var kind))
             {
-                using var obj = ReadObject(item.Id, token);
+                CheckFormat(item.Id);
+                using var obj = _loose.TryRead(item.Id, token) ??
+                    cursor.TryReadCurrent(item.Id, token, allowSnapshot: false) ??
+                    cursor.TryRead(item.Id, token, retainSnapshot: false) ?? throw new GitObjectNotFoundException(item.Id);
                 kind = obj.Kind;
                 kinds.Add(item.Id, kind);
                 switch (kind)

@@ -128,8 +128,10 @@ public sealed partial class Repository
             var shallow = Repository._refs.ReadShallow(token);
             IEnumerable<ObjectId> roots = Refs.Values;
             if (Tip is { } id) roots = roots.Append(id);
-            var visited = Repository.VisitObjects(roots, shallow, obj =>
-                destination.WriteObject(obj.Kind, obj.Content, obj.Length, obj.Id, token), token);
+            using var pack = new IncomingPack(destination);
+            var visited = Repository.VisitObjects(roots, shallow, obj => pack.Add(obj, token), token);
+            pack.Prepare(token);
+            pack.Publish(token);
             var boundaries = shallow.Where(visited.ContainsKey).ToArray();
             if (boundaries.Length == 0) return;
             using var file = new GitLockFile(Path.Combine(destination.CommonDirectory, "shallow"));

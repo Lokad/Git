@@ -24,14 +24,14 @@ internal sealed class PackStore(string objectsDirectory, GitObjectFormat format)
     {
         private IEnumerator<(PackIndex Index, PackReader Pack, long Offset)>? _active;
 
-        internal GitObject? TryReadCurrent(ObjectId id, CancellationToken token)
+        internal GitObject? TryReadCurrent(ObjectId id, CancellationToken token, bool allowSnapshot = true)
         {
             if (_active is not null)
             {
                 long offset = _active.Current.Index.FindOffset(id);
                 if (offset >= 0) return Read(offset, token);
             }
-            if (store._snapshot is { } snapshot)
+            if (allowSnapshot && store._snapshot is { } snapshot)
             {
                 long offset = snapshot.Index.FindOffset(id);
                 if (offset >= 0)
