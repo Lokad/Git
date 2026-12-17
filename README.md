@@ -43,6 +43,8 @@ Network transfers use asynchronous I/O.
 
 `Repository` holds no open handles between operations. A history, tag or
 tree traversal can hold a pack open until its enumerator is disposed.
+While that pack is open, the traversal can reuse small, verified commit
+delta bases within an estimated 1 MiB budget.
 The repository caches up to 256 MiB of pack indexes, favoring indexes
 reused for exact lookups. After an eviction it can remember up to 64
 object locations. Each hint is checked against the current files.

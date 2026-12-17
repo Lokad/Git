@@ -74,6 +74,36 @@ internal sealed class PackStore(string objectsDirectory, GitObjectFormat format,
     {
         private IEnumerator<(PackIndex Index, PackReader Pack, long Offset)>? _active;
         internal PackIndex? ActiveIndex => _active?.Current.Index;
+        private Dictionary<ObjectId, (byte[] Bytes, int Depth)>? _bases;
+        private int _baseCost;
+
+        // Related commits frequently use the same delta bases. Keep only
+        // verified, small commits for the lifetime of this open pack.
+        internal GitObject? FindBase(ObjectId id, int pending, out int depth)
+        {
+            depth = 0;
+            if (_bases is null || !_bases.TryGetValue(id, out var saved)) return null;
+            depth = saved.Depth;
+            if (pending + depth >= MaxChainLength)
+                throw new NotSupportedException("Pack delta chain exceeds 4096 objects.");
+            return GitObject.CopyVerified(id, GitObjectKind.Commit, saved.Bytes);
+        }
+
+        internal void RememberBase(GitObject basis, int depth)
+        {
+            if (basis.Kind != GitObjectKind.Commit || basis.Length > GitObject.BufferedLimit ||
+                basis.Content is not MemoryStream bytes) return;
+            _bases ??= new(ObjectId.DigestComparer.Instance);
+            if (_bases.ContainsKey(basis.Id)) return;
+            int cost = (int)basis.Length + 256;
+            if (_baseCost + cost > 1024 * 1024)
+            {
+                _bases.Clear();
+                _baseCost = 0;
+            }
+            _bases.Add(basis.Id, (bytes.ToArray(), depth));
+            _baseCost += cost;
+        }
 
         // A range only needs the parents of excluded commits. Decode small
         // whole entries into caller-owned scratch without creating streams.
@@ -112,7 +142,7 @@ internal sealed class PackStore(string objectsDirectory, GitObjectFormat format,
             if (_active is not null)
             {
                 long offset = _active.Current.Index.FindOffset(id);
-                if (offset >= 0) return Read(offset, token);
+                if (offset >= 0) return Read(offset, token, reuseBases: true);
             }
             if (allowSnapshot && store._snapshot is { } snapshot)
             {
@@ -135,17 +165,17 @@ internal sealed class PackStore(string objectsDirectory, GitObjectFormat format,
             return null;
         }
 
-        private GitObject Read(long offset, CancellationToken token)
+        private GitObject Read(long offset, CancellationToken token, bool reuseBases = false)
         {
             var (index, pack, _) = _active!.Current;
-            return Read(index, pack, offset, token);
+            return Read(index, pack, offset, token, reuseBases);
         }
 
-        private GitObject Read(PackIndex index, PackReader pack, long offset, CancellationToken token)
+        private GitObject Read(PackIndex index, PackReader pack, long offset, CancellationToken token, bool reuseBases = false)
         {
             try
             {
-                return store.Read(index, pack, offset, token);
+                return store.Read(index, pack, offset, token, traversal: reuseBases ? this : null);
             }
             catch (EndOfStreamException error)
             {
@@ -159,6 +189,8 @@ internal sealed class PackStore(string objectsDirectory, GitObjectFormat format,
         {
             _active?.Dispose();
             _active = null;
+            _bases = null;
+            _baseCost = 0;
         }
     }
 
@@ -290,9 +322,10 @@ internal sealed class PackStore(string objectsDirectory, GitObjectFormat format,
     private readonly record struct Entry(ObjectId Id, long Start, long End, long Length);
 
     private GitObject Read(PackIndex index, PackReader pack, long offset, CancellationToken token,
-        bool standalone = false)
+        bool standalone = false, Cursor? traversal = null)
     {
         long start = offset, limit = offset;
+        int depth = 0;
         HashSet<long>? seen = null;
         Stack<Entry>? deltas = null;
         Span<byte> reference = stackalloc byte[format.ByteLength()];
@@ -301,6 +334,11 @@ internal sealed class PackStore(string objectsDirectory, GitObjectFormat format,
         {
             token.ThrowIfCancellationRequested();
             var (id, end) = index.GetEntry(offset, pack.Length);
+            if (deltas is not null && traversal?.FindBase(id, deltas.Count, out depth) is { } saved)
+            {
+                current = saved;
+                break;
+            }
             start = Math.Min(start, offset);
             limit = Math.Max(limit, end);
             pack.Position = offset;
@@ -330,12 +368,13 @@ internal sealed class PackStore(string objectsDirectory, GitObjectFormat format,
             (deltas ??= new Stack<Entry>()).Push(new Entry(id, pack.Position, end, length));
         }
 
-        // Only the current base and the next result are live, regardless of chain depth.
+        // Only two scratch buffers are required, regardless of chain depth.
         using var verifier = deltas.Count > 1 ? new GitObject.DeltaVerifier(current.Kind, format) : null;
         while (deltas.TryPop(out var entry))
         {
             using var basis = current;
             token.ThrowIfCancellationRequested();
+            traversal?.RememberBase(basis, depth++);
             current = Extract(pack, entry, basis.Kind, basis.Content, token, verifier, intermediate: deltas.Count != 0);
         }
         if (standalone && current.Content is MemoryStream && limit - start <= Scratch.MemoryLimit)

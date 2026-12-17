@@ -189,6 +189,37 @@ public sealed class PackStoreTests : IDisposable
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ReusedCommitBasesStillCountTowardTheChainLimit(bool sha256)
+    {
+        // Raw commit objects suffice here. Each delta replaces two bytes
+        // with its sequence number, giving every link a distinct ID.
+        var rows = Enumerable.Range(0, 4097).Select(i =>
+        {
+            byte[] data = [(byte)(i >> 8), (byte)i];
+            byte[] raw = [.. "commit 2\0"u8, .. data];
+            var digest = sha256 ? SHA256.HashData(raw) : SHA1.HashData(raw);
+            return (Id: Convert.ToHexStringLower(digest), Type: "commit", Data: data);
+        }).ToArray();
+        PackFixture.Write(Packs, sha256, rows, (file, i) =>
+        {
+            if (i == 0) PackFixture.WriteEntry(file, 1, rows[0].Data);
+            else PackFixture.WriteEntry(file, 7, [2, 2, 2, .. rows[i].Data], Convert.FromHexString(rows[i - 1].Id));
+        });
+        var store = new PackStore(_objects.FullName, sha256 ? GitObjectFormat.Sha256 : GitObjectFormat.Sha1);
+        using var cursor = new PackStore.Cursor(store);
+        using var root = cursor.TryRead(ObjectId.Parse(rows[0].Id), default);
+        Assert.NotNull(root);
+        using var limit = cursor.TryReadCurrent(ObjectId.Parse(rows[4095].Id), default);
+        Assert.NotNull(limit);
+        Assert.Equal(rows[4095].Data, Assert.IsType<MemoryStream>(limit.Content).ToArray());
+        var tooLong = ObjectId.Parse(rows[4096].Id);
+        Assert.Throws<NotSupportedException>(() => cursor.TryReadCurrent(tooLong, default));
+        Assert.Throws<NotSupportedException>(() => store.TryRead(tooLong, default));
+    }
+
+    [Theory]
     [InlineData(false, false)]
     [InlineData(true, false)]
     [InlineData(false, true)]
