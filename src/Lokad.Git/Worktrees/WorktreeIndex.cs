@@ -1,0 +1,195 @@
+using System.Buffers.Binary;
+using System.Security.Cryptography;
+
+namespace Lokad.Git;
+
+internal readonly record struct IndexEntry(GitTreeEntry File, int Stage = 0)
+{
+    internal GitPath Path => File.Path;
+}
+
+// Stat fields are deliberately invalidated on write. Compare object bytes
+// before trusting a working file, including edits racing the index timestamp.
+internal static class WorktreeIndex
+{
+    private const int Limit = 128 << 20;
+    private const int PathMask = 0xfff;
+
+    internal static IndexEntry[] Read(string path, GitObjectFormat format, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var info = new FileInfo(path);
+        if (info.LinkTarget != null) throw new NotSupportedException("Index links are unsupported.");
+        FileStream input;
+        try { input = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete); }
+        catch (FileNotFoundException) { return []; }
+        using (input)
+        {
+            if (input.Length > Limit) throw new NotSupportedException("Index exceeds 128 MiB.");
+            byte[] data = new byte[input.Length];
+            for (int i = 0; i < data.Length; i += 65536)
+            {
+                token.ThrowIfCancellationRequested();
+                input.ReadExactly(data.AsSpan(i, Math.Min(data.Length - i, 65536)));
+            }
+            return Decode(data, format, token);
+        }
+    }
+
+    private static IndexEntry[] Decode(ReadOnlySpan<byte> data, GitObjectFormat format, CancellationToken token)
+    {
+        int size = format.ByteLength();
+        if (data.Length < 12 + size || !data.StartsWith("DIRC"u8)) throw Invalid();
+        var body = data[..^size];
+        if (!CryptographicOperations.FixedTimeEquals(data[^size..], CryptographicOperations.HashData(format.HashAlgorithm(), body)))
+            throw new InvalidDataException("Index checksum mismatch.");
+        int version = BinaryPrimitives.ReadInt32BigEndian(body[4..]);
+        if (version is < 2 or > 4) throw new NotSupportedException("Unsupported index format.");
+        int count = BinaryPrimitives.ReadInt32BigEndian(body[8..]);
+        body = body[12..];
+        if ((uint)count > body.Length / (44 + size)) throw Invalid();
+        var result = new IndexEntry[count];
+        int budget = Limit;
+        for (int i = 0; i < count; i++)
+        {
+            token.ThrowIfCancellationRequested();
+            int header = 42 + size;
+            if (body.Length <= header) throw Invalid();
+            var mode = (GitFileMode)BinaryPrimitives.ReadInt32BigEndian(body[24..]);
+            var id = new ObjectId(body.Slice(40, size));
+            int flags = BinaryPrimitives.ReadUInt16BigEndian(body[(header - 2)..]);
+            if ((flags & 0xc000) != 0)
+                throw new NotSupportedException("Extended and assume-unchanged index entries are unsupported.");
+            var name = body[header..];
+            var previous = i == 0 ? default : result[i - 1];
+            int prefix = 0;
+            if (version == 4)
+            {
+                int remove = ReadStripCount(ref name);
+                prefix = previous.Path.Bytes.Length - remove;
+                if (prefix < 0) throw Invalid();
+            }
+            int suffix = name[..Math.Min(name.Length, GitPath.Limit + 1)].IndexOf((byte)0);
+            if (suffix < 0 || (flags & PathMask) != Math.Min(PathMask, prefix + suffix)) throw Invalid();
+            GitPath.CheckLength(prefix + suffix);
+            budget -= prefix + suffix + header;
+            if (budget < 0) throw new NotSupportedException("Expanded index exceeds 128 MiB.");
+            GitPath path;
+            try
+            {
+                path = prefix == 0 ? new GitPath(name[..suffix]) :
+                    new GitPath([.. previous.Path.Bytes[..prefix], .. name[..suffix]]);
+            }
+            catch (ArgumentException e) { throw new InvalidDataException("Invalid index path.", e); }
+
+            if (version == 4) body = name[(suffix + 1)..];
+            else
+            {
+                int padding = 8 - (header + suffix) % 8;
+                if (name.Length - suffix < padding || name.Slice(suffix, padding).ContainsAnyExcept((byte)0))
+                    throw Invalid();
+                body = name[(suffix + padding)..];
+            }
+            var entry = new IndexEntry(new(path, mode, id), (flags >> 12) & 3);
+            Check(previous, entry, format);
+            result[i] = entry;
+        }
+
+        // Uppercase extensions are optional caches. Lowercase signatures
+        // change the meaning of the index (for example split or sparse).
+        while (!body.IsEmpty)
+        {
+            token.ThrowIfCancellationRequested();
+            if (body.Length < 8) throw Invalid();
+            if (body[0] is < (byte)'A' or > (byte)'Z')
+                throw new NotSupportedException("Required index extension is unsupported.");
+            int length = BinaryPrimitives.ReadInt32BigEndian(body[4..]);
+            if ((uint)length > body.Length - 8) throw Invalid();
+            body = body[(8 + length)..];
+        }
+        return result;
+    }
+
+    private static int ReadStripCount(ref ReadOnlySpan<byte> bytes)
+    {
+        int n = 0;
+        while (!bytes.IsEmpty)
+        {
+            byte b = bytes[0];
+            bytes = bytes[1..];
+            n = (n << 7) + (b & 127);
+            if (n > GitPath.Limit) throw Invalid();
+            if (b < 128) return n;
+            n++;
+        }
+        throw Invalid();
+    }
+
+    private static void Check(IndexEntry previous, IndexEntry current, GitObjectFormat format)
+    {
+        if (current.Path.Bytes.IsEmpty || current.File.Id.Format != format ||
+            current.File.Mode is not (GitFileMode.Regular or GitFileMode.Executable or GitFileMode.SymbolicLink or GitFileMode.GitLink)
+            || (uint)current.Stage > 3) throw Invalid();
+        Span<byte> id = stackalloc byte[format.ByteLength()];
+        current.File.Id.CopyTo(id);
+        if (!id.ContainsAnyExcept((byte)0)) throw Invalid();
+        int order = previous.Path.CompareTo(current.Path);
+        if (order > 0 || order == 0 && (previous.Stage == 0 || current.Stage <= previous.Stage)) throw Invalid();
+    }
+
+    internal static void Write(Stream output, GitObjectFormat format, IReadOnlyList<IndexEntry> entries,
+        CancellationToken token, int version = 2)
+    {
+        token.ThrowIfCancellationRequested();
+        if (version is < 2 or > 4) throw new ArgumentOutOfRangeException(nameof(version));
+        using var hash = IncrementalHash.CreateHash(format.HashAlgorithm());
+        Span<byte> header = stackalloc byte[42 + format.ByteLength()];
+        "DIRC"u8.CopyTo(header);
+        BinaryPrimitives.WriteInt32BigEndian(header[4..], version);
+        BinaryPrimitives.WriteInt32BigEndian(header[8..], entries.Count);
+        Append(header[..12]);
+        header.Clear();
+        Span<byte> padding = stackalloc byte[8];
+        padding.Clear();
+        Span<byte> strip = stackalloc byte[4];
+        IndexEntry previous = default;
+        int budget = Limit - 12 - format.ByteLength();
+        foreach (var item in entries)
+        {
+            token.ThrowIfCancellationRequested();
+            Check(previous, item, format);
+            BinaryPrimitives.WriteInt32BigEndian(header[24..], (int)item.File.Mode);
+            item.File.Id.CopyTo(header[40..]);
+            var name = item.Path.Bytes;
+            int flags = (item.Stage << 12) | Math.Min(PathMask, name.Length);
+            BinaryPrimitives.WriteUInt16BigEndian(header[^2..], (ushort)flags);
+            int zeros = version == 4 ? 1 : 8 - (header.Length + name.Length) % 8;
+            budget -= header.Length + name.Length + zeros;
+            Append(header);
+            if (version == 4)
+            {
+                int common = previous.Path.Bytes.CommonPrefixLength(name);
+                int remove = previous.Path.Bytes.Length - common;
+                int start = strip.Length;
+                strip[--start] = (byte)(remove & 127);
+                while ((remove >>= 7) != 0) strip[--start] = (byte)(0x80 | (--remove & 127));
+                Append(strip[start..]);
+                budget -= strip.Length - start;
+                name = name[common..];
+            }
+            if (budget < 0) throw new NotSupportedException("Index exceeds 128 MiB.");
+            Append(name);
+            Append(padding[..zeros]);
+            previous = item;
+        }
+        output.Write(hash.GetHashAndReset());
+
+        void Append(ReadOnlySpan<byte> bytes)
+        {
+            output.Write(bytes);
+            hash.AppendData(bytes);
+        }
+    }
+
+    private static InvalidDataException Invalid() => new("Malformed Git index.");
+}
