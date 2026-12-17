@@ -96,6 +96,13 @@ paths. Windows clones store symlink targets as regular files. Linux clones
 create symlinks with relative targets confined to the tree. External
 filters, attribute macros, ident and working-tree encodings are unsupported.
 
+`repo.Clean()` previews untracked files. Set `Directories` to descend into
+untracked directories, `IncludeIgnored` to include ignored paths and
+`Delete` to remove the selected paths. Deletion in a clone requires
+`ExpectedOrigin` to match its current effective origin URL. Nested
+repositories and gitlinks stay in place. A `GitWorktreeException` lists
+paths already changed if a write fails or cancellation interrupts it.
+
 ## Publish refs
 
 Each `GitReferenceUpdate` names a full ref or `HEAD` and supplies its

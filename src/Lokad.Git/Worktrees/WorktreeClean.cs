@@ -1,0 +1,109 @@
+namespace Lokad.Git;
+
+internal sealed class WorktreeClean(Repository repo, WorktreePaths paths,
+    Dictionary<string, GitTreeEntry> tracked, GitCleanOptions options)
+{
+    internal readonly record struct Removal(GitPath Path, DiskKind Kind);
+    private sealed record Rule(string Prefix, WorktreePattern Pattern, bool Negate);
+    private readonly HashSet<string> _directories = new(paths.Comparer);
+    private readonly List<Removal> _selected = [];
+    private readonly List<Rule> _rules = [];
+    private int _budget = 4 << 20;
+
+    internal List<Removal> Plan(CancellationToken token)
+    {
+        foreach (var name in tracked.Keys)
+        {
+            token.ThrowIfCancellationRequested();
+            for (int i = name.LastIndexOf('/'); i > 0; i = name.LastIndexOf('/', i - 1))
+                if (!_directories.Add(name[..i])) break;
+        }
+        if (!options.IncludeIgnored)
+        {
+            if (repo.Configuration.Any(e => e.Section == "core" && e.Name == "excludesfile"))
+                throw new NotSupportedException("External excludes are unsupported.");
+            Load(Path.Combine(repo.CommonDirectory, "info", "exclude"), "", token);
+        }
+        Walk("", 0, false, token);
+        return _selected;
+    }
+
+    private bool Walk(string prefix, int depth, bool excluded, CancellationToken token)
+    {
+        if (depth > 512) throw new NotSupportedException("Working directory exceeds 512 levels.");
+        int ruleCount = _rules.Count;
+        if (!options.IncludeIgnored && !excluded) Load(paths.Full(prefix + ".gitignore"), prefix, token);
+        bool empty = true;
+        foreach (var entry in Directory.EnumerateFileSystemEntries(paths.Full(prefix)).Order(StringComparer.Ordinal))
+        {
+            token.ThrowIfCancellationRequested();
+            string component = Path.GetFileName(entry);
+            if (component.Equals(".git", StringComparison.OrdinalIgnoreCase))
+            {
+                empty = false;
+                continue;
+            }
+            WorktreePaths.ValidateComponent(component, OperatingSystem.IsWindows());
+            string name = prefix + component;
+            if (tracked.ContainsKey(name))
+            {
+                empty = false;
+                continue;
+            }
+            var kind = paths.Kind(name);
+            if (kind == DiskKind.Missing) throw new IOException("An untracked path disappeared during clean.");
+            bool directory = kind == DiskKind.Directory;
+            bool ignored = excluded || !options.IncludeIgnored && Ignored(name, directory, token);
+            bool parent = _directories.Contains(name);
+            if (directory && (parent || options.Directories && !ignored) && !paths.Nested(name))
+            {
+                bool removed = Walk(name + "/", depth + 1, ignored, token);
+                if (removed && !parent) _selected.Add(new(new(name), kind));
+                else empty = false;
+            }
+            else if (!directory && !parent && !ignored) _selected.Add(new(new(name), kind));
+            else empty = false;
+        }
+        _rules.RemoveRange(ruleCount, _rules.Count - ruleCount);
+        return empty;
+    }
+
+    private bool Ignored(string path, bool directory, CancellationToken token)
+    {
+        for (int i = _rules.Count - 1; i >= 0; i--)
+        {
+            token.ThrowIfCancellationRequested();
+            var rule = _rules[i];
+            if (rule.Pattern.Matches(path[rule.Prefix.Length..], directory, token)) return !rule.Negate;
+        }
+        return false;
+    }
+
+    private void Load(string file, string prefix, CancellationToken token)
+    {
+        var info = new FileInfo(file);
+        if (!info.Exists || info.LinkTarget != null) return;
+        using var stream = File.OpenRead(file);
+        if (stream.Length > _budget) throw new NotSupportedException("Ignore rules exceed 4 MiB.");
+        byte[] bytes = new byte[stream.Length];
+        _budget -= bytes.Length;
+        stream.ReadExactly(bytes);
+        using var reader = new StringReader(WorktreePaths.Utf8.GetString(bytes).TrimStart('\ufeff'));
+        while (reader.ReadLine() is { } line)
+        {
+            token.ThrowIfCancellationRequested();
+            if (line.Length == 0 || line[0] == '#') continue;
+            int end = line.Length;
+            while (end > 0 && line[end - 1] == ' ')
+            {
+                int i = end - 2;
+                while (i >= 0 && line[i] == '\\') i--;
+                if (((end - 2 - i) & 1) != 0) break;
+                end--;
+            }
+            bool negate = line[0] == '!';
+            if (end > (negate ? 1 : 0))
+                _rules.Add(new(prefix, new WorktreePattern(line[(negate ? 1 : 0)..end], paths.IgnoreCase), negate));
+        }
+    }
+}

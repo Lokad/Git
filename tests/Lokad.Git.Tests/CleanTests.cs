@@ -1,0 +1,109 @@
+using Lokad.Git.Fixtures;
+
+namespace Lokad.Git.Tests;
+
+public sealed class CleanTests : IDisposable
+{
+    private readonly DirectoryInfo _root = Directory.CreateTempSubdirectory("lokad-clean-");
+    private string Target => Path.Combine(_root.FullName, "copy");
+    private string At(string name) => Path.Combine(Target, name);
+    public void Dispose() => _root.Delete(recursive: true);
+
+    private void Dirty()
+    {
+        Directory.CreateDirectory(At("temp/nested"));
+        Directory.CreateDirectory(At("build"));
+        Directory.CreateDirectory(At(".git/info"));
+        File.WriteAllText(At(".gitignore"), "*.log\n!save.log\nbuild/\ntemp/**/skip.*\n/only-here\n");
+        File.WriteAllText(At(".git/info/exclude"), "*.dat\n");
+        File.WriteAllText(At("docs/.gitignore"), "!keep.log\ncache[0-9]\n");
+        foreach (var name in new[] { "only-here", "ordinary", "ignore.log", "save.log", "file.dat", "build/file",
+            "docs/cache1", "docs/only-here", "docs/keep.log", "temp/nested/skip.bin", "temp/nested/normal", "module/data" })
+            File.WriteAllText(At(name), "data");
+        File.WriteAllText(At(ReaderFixture.FilePath), "edited");
+    }
+
+    [Fact]
+    public void DeletionDirectoriesAndIgnoredPathsRequireIndependentOptIns()
+    {
+        using var source = new ReaderFixture(true, true);
+        var repo = Repository.Clone(source.DirectoryPath, Target);
+        Dirty();
+        var ordinary = repo.Clean().Select(p => p.ToString()).Order(StringComparer.Ordinal);
+        Assert.Equal([".gitignore", "docs/.gitignore", "docs/keep.log", "docs/only-here", "ordinary", "save.log"], ordinary);
+        Assert.True(File.Exists(At("ordinary")));
+        var preview = repo.Clean(new() { Directories = true });
+        Assert.Contains(new GitPath("temp/nested/normal"), preview);
+        Assert.DoesNotContain(new GitPath("temp/nested"), preview);
+        var removed = repo.Clean(new() { Delete = true, Directories = true, ExpectedOrigin = source.DirectoryPath });
+        Assert.Equal(preview, removed);
+        Assert.True(File.Exists(At("ignore.log")));
+        Assert.True(File.Exists(At("temp/nested/skip.bin")));
+        Assert.False(File.Exists(At("temp/nested/normal")));
+        repo.Clean(new() { Delete = true, IncludeIgnored = true, ExpectedOrigin = source.DirectoryPath });
+        Assert.False(File.Exists(At("ignore.log")));
+        Assert.True(Directory.Exists(At("build")));
+        repo.Clean(new() { Delete = true, Directories = true, IncludeIgnored = true, ExpectedOrigin = source.DirectoryPath });
+        Assert.False(Directory.Exists(At("build")));
+        Assert.True(File.Exists(At("module/data")));
+        Assert.Equal("edited", File.ReadAllText(At(ReaderFixture.FilePath)));
+        Assert.Empty(repo.Clean(new() { Directories = true, IncludeIgnored = true }));
+    }
+
+    [Fact]
+    public void ProtectsNestedRepositoriesGitlinksAndSymlinkTargets()
+    {
+        using var source = new ReaderFixture(false, false);
+        var repo = Repository.Clone(source.DirectoryPath, Target);
+        var nested = Repository.Init(At("sub/repo"));
+        var bare = Repository.Init(At("sub/bare"), new() { Bare = true });
+        File.WriteAllText(At("module/local"), "keep");
+        if (!OperatingSystem.IsWindows()) Directory.CreateSymbolicLink(At("alias"), source.DirectoryPath);
+        var removed = repo.Clean(new() { Delete = true, Directories = true, IncludeIgnored = true, ExpectedOrigin = source.DirectoryPath });
+        Assert.Equal(OperatingSystem.IsWindows() ? Array.Empty<GitPath>() : [new GitPath("alias")], removed);
+        Assert.Equal(nested.GitDirectory, Repository.Open(At("sub/repo")).GitDirectory);
+        Assert.Equal(bare.GitDirectory, Repository.Open(At("sub/bare")).GitDirectory);
+        Assert.Equal("keep", File.ReadAllText(At("module/local")));
+        Assert.Equal(source.TipId, Repository.Open(source.DirectoryPath).Resolve("HEAD").ToString());
+    }
+
+    [Fact]
+    public void RereadsOriginAndLeavesEveryPathIntactOnFailure()
+    {
+        using var source = new ReaderFixture(false, false);
+        var repo = Repository.Clone(source.DirectoryPath, Target);
+        Dirty();
+        GitCleanOptions options = new() { Delete = true, Directories = true, IncludeIgnored = true, ExpectedOrigin = source.DirectoryPath };
+        var original = repo.Clean(new() { Directories = true, IncludeIgnored = true });
+        Assert.Throws<InvalidOperationException>(() => repo.Clean(new() { Delete = true }));
+        Assert.Throws<OperationCanceledException>(() => repo.Clean(options, new(true)));
+        File.WriteAllText(At(".git/index.lock"), "busy");
+        Assert.Throws<GitLockException>(() => repo.Clean(options));
+        Assert.Equal("busy", File.ReadAllText(At(".git/index.lock")));
+        File.Delete(At(".git/index.lock"));
+        Repository.Open(Target).SetRemoteUrls("origin", ["file:///other"]);
+        Assert.Throws<InvalidOperationException>(() => repo.Clean(options));
+        Assert.Equal(original, repo.Clean(new() { Directories = true, IncludeIgnored = true }));
+        Assert.False(File.Exists(At(".git/config.lock")));
+    }
+
+    [GitTheory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task SelectionMatchesGit(bool directories, bool ignored)
+    {
+        using var source = new ReaderFixture(false, false);
+        var repo = Repository.Clone(source.DirectoryPath, Target);
+        Dirty();
+        var expected = repo.Clean(new() { Directories = directories, IncludeIgnored = ignored });
+        string[] files = Directory.GetFiles(Target, "*", SearchOption.AllDirectories)
+            .Where(s => !s.StartsWith(At(".git") + Path.DirectorySeparatorChar, StringComparison.Ordinal)).ToArray();
+        await GitCli.RunAsync(Target, "clean", ignored ? "-dfx" : directories ? "-df" : "-f");
+        foreach (string file in files)
+        {
+            var name = new GitPath(Path.GetRelativePath(Target, file).Replace(Path.DirectorySeparatorChar, '/'));
+            Assert.Equal(expected.Contains(name), !File.Exists(file));
+        }
+    }
+}

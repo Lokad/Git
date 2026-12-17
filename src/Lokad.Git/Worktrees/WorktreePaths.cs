@@ -2,6 +2,8 @@ using System.Text;
 
 namespace Lokad.Git;
 
+internal enum DiskKind { Missing, File, Directory, Link }
+
 // Keep filesystem rules out of the byte-oriented tree and index readers.
 internal sealed class WorktreePaths
 {
@@ -33,6 +35,39 @@ internal sealed class WorktreePaths
     }
 
     internal string Full(string path) => Path.Combine(Root, path.Replace('/', Path.DirectorySeparatorChar));
+
+    internal DiskKind Kind(string name)
+    {
+        FileAttributes attributes;
+        try { attributes = File.GetAttributes(Full(name)); }
+        catch (FileNotFoundException) { return DiskKind.Missing; }
+        catch (DirectoryNotFoundException) { return DiskKind.Missing; }
+        if ((attributes & FileAttributes.ReparsePoint) != 0) return DiskKind.Link;
+        return (attributes & FileAttributes.Directory) != 0 ? DiskKind.Directory : DiskKind.File;
+    }
+
+    internal bool Nested(string directory) => Kind(directory + "/.git") != DiskKind.Missing ||
+        Kind(directory + "/HEAD") == DiskKind.File && Kind(directory + "/objects") == DiskKind.Directory &&
+        Kind(directory + "/refs") == DiskKind.Directory;
+
+    internal void CheckParents(string name)
+    {
+        for (int end = name.IndexOf('/'); end > 0; end = name.IndexOf('/', end + 1))
+        {
+            string parent = name[..end];
+            if (Kind(parent) != DiskKind.Directory || Nested(parent))
+                throw new IOException("Unsafe or missing working directory.");
+        }
+    }
+
+    internal void Delete(string name, DiskKind kind)
+    {
+        string path = Full(name);
+        if (kind == DiskKind.Directory || kind == DiskKind.Link && OperatingSystem.IsWindows() &&
+            (File.GetAttributes(path) & FileAttributes.Directory) != 0)
+            Directory.Delete(path);
+        else File.Delete(path);
+    }
 
     internal Dictionary<string, GitTreeEntry> Validate(IEnumerable<GitTreeEntry> files, CancellationToken token)
     {
