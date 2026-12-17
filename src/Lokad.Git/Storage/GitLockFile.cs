@@ -16,10 +16,10 @@ internal sealed class GitLockFile : IDisposable
     private bool _owned;
     private bool _prepared;
 
-    internal GitLockFile(string destination, bool preservePermissions = false)
+    internal GitLockFile(string destination, bool preservePermissions = false, string? temporary = null)
     {
         _destination = destination;
-        _path = destination + ".lock";
+        _path = (temporary ?? destination) + ".lock";
         try
         {
             if (preservePermissions && !OperatingSystem.IsWindows())
@@ -44,10 +44,10 @@ internal sealed class GitLockFile : IDisposable
     internal Stream Content => _stream;
     internal string Path => _path;
 
-    internal void Prepare()
+    internal void Prepare(bool durable = true)
     {
         if (_prepared) return;
-        _stream.Flush(flushToDisk: true);
+        if (durable) _stream.Flush(flushToDisk: true);
         _stream.Dispose();
         _prepared = true;
     }
