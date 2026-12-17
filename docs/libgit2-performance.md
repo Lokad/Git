@@ -192,6 +192,12 @@ Allocation is measured on the calling thread in the first process.
 | `fetch-first` | 21.37 | 21.41 | 243,856 |
 | `fetch-noop` | 0.59 | 0.58 | 142,568 |
 | `fetch-incremental` | 15.36 | 15.10 | 238,032 |
+| `status-clean-64` | 1.05 | 1.05 | 191,816 |
+| `status-dirty-64` | 1.04 | 1.06 | 193,264 |
+| `status-clean-4096` | 54.51 | 54.37 | 10,048,320 |
+| `status-dirty-4096` | 54.61 | 54.14 | 10,049,768 |
+| `stage-all` | 13.66 | 13.98 | 238,936 |
+| `commit-tracked` | 30.58 | 30.59 | 539,040 |
 
 The clones copy three commits into a new pack. The checkout sizes count
 tracked files, with one content or executable-bit change every 100 paths.
@@ -210,6 +216,11 @@ p99. Median allocation was 3,664 B. The process held 56 handles at both
 endpoints. Its live managed heap after collection grew from 400,016 B to
 606,032 B, including the fixture and caches. Every read returned the old
 or new commit and every post-fetch check returned the new one.
+
+Status reads every tracked file. The dirty tree has one edit, one deletion
+and one untracked file. In the 64-file fixture, staging includes all three
+changes and committing tracked files includes the first two. Reset runs
+outside the timer. Use `--large --samples 11 --filter 'status-*,stage-all,commit-tracked'`.
 
 ### Optional Git indexes
 
