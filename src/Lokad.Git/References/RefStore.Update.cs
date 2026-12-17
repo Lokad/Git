@@ -15,7 +15,8 @@ internal sealed partial class RefStore
     }
 
     internal void StageUpdates(ReferenceFiles transaction, Repository repo, IReadOnlyList<GitReferenceUpdate> changes,
-        GitIdentity? actor, string message, CancellationToken token, IReadOnlySet<ObjectId>? boundaries = null)
+        GitIdentity? actor, string message, CancellationToken token, IReadOnlySet<ObjectId>? boundaries = null,
+        (string From, string To)? rename = null)
     {
         token.ThrowIfCancellationRequested();
         string? logSuffix = actor == null ? null : ReflogSuffix(actor, message);
@@ -78,7 +79,12 @@ internal sealed partial class RefStore
                 && targets[id] != GitObjectKind.Commit)
                 throw new InvalidOperationException("Branches and HEAD must point to commits.");
             bool deleting = updates.TryGetValue(name, out var update) && update.Value == null;
-            if (logSuffix != null) StageLog(transaction, name, value.Old, value.New, deleting, logSuffix, token);
+            if (logSuffix != null)
+            {
+                string? previous = rename is { } move && move.To == name ? move.From : null;
+                StageLog(transaction, name, previous == null ? value.Old : value.New, value.New,
+                    deleting, logSuffix, token, previous);
+            }
         }
 
         // As with git update-ref, new loose values shadow packed entries.
@@ -204,7 +210,7 @@ internal sealed partial class RefStore
     }
 
     private void StageLog(ReferenceFiles transaction, string name, ObjectId? oldId, ObjectId? newId,
-        bool deleting, string suffix, CancellationToken token)
+        bool deleting, string suffix, CancellationToken token, string? previous)
     {
         var setting = _layout.Configuration.LastOrDefault(e =>
             e is { Section: "core", Subsection: null, Name: "logallrefupdates" });
@@ -213,7 +219,7 @@ internal sealed partial class RefStore
         bool create = always || auto && (name == "HEAD" || name.StartsWith("refs/heads/", StringComparison.Ordinal)
             || name.StartsWith("refs/remotes/", StringComparison.Ordinal) || name.StartsWith("refs/notes/", StringComparison.Ordinal));
         var root = new RefName(name).IsPrivate ? _layout.GitDirectory : _layout.CommonDirectory;
-        if ((!create || deleting) && !File.Exists(Path.Combine(root, "logs", name))) return;
+        if ((!create || deleting) && !File.Exists(Path.Combine(root, "logs", previous ?? name))) return;
         var path = Destination(name, log: true);
         transaction.Reserve(path);
         if (deleting)
@@ -222,11 +228,17 @@ internal sealed partial class RefStore
             return;
         }
         if (oldId == null && newId == null) return;
+        string source = previous == null ? path : Destination(previous, log: true);
+        if (previous != null)
+        {
+            transaction.Reserve(source);
+            if (File.Exists(path)) throw new IOException("Destination reflog already exists.");
+        }
         string zero = new('0', _layout.Format.ByteLength() * 2);
         var line = StrictUtf8.GetBytes($"{oldId?.ToString() ?? zero} {newId?.ToString() ?? zero} {suffix}");
         transaction.Stage(path, stream =>
         {
-            if (File.Exists(path)) ReferenceFiles.Copy(path, stream, token);
+            if (File.Exists(source)) ReferenceFiles.Copy(source, stream, token);
             stream.Write(line);
         }, token);
     }

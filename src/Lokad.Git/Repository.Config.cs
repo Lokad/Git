@@ -34,6 +34,6 @@ public sealed partial class Repository
         file.Content.Write(edit.Encode());
         file.Prepare();
         var next = _layout.PreviewConfig(file.Path);
-        _layout.PublishConfig(file, next);
+        _layout.PublishConfig(() => file.Commit(overwrite: true), next);
     }
 }

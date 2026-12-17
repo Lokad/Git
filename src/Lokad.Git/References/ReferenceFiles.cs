@@ -13,6 +13,9 @@ internal sealed class ReferenceFiles(Action<ReferenceWriteStep, string>? before 
 
     private sealed record Change(string Path, bool Existed, GitLockFile Backup, GitLockFile? Replacement);
 
+    internal string StagedPath(string path) => _changes.Single(c => c.Path == path).Replacement?.Path ??
+        throw new InvalidOperationException("No staged file.");
+
     internal void Reserve(string path)
     {
         if (_locks.ContainsKey(path)) return;

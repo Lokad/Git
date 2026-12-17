@@ -65,13 +65,13 @@ internal sealed class RepositoryLayout
         return next;
     }
 
-    internal void PublishConfig(GitLockFile file, RepositoryLayout next)
+    internal void PublishConfig(Action publish, RepositoryLayout next)
     {
         // A second writer can acquire config.lock immediately after the
         // rename. Keep the two in-process snapshots in publication order.
         lock (this)
         {
-            file.Commit(overwrite: true);
+            publish();
             _configuration = next.Configuration;
         }
     }
