@@ -39,6 +39,53 @@ public sealed class SmallObjectTests
     }
 
     [Fact]
+    public void CommitBatchesMatchFrameworkAcrossPaddingBoundariesAndPartialBatches()
+    {
+        var random = new Random(4871);
+        var batch = new CommitBatch();
+        var sizes = Enumerable.Range(0, 360).ToArray();
+        random.Shuffle(sizes);
+        foreach (var size in sizes)
+        {
+            var bytes = new byte[size];
+            random.NextBytes(bytes);
+            batch.Add(CommitId(bytes), bytes);
+            // The input is shared scratch in a walk.
+            Array.Fill(bytes, (byte)0xff);
+            if (size % 19 == 0) batch.Flush();
+        }
+        batch.Flush();
+    }
+
+    [Fact]
+    public void CommitBatchChecksEveryLaneAndTheLastPartialBatch()
+    {
+        for (int count = 1; count <= 8; count++)
+        for (int corrupt = 0; corrupt < count; corrupt++)
+            Assert.Throws<InvalidDataException>(() => Check(count, corrupt));
+
+        static void Check(int count, int corrupt)
+        {
+            int[] lengths = [46, 300, 109, 110, 45, 237, 238, 173];
+            var batch = new CommitBatch();
+            for (int i = 0; i < count; i++)
+            {
+                var bytes = new byte[lengths[i]];
+                var id = CommitId(bytes);
+                if (i == corrupt) bytes[^1] ^= 1;
+                batch.Add(id, bytes);
+            }
+            batch.Flush();
+        }
+    }
+
+    private static ObjectId CommitId(byte[] bytes)
+    {
+        var header = Encoding.ASCII.GetBytes(FormattableString.Invariant($"commit {bytes.Length}\0"));
+        return new ObjectId(SHA1.HashData((byte[])[.. header, .. bytes]));
+    }
+
+    [Fact]
     public void SingleBlockDigestMatchesFrameworkAtEveryLength()
     {
         var random = new Random(733);

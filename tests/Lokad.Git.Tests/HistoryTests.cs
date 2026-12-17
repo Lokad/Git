@@ -1,3 +1,4 @@
+using System.IO.Compression;
 using System.Text;
 using Lokad.Git.Fixtures;
 
@@ -302,6 +303,55 @@ public sealed class HistoryTests
         var right = ObjectId.Parse(fixture.TipId);
         var error = Assert.Throws<InvalidDataException>(() => repo.WalkRange(left, right).First());
         Assert.Contains("hash mismatch", error.Message);
+
+        // A shallow boundary must not mask a pending hash failure.
+        File.WriteAllText(Path.Combine(fixture.DirectoryPath, "shallow"), root.Id + "\n");
+        var shallow = Repository.Open(fixture.DirectoryPath);
+        Assert.Throws<InvalidDataException>(() => shallow.WalkRange(left, right).First());
+    }
+
+    [Theory]
+    [InlineData("valid")]
+    [InlineData("short")]
+    [InlineData("long")]
+    [InlineData("truncated")]
+    [InlineData("checksum")]
+    [InlineData("trailing")]
+    public void ExcludedAncestryRequiresOneCompleteZlibStream(string variant)
+    {
+        using var fixture = new ReaderFixture(false, false);
+        var rows = fixture.Objects.Where(o => o.Type == "commit").ToArray();
+        var objects = Path.Combine(fixture.DirectoryPath, "objects");
+        PackFixture.Write(Path.Combine(objects, "pack"), false, rows, (file, i) =>
+        {
+            var (id, _, bytes) = rows[i];
+            if (id != fixture.FirstCommitId)
+            {
+                PackFixture.WriteEntry(file, 1, bytes);
+                return;
+            }
+
+            // Stored blocks always take the framework inflater path.
+            using var buffer = new MemoryStream();
+            using (var stream = new ZLibStream(buffer, CompressionLevel.NoCompression, leaveOpen: true))
+                stream.Write(bytes);
+            var encoded = buffer.ToArray();
+            if (variant == "truncated") encoded = encoded[..^1];
+            if (variant == "checksum") encoded[^1] ^= 1;
+            if (variant == "trailing") encoded = [.. encoded, 0];
+            int length = bytes.Length + (variant switch { "short" => -1, "long" => 1, _ => 0 });
+            Assert.InRange(length, 16, 2047);
+            file.WriteByte((byte)(0x90 | (length & 15)));
+            file.WriteByte((byte)(length >> 4));
+            file.Write(encoded);
+        });
+        foreach (var (id, _, _) in rows)
+            File.Delete(Path.Combine(objects, id[..2], id[2..]));
+        var repo = Repository.Open(fixture.DirectoryPath);
+        var right = ObjectId.Parse(fixture.TipId);
+        var range = repo.WalkRange(ObjectId.Parse(fixture.TaggedCommitId), right);
+        if (variant == "valid") Assert.Equal(right, range.Single().Id);
+        else Assert.Throws<InvalidDataException>(() => range.First());
     }
 
     [Theory]

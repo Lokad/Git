@@ -132,6 +132,10 @@ public sealed partial class Repository
         BitArray? excluded = null;
         var pending = new Stack<ObjectId>();
         Span<byte> scratch = stackalloc byte[GitObject.BufferedLimit];
+        // Parent IDs decoded ahead of verification stay local to this
+        // search in the open pack. Check the batch before reading other
+        // storage, reporting a boundary or traversing the visible side.
+        scoped CommitBatch batch = new();
         pending.Push(left);
         while (pending.TryPop(out var id))
         {
@@ -147,8 +151,9 @@ public sealed partial class Repository
             {
                 foreach (var parent in cached.ParentIds) pending.Push(parent);
             }
-            else if (!cursor.TryReadAncestry(id, scratch, pending, primary, ordinal))
+            else if (!cursor.TryReadAncestry(id, scratch, pending, primary, ordinal, ref batch))
             {
+                batch.Flush();
                 using var obj = ReadObject(id, token, cursor);
                 var bytes = Metadata(obj, GitObjectKind.Commit, token);
                 GitCommit.ReadAncestry(bytes, Format, pending);
@@ -165,9 +170,14 @@ public sealed partial class Repository
                     }
                 }
             }
-            if (boundaries.Contains(id)) throw new ShallowHistoryException(id);
+            if (boundaries.Contains(id))
+            {
+                batch.Flush();
+                throw new ShallowHistoryException(id);
+            }
         }
 
+        batch.Flush();
         var visible = new HashSet<ObjectId>(ObjectId.DigestComparer.Instance);
         pending.Push(right);
         while (pending.TryPop(out var id))

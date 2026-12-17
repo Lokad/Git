@@ -106,10 +106,10 @@ internal sealed class PackStore(string objectsDirectory, GitObjectFormat format,
         }
 
         // A range only needs the parents of excluded commits. Decode small
-        // whole entries into caller-owned scratch without creating streams.
-        // Fall back to the full reader for deltas and other zlib encodings.
+        // whole entries into caller-owned scratch without allocating a payload.
+        // Leave deltas and large entries to the full reader.
         internal bool TryReadAncestry(ObjectId id, Span<byte> scratch, Stack<ObjectId> pending,
-            PackIndex? known, int ordinal)
+            PackIndex? known, int ordinal, ref CommitBatch batch)
         {
             if (_active == null) return false;
             var (index, pack, _) = _active.Current;
@@ -122,12 +122,22 @@ internal sealed class PackStore(string objectsDirectory, GitObjectFormat format,
                 int first = ReadByte(pack);
                 if (((first >> 4) & 7) != (int)GitObjectKind.Commit) return false;
                 long length = ReadLength(pack, first);
-                if (length > scratch.Length) return false;
+                if (length >= scratch.Length) return false;
                 long size = index.GetEntry(offset, pack.Length).End - pack.Position;
                 if (size is <= 0 or > 16384) return false;
                 var bytes = scratch[..(int)length];
-                if (!FixedInflater.TryDecode(pack.Peek((int)size), bytes)) return false;
-                GitObject.VerifyPayload(id, GitObjectKind.Commit, bytes);
+                if (!FixedInflater.TryDecode(pack.Peek((int)size), bytes))
+                {
+                    using var source = new ZlibSource(pack, size);
+                    using var stream = new ZLibStream(source, CompressionMode.Decompress);
+                    // Probe one byte past the declared length to check the
+                    // complete stream, including its checksum and end.
+                    int limit = bytes.Length + 1;
+                    if (stream.ReadAtLeast(scratch[..limit], limit, throwOnEndOfStream: false) != bytes.Length)
+                        throw new InvalidDataException("Incorrect packed commit length.");
+                    source.EnsureConsumed();
+                }
+                batch.Add(id, bytes);
                 GitCommit.ReadAncestry(bytes, id.Format, pending);
                 return true;
             }
