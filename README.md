@@ -37,7 +37,8 @@ and bodies use UTF-8 for display. Use `GitPath.Bytes`, `RawMessage` and
 `EncodingName` when exact bytes or a different encoding matter.
 
 Each local operation runs on one thread. To use multiple cores, run
-independent reads in parallel on the same `Repository` instance.
+[independent reads in parallel](docs/libgit2-performance.md#scaling-reads-across-cores)
+on the same `Repository` instance.
 Network transfers use asynchronous I/O.
 
 `Repository` holds no open handles between operations. A history, tag or
