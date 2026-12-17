@@ -2,7 +2,7 @@ using System.Globalization;
 
 namespace Lokad.Git;
 
-/// <summary>A read-only repository. Configuration is captured at open. Ref lookups see subsequent updates.</summary>
+/// <summary>A local Git repository. Configuration is captured at open. Ref lookups see subsequent updates.</summary>
 /// <remarks>Each returned stream owns its snapshot. The repository retains no open file handles.</remarks>
 public sealed partial class Repository
 {

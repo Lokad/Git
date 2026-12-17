@@ -1,8 +1,8 @@
 # Lokad.Git
 
-Lokad.Git reads local Git repositories from C# on .NET 10 and .NET 11.
+Lokad.Git creates and reads local Git repositories from C# on .NET 10 and .NET 11.
 It uses only framework APIs and requires no Git installation or NuGet
-dependencies. The read-only API is under development.
+dependencies. The API is under development.
 
 ## Inspect a release without a checkout
 
@@ -65,6 +65,14 @@ Objects over 1 MiB use temporary files deleted on disposal. A delta may
 need space for both the base and result. Pass a cancellation token to
 interrupt long reads.
 
+## Create a repository
+
+`Repository.Init(path)` creates a working repository on an unborn `main`
+branch using SHA-1. Set `Bare`, `InitialBranch` and `Format` with
+`RepositoryInitOptions`. The metadata directory must be absent or empty.
+Existing working files stay in place. Initialization uses no templates,
+hooks or user configuration.
+
 ## Inspect tracking and remotes
 
 `FindUpstream()` looks up the current branch, including an unborn branch.
@@ -124,7 +132,7 @@ pairings can differ when several edited files compete.
 | Revisions | Files and packed refs, detached and symbolic HEAD, branch and remote names, lightweight and annotated tags, unique hex prefixes of at least four digits, `^`, `~`, `^{}` and typed peeling | Reftable, alternates, promisor remotes, replacement objects and grafts are unsupported. Packed refs and shallow metadata are limited to 32 MiB each. |
 | History | Bounded first-parent walks, full ancestry in time or topological order, ancestor tests, merge bases, two-dot and symmetric ranges, tag globs, merged tags and nearest tag | A fresh two-dot range in time order tracks reachable IDs. Topological and symmetric queries retain graph edges. Description considers ten candidates. Renamed annotations requiring a long description are unsupported. |
 | Trees | Point lookup, recursive file enumeration, executable bits, symlinks, gitlinks, raw blobs, text and diffs with optional rename detection | Symlinks and submodules are never followed. No copy detection, text hunks or diffstat yet. Limits are 64 MiB per metadata object or text read, 128 MiB of active tree data, 1,024 directory levels and 1 MiB per path. |
-| Platform | Both targets run in the Windows and Linux CI matrix | Development measurements use Linux x64. Writes, checkout, fetch, push and SSH remain future work. |
+| Platform | Both targets run in the Windows and Linux CI matrix | Development measurements use Linux x64. Checkout, fetch, push and SSH remain future work. |
 
 Missing revisions raise `KeyNotFoundException`. A missing named object raises
 `GitObjectNotFoundException`. Ambiguous references and prefixes raise
