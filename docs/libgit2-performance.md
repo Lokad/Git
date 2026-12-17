@@ -175,6 +175,28 @@ An additional size sweep timed opening a reader and copying the last
 The last size exceeds the dense reverse map's 16-bit ordinal limit.
 Each size ran in one process.
 
+### Local clone and checkout
+
+Each column reports the median of 11 checked operations on .NET 11 with
+SHA-1. The two processes used the same quiet VM and separate fixtures.
+Allocation is measured on the calling thread in the first process.
+
+| Workload | Lokad.Git ms | Repeat ms | Lokad.Git B |
+| --- | ---: | ---: | ---: |
+| `clone-bare` | 36.67 | 36.10 | 208,216 |
+| `clone-working` | 61.29 | 59.01 | 348,920 |
+| `checkout-64` | 15.34 | 13.97 | 347,408 |
+| `checkout-4096` | 36.45 | 36.38 | 18,581,912 |
+| `checkout-dirty` | 21.32 | 19.94 | 348,320 |
+| `write-refs` | 20.97 | 19.86 | 98,944 |
+
+The clones copy three commits into a new pack. The checkout sizes count
+tracked files, with one content or executable-bit change every 100 paths.
+Dirty reuse resets a tracked edit, removes an ignored build directory and
+checks out the other commit. The ref update changes two refs and writes
+three reflogs. These operations include verification and disk flushes.
+Run the managed scenarios with `--large --samples 11 --filter 'write-*,clone-*,checkout-*'`.
+
 ### Optional Git indexes
 
 Git 2.43 read a 5,000-commit range in 11.96 and 11.92 ms with plain
