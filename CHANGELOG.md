@@ -19,5 +19,6 @@
 - Publish conditional reference updates, including symbolic refs, packed deletions and worktree reflogs.
 - Resolve revisions, upstreams and tags, inspect commits and read effective fetch URLs.
 - Stream files and compare trees by raw path with optional exact or similarity-based rename detection.
+- Compare text hunks, flag whitespace issues and summarize text and binary changes.
 - Walk history, query ranges and merge bases, and select reachable tags.
 - Add offline fixtures, optional Git comparisons, reader benchmarks and package consumer checks.

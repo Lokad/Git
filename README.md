@@ -310,6 +310,18 @@ as Git does. LibGit2Sharp 0.31.0 paired `a` with `folder/b` on this fixture.
 All three returned the same destination order. Similarity scores and
 pairings can differ when several edited files compete.
 
+`Diff(oldId, newId, options)` uses the same path and rename selection as
+`Compare` and reads the content to produce text hunks. `DiffStaged()` and
+`DiffUnstaged()` compare resolved index entries with HEAD and disk.
+Each line retains its original bytes, including any newline. Added lines
+flag trailing whitespace, spaces before indentation tabs and blank lines
+at EOF. Use `GitDiffStat.Summarize(patches)` for totals across files.
+The built-in comparison treats a NUL in the first 8,000 bytes as binary.
+It ignores external diff drivers and uses no text conversion for stored blobs.
+Limits are 64 MiB and one million lines per input, with a 4,096-edit search
+limit after matching the common prefix and suffix. Pure additions and
+deletions need no search.
+
 ## Repository support
 
 | Area | Available | Boundaries |
@@ -319,7 +331,7 @@ pairings can differ when several edited files compete.
 | Authoring | Status, staging, commits, amendments, branches, tags and resets | Worktree operations require safe UTF-8 paths, a full index and built-in conversions. Index writes use v2 and invalidate stat data. No signing, hooks or recursive submodule updates. |
 | Revisions | Files and packed refs, detached and symbolic HEAD, branch and remote names, lightweight and annotated tags, unique hex prefixes of at least four digits, `^`, `~`, `^{}` and typed peeling | Reftable, alternates, promisor remotes, replacement objects and grafts are unsupported. Packed refs and shallow metadata are limited to 32 MiB each. |
 | History | Bounded first-parent walks, full ancestry in time or topological order, ancestor tests, merge bases, two-dot and symmetric ranges, tag globs, merged tags and nearest tag | A fresh two-dot range in time order tracks reachable IDs. Topological and symmetric queries retain graph edges. Description considers ten candidates. Renamed annotations requiring a long description are unsupported. |
-| Trees | Point lookup, recursive file enumeration, executable bits, symlinks, gitlinks, raw blobs, text and diffs with optional rename detection | Symlinks and submodules are never followed. No copy detection, text hunks or diffstat yet. Limits are 64 MiB per metadata object or text read, 128 MiB of active tree data, 1,024 directory levels and 1 MiB per path. |
+| Trees | Point lookup, recursive file enumeration, executable bits, symlinks, gitlinks, raw blobs, text hunks, diffstat and optional rename detection | Symlinks and submodules are never followed. Copy detection is unsupported. Limits are 64 MiB per metadata object or text read, 128 MiB of active tree data, 1,024 directory levels and 1 MiB per path. |
 | Transfers | Local paths, file URLs, smart HTTPS and provider-backed SSH | Network interop is tested against isolated Git services on loopback. Fetch requires protocol v2. Push sends whole objects and requires complete source history. |
 | Platform | Both targets run in the Windows and Linux CI matrix | Development measurements use Linux x64. |
 

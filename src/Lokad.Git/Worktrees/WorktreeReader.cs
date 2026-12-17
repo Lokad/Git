@@ -5,7 +5,8 @@ namespace Lokad.Git;
 // Read the bytes Git would store, independent of stat cache timestamps.
 internal sealed class WorktreeReader(Repository repo, WorktreePaths paths, WorktreeAttributes attributes)
 {
-    internal GitTreeEntry? Read(string name, GitTreeEntry? previous, bool write, CancellationToken token)
+    internal GitTreeEntry? Read(string name, GitTreeEntry? previous, bool write, CancellationToken token,
+        Action<Stream>? inspect = null)
     {
         token.ThrowIfCancellationRequested();
         var kind = paths.Inspect(name);
@@ -50,6 +51,14 @@ internal sealed class WorktreeReader(Repository repo, WorktreePaths paths, Workt
         GitTreeEntry FileEntry(Stream content, GitFileMode fileMode)
         {
             var id = HashBlob(content, repo.Format, token);
+            if (inspect != null && id != previous?.Id)
+            {
+                content.Position = 0;
+                inspect(content);
+                content.Position = 0;
+                if (HashBlob(content, repo.Format, token) != id)
+                    throw new IOException("Working file changed during comparison.");
+            }
             if (write && id != previous?.Id)
             {
                 content.Position = 0;
