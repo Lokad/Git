@@ -1,6 +1,6 @@
 # Lokad.Git
 
-Lokad.Git creates and reads local Git repositories from C# on .NET 10 and .NET 11.
+Lokad.Git reads and writes local Git repositories from C# on .NET 10 and .NET 11.
 It uses only framework APIs and requires no Git installation or NuGet
 dependencies. The API is under development.
 
@@ -79,6 +79,30 @@ reject a mismatch. The writer verifies the compressed temporary file and
 checks the structure of trees, commits and tags before publishing. It
 leaves the input stream open. This low-level operation neither updates refs
 nor checks that referenced objects exist.
+
+## Publish refs
+
+Each `GitReferenceUpdate` names a full ref or `HEAD` and supplies its
+expected and replacement values. A null expected value requires absence.
+A null replacement deletes the ref. A symbolic value names its immediate
+target, so replacing `HEAD` directly can detach it.
+
+```csharp
+var actor = new GitIdentity("Ada", "ada@example.org", DateTimeOffset.UtcNow);
+var previous = repo.FindReference("refs/heads/release");
+repo.UpdateReferences([
+    new("refs/heads/release", previous?.Value, new(tip.Id)),
+    new("refs/tags/build", null, new(tip.Id))
+], actor, "publish build");
+```
+
+The batch takes Git locks, checks all expected values and verifies the
+objects reachable from new targets. Reflogs follow `core.logAllRefUpdates`.
+`GitLockException` signals a busy lock and `GitReferenceConflictException`
+signals a failed precondition. Cancellation stops at the first publication.
+Each file changes by rename. Other readers can observe intermediate states.
+An interrupted process can leave locks behind. If a rename fails, the writer
+attempts to restore the previous files and reports any rollback failures.
 
 ## Inspect tracking and remotes
 

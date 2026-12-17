@@ -1,6 +1,6 @@
 namespace Lokad.Git;
 
-internal sealed class RefStore
+internal sealed partial class RefStore
 {
     private const int MaxTableBytes = 32 * 1024 * 1024;
     private readonly PackedTable _table = new();

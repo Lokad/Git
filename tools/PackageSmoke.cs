@@ -17,6 +17,14 @@ foreach (bool sha256 in new[] { false, true })
         destination.FindRemote("origin")?.FetchUrls.Single() != "file:///updated" ||
         destination.WriteObject(GitObjectKind.Blob, ReaderFixture.FileContent).ToString() != fixture.BlobId)
         throw new InvalidOperationException("The packaged writer returned an unexpected result.");
+    foreach (var (hex, type, data) in fixture.Objects)
+        destination.WriteObject(Enum.Parse<GitObjectKind>(type, ignoreCase: true), data, ObjectId.Parse(hex));
+    var value = new GitReferenceValue(ObjectId.Parse(fixture.TipId));
+    destination.UpdateReferences([
+        new("refs/heads/trunk", null, value), new("refs/remotes/origin/trunk", null, value)
+    ], new GitIdentity("Ada", "ada@example.org", DateTimeOffset.FromUnixTimeSeconds(1700001100)), "initialize");
+    if (destination.ResolveCommit("HEAD") != value.Id || destination.ResolveCommit("@{u}") != value.Id)
+        throw new InvalidOperationException("The packaged reference transaction failed.");
     var repository = Repository.Open(fixture.DirectoryPath);
     Verify();
     fixture.Repack();

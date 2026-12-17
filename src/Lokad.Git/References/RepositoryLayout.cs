@@ -136,7 +136,7 @@ internal sealed class RepositoryLayout
     private static GitConfigEntry? Core(List<GitConfigEntry> config, string name) =>
         config.FindLast(e => e.Section == "core" && e.Subsection is null && e.Name == name);
 
-    private static bool Boolean(string? value) => value?.ToLowerInvariant() switch
+    internal static bool Boolean(string? value) => value?.ToLowerInvariant() switch
     {
         null or "true" or "yes" or "on" => true,
         "" or "false" or "no" or "off" => false,

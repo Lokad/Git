@@ -1,0 +1,65 @@
+namespace Lokad.Git;
+
+public sealed partial class Repository
+{
+    /// <summary>Checks all expected values under lock and publishes the batch with Git reflogs.
+    /// A null expected value requires absence. A null replacement deletes the named ref.
+    /// Cancellation is honored until publication starts.</summary>
+    /// <remarks>Each file changes by rename. Concurrent readers can observe different files
+    /// at different stages. A failed publication attempts to restore every changed file.</remarks>
+    public void UpdateReferences(IReadOnlyList<GitReferenceUpdate> updates, GitIdentity committer,
+        string message, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(updates);
+        ArgumentNullException.ThrowIfNull(committer);
+        ArgumentNullException.ThrowIfNull(message);
+        _refs.Update(this, updates, committer, message, cancellationToken);
+    }
+
+    // Validate the reachable object graph from current storage. A cached
+    // decoded commit must not hide a missing tree, parent or blob. Gitlinks
+    // belong to a different object store. Shallow commits still need trees.
+    internal Dictionary<ObjectId, GitObjectKind> VisitObjects(IEnumerable<ObjectId> roots,
+        IReadOnlySet<ObjectId> shallow, Action<GitObject>? visit, CancellationToken token)
+    {
+        var kinds = new Dictionary<ObjectId, GitObjectKind>(ObjectId.DigestComparer.Instance);
+        var pending = new Stack<(ObjectId Id, GitObjectKind? Expected)>();
+        foreach (var id in roots) pending.Push((id, null));
+        while (pending.TryPop(out var item))
+        {
+            token.ThrowIfCancellationRequested();
+            if (!kinds.TryGetValue(item.Id, out var kind))
+            {
+                using var obj = ReadObject(item.Id, token);
+                kind = obj.Kind;
+                kinds.Add(item.Id, kind);
+                switch (kind)
+                {
+                    case GitObjectKind.Commit:
+                        var commit = new GitCommit(item.Id, Metadata(obj, kind, token));
+                        if (!shallow.Contains(item.Id))
+                            foreach (var parent in commit.Parents) pending.Push((parent, GitObjectKind.Commit));
+                        pending.Push((commit.TreeId, GitObjectKind.Tree));
+                        break;
+                    case GitObjectKind.Tree:
+                        var tree = new GitTree(new TreeData(Metadata(obj, kind, token)), Format);
+                        while (tree.Next(token) is { } entry)
+                            if (entry.Mode != GitFileMode.GitLink) pending.Push((entry.Id, entry.Kind));
+                        break;
+                    case GitObjectKind.Tag:
+                        var tag = new GitTag(item.Id, Metadata(obj, kind, token));
+                        pending.Push((tag.TargetId, tag.TargetKind));
+                        break;
+                }
+                if (visit != null)
+                {
+                    obj.Content.Position = 0;
+                    visit(obj);
+                }
+            }
+            if (item.Expected.HasValue && item.Expected != kind)
+                throw new InvalidDataException("Object type disagrees with referring object.");
+        }
+        return kinds;
+    }
+}

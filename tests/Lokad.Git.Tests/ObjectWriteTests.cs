@@ -144,8 +144,13 @@ public sealed class ObjectWriteTests : IDisposable
         using var oracle = new ReaderFixture(sha256, false);
         var repo = Create(sha256);
         WriteGraph(repo, oracle);
-        await GitCli.RunAsync(Target, "update-ref", "refs/heads/main", oracle.TipId);
-        await GitCli.RunAsync(Target, "update-ref", "refs/tags/v1", oracle.TagId);
+        repo.UpdateReferences([
+            new("refs/heads/main", null, new(ObjectId.Parse(oracle.TipId))),
+            new("refs/tags/v1", null, new(ObjectId.Parse(oracle.TagId)))
+        ], new GitIdentity("Ada", "ada@example.org", DateTimeOffset.FromUnixTimeSeconds(1700001100)), "publish");
+        Assert.Equal(oracle.TipId + "\n", System.Text.Encoding.ASCII.GetString(await GitCli.RunAsync(Target, "rev-parse", "HEAD")));
+        Assert.Equal(oracle.TaggedCommitId + "\n",
+            System.Text.Encoding.ASCII.GetString(await GitCli.RunAsync(Target, "rev-parse", "v1^{commit}")));
         await GitCli.RunAsync(Target, "fsck", "--strict");
         foreach (var (hex, type, data) in oracle.Objects)
             Assert.Equal(data, await GitCli.RunAsync(Target, "cat-file", type, hex));
