@@ -72,8 +72,19 @@ public sealed class GitObject : IDisposable
 
     internal static GitObject VerifyBuffer(ObjectId id, GitObjectKind kind, ArraySegment<byte> payload)
     {
-        VerifyPayload(id, kind, payload.AsSpan());
-        return Buffered(id, kind, payload);
+        if (payload.Count <= BufferedLimit)
+        {
+            VerifyPayload(id, kind, payload.AsSpan());
+            return Buffered(id, kind, payload);
+        }
+
+        using var hash = IncrementalHash.CreateHash(id.Format.HashAlgorithm());
+        Span<byte> header = stackalloc byte[32];
+        int size = WriteHeader(header, kind, payload.Count);
+        hash.AppendData(header[..size]);
+        hash.AppendData(payload.AsSpan());
+        Span<byte> digest = stackalloc byte[32];
+        return Verified(id, kind, payload, digest[..hash.GetHashAndReset(digest)]);
     }
 
     internal static void VerifyPayload(ObjectId id, GitObjectKind kind, ReadOnlySpan<byte> bytes)
@@ -107,12 +118,13 @@ public sealed class GitObject : IDisposable
 
     // One delta chain has a single kind and hash algorithm. Equal-length
     // versions share a canonical header. Reuse a digest state only after
-    // comparing the entire saved prefix with the new reconstructed bytes.
+    // comparing the entire prefix with the immediately preceding verified
+    // version. Its private stream stays live until reconstruction completes.
     internal sealed class DeltaVerifier(GitObjectKind kind, GitObjectFormat format) : IDisposable
     {
         private IncrementalHash? _hash;
-        private byte[] _prefix = [];
-        private int _length;
+        private Stream? _verifiedBasis;
+        private int _prefixLength;
 
         // The current base must stay readable while the next version is
         // being reconstructed. Alternate two rentals for intermediate
@@ -139,24 +151,31 @@ public sealed class GitObject : IDisposable
             delta.ReadExactly(bytes);
             if (delta.ReadByte() != -1) throw new InvalidDataException("Trailing delta data.");
 
-            if (_hash is null || bytes.Length != _length || !bytes.StartsWith(_prefix))
+            int shared = length == basis.Length ? bytes.CommonPrefixLength(basis.GetBuffer()) : 0;
+            if (shared < 1024) return VerifyBuffer(id, kind, payload);
+            // A spill or a different encoding may have bypassed this verifier.
+            // Match the exact stream as pooled arrays can be reused.
+            if (_hash is null || basis != _verifiedBasis || shared < _prefixLength)
             {
-                int shared = bytes.Length == basis.Length ? bytes.CommonPrefixLength(basis.GetBuffer()) : 0;
-                if (shared < 1024) return VerifyBuffer(id, kind, payload);
                 _hash?.Dispose();
                 _hash = IncrementalHash.CreateHash(format.HashAlgorithm());
                 Span<byte> header = stackalloc byte[32];
                 int size = WriteHeader(header, kind, bytes.Length);
                 _hash.AppendData(header[..size]);
-                _prefix = bytes[..shared].ToArray();
-                _length = bytes.Length;
-                _hash.AppendData(_prefix);
+                _prefixLength = 0;
+            }
+            if (shared > _prefixLength)
+            {
+                _hash.AppendData(bytes[_prefixLength..shared]);
+                _prefixLength = shared;
             }
 
             using var hash = _hash.Clone();
-            hash.AppendData(bytes[_prefix.Length..]);
+            hash.AppendData(bytes[shared..]);
             Span<byte> digest = stackalloc byte[32];
-            return Verified(id, kind, payload, digest[..hash.GetHashAndReset(digest)]);
+            var result = Verified(id, kind, payload, digest[..hash.GetHashAndReset(digest)]);
+            _verifiedBasis = result.Content;
+            return result;
         }
 
         public void Dispose()
@@ -173,23 +192,13 @@ public sealed class GitObject : IDisposable
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (length < 0) throw new InvalidDataException("Negative object length.");
-        if (length <= BufferedLimit)
+        if (length <= Scratch.MemoryLimit)
             return VerifyBuffer(id, kind, ReadPayload(uncompressedContent, (int)length, cancellationToken, scratch));
 
         using var hash = IncrementalHash.CreateHash(id.Format.HashAlgorithm());
         Span<byte> header = stackalloc byte[32];
         int size = WriteHeader(header, kind, length);
         hash.AppendData(header[..size]);
-
-        if (length <= Scratch.MemoryLimit)
-        {
-            // Inflate directly into a private snapshot. Hash only after the
-            // length and final read have established that all bytes are set.
-            var bytes = ReadPayload(uncompressedContent, (int)length, cancellationToken, scratch);
-            hash.AppendData(bytes.AsSpan());
-            Span<byte> digest = stackalloc byte[32];
-            return Verified(id, kind, bytes, digest[..hash.GetHashAndReset(digest)]);
-        }
 
         Stream snapshot = Scratch.CreateFile();
         try

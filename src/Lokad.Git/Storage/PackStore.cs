@@ -306,9 +306,7 @@ internal sealed class PackStore(string objectsDirectory, GitObjectFormat format,
                     if (basis is null) return GitObject.VerifyBuffer(entry.Id, kind, bytes);
                     using var instructions = new MemoryStream(bytes, writable: false);
                     using var delta = new PackDeltaStream(basis, instructions, entry.Length, token);
-                    if (verifier is not null && basis is MemoryStream memory && delta.Length <= GitObject.BufferedLimit)
-                        return verifier.Read(entry.Id, memory, delta, intermediate);
-                    return GitObject.ReadVerified(entry.Id, kind, delta.Length, delta, token, intermediate ? verifier : null);
+                    return ReadDelta(delta);
                 }
             }
         }
@@ -316,8 +314,8 @@ internal sealed class PackStore(string objectsDirectory, GitObjectFormat format,
         using var source = new ZlibSource(pack, size);
         using var inflated = new ZLibStream(source, CompressionMode.Decompress);
         using var program = basis is null ? null : new PackDeltaStream(basis, inflated, entry.Length, token);
-        var result = GitObject.ReadVerified(entry.Id, kind, program?.Length ?? entry.Length,
-            (Stream?)program ?? inflated, token, intermediate ? verifier : null);
+        var result = program is null ? GitObject.ReadVerified(entry.Id, kind, entry.Length, inflated, token)
+            : ReadDelta(program);
         try
         {
             source.EnsureConsumed();
@@ -327,6 +325,13 @@ internal sealed class PackStore(string objectsDirectory, GitObjectFormat format,
         {
             result.Dispose();
             throw;
+        }
+
+        GitObject ReadDelta(PackDeltaStream delta)
+        {
+            if (verifier is not null && basis is MemoryStream memory && delta.Length <= Scratch.MemoryLimit)
+                return verifier.Read(entry.Id, memory, delta, intermediate);
+            return GitObject.ReadVerified(entry.Id, kind, delta.Length, delta, token, intermediate ? verifier : null);
         }
     }
 

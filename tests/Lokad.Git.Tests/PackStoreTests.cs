@@ -205,6 +205,50 @@ public sealed class PackStoreTests : IDisposable
     }
 
     [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void LargeDeltaPrefixCanGrowShrinkAndRestartWithoutSkippingVerification(bool sha256, bool corrupt)
+    {
+        int[] positions = [65535, 65535, 32768, 65535, 0, 65535, 65535];
+        var source = new byte[65536];
+        new Random(531).NextBytes(source);
+        var rows = new List<(string Id, string Type, byte[] Data)> { PackFixture.Blob(source, sha256) };
+        foreach (int position in positions)
+        {
+            var next = rows[^1].Data.ToArray();
+            next[position] ^= (byte)rows.Count;
+            rows.Add(PackFixture.Blob(next, sha256));
+        }
+        PackFixture.Write(Packs, sha256, rows, (file, i) =>
+        {
+            if (i == 0)
+            {
+                PackFixture.WriteEntry(file, 3, source);
+                return;
+            }
+            int position = positions[i - 1];
+            byte value = rows[i].Data[position];
+            // Version four overwrites the corrupt byte, so checking only
+            // the final ID would wrongly accept this chain.
+            if (i == 2 && corrupt) value ^= 64;
+            byte[] edit = position switch
+            {
+                0 => [1, value, 0xb1, 1, 255, 255],
+                32768 => [0xa0, 128, 1, value, 0xb3, 1, 128, 255, 127],
+                _ => [0xb0, 255, 255, 1, value]
+            };
+            PackFixture.WriteEntry(file, 7, [128, 128, 4, 128, 128, 4, .. edit],
+                Convert.FromHexString(rows[i - 1].Id));
+        });
+        var store = new PackStore(_objects.FullName, sha256 ? GitObjectFormat.Sha256 : GitObjectFormat.Sha1);
+        var tip = ObjectId.Parse(rows[^1].Id);
+        if (corrupt) Assert.Throws<InvalidDataException>(() => store.TryRead(tip, default));
+        else Verify(store, tip, rows[^1].Data);
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void PackWindowsSupportBothDirectionsAndShortFinalWindows(bool sha256)
