@@ -1,10 +1,10 @@
 # Reader performance against libgit2
 
-In **53 of 93 cases**, Lokad.Git was faster than libgit2 or within 10%
+In **54 of 97 cases**, Lokad.Git was faster than libgit2 or within 10%
 of its time in both runs. The results depend on the query. On a fresh repository
 with 10,000 commits and regular merges, walking the full history took
-23.6 ms with Lokad.Git and 24.5 ms with libgit2. Selecting the last 100
-by a two-dot range took 25.9 ms and 0.33 ms respectively. Lokad.Git
+23.2 ms with Lokad.Git and 24.8 ms with libgit2. Selecting the last 100
+by a two-dot range took 19.6 ms and 0.33 ms respectively. Lokad.Git
 checks the entire reachable graph for the first range.
 
 | Family | Met in both | Total | Cases over the limit |
@@ -14,8 +14,8 @@ checks the entire reachable graph for the first range.
 | References | 3 | 28 | All except the two known-ID reads and the miss on 10 names |
 | History | 4 | 7 | Both two-dot ranges and the topological walk |
 | Storage | 0 | 6 | Shuffled raw reads and absent IDs at 1, 8 and 64 packs |
-| Trees | 7 | 7 | None |
-| Blobs | 9 | 14 | Verified raw reads of all four delta chains and a fresh open of the mixed 32-delta chain |
+| Trees | 8 | 8 | None |
+| Blobs | 9 | 17 | Verified raw reads of all seven delta chains and a fresh open of the mixed 32-delta chain |
 
 The count gives each case equal weight. For example, 28 cases exercise
 reference lookups. The success rate depends on that selection and says
@@ -41,36 +41,40 @@ second run’s median ratio. The target is 1.10 or lower in each run.
 
 | Operation | Lokad.Git µs | libgit2 µs | Ratio | Middle nine | Repeat | Lokad.Git B |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Open loose repository | 17.051 | 29.671 | 0.581 | 0.566–0.588 | 0.583 | 6,400 |
-| Open packed repository | 23.742 | 29.148 | 0.814 | 0.805–0.816 | 0.817 | 8,152 |
-| Loose release, independent, warm | 34.285 | 35.323 | 0.971 | 0.963–0.977 | 0.972 | 10,280 |
-| Packed release, independent, warm | 32.530 | 21.662 | 1.502 | 1.495–1.510 | 1.501 | 9,288 |
-| Packed release, paired, warm | 21.290 | 21.767 | 0.980 | 0.977–0.987 | 0.986 | 7,424 |
-| Short branch, 10,000 refs, warm | 51.228 | 8.983 | 5.724 | 5.656–5.835 | 5.717 | 3,432 |
-| 1,000 commits, first-parent walk, warm | 28.380 | 28.480 | 0.996 | 0.985–1.006 | 0.975 | 344 |
-| 1,000 commits, first-parent walk, fresh | 1,696.103 | 2,159.814 | 0.783 | 0.777–0.792 | 0.783 | 1,276,527 |
-| Same IDs, Git level 1, fresh | 1,711.601 | 2,155.905 | 0.792 | 0.783–0.799 | 0.773 | 1,276,528 |
-| Same IDs, Git default without deltas, fresh | 3,538.121 | 3,270.270 | 1.084 | 1.068–1.103 | 1.079 | 1,596,537 |
-| Same IDs, Git default with delta search, fresh | 3,513.621 | 3,255.957 | 1.079 | 1.072–1.087 | 1.086 | 1,596,537 |
-| 10,000 commits with merges, fresh | 23,612.840 | 24,510.020 | 0.964 | 0.951–0.973 | 0.931 | 14,846,728 |
-| First 100 in time order, fresh | 1,132.273 | 23,650.580 | 0.048 | 0.048–0.048 | 0.032 | 1,490,772 |
-| Last 100 by two-dot range, fresh | 25,857.880 | 325.177 | 78.900 | 76.127–79.861 | 80.197 | 18,191,251 |
-| Full topological walk, fresh | 46,136.950 | 24,304.920 | 1.911 | 1.851–1.990 | 1.918 | 27,011,640 |
-| 64 raw reads across 64 packs, warm | 1,442.807 | 701.938 | 2.059 | 2.009–2.076 | 2.029 | 278,531 |
-| Absent ID in 64 packs, warm | 492.115 | 68.131 | 7.213 | 7.067–7.284 | 7.361 | 31,624 |
-| Path 32 directories deep, fresh | 109.692 | 106.820 | 1.026 | 1.022–1.042 | 1.030 | 171,420 |
-| Last of 10,000 files, fresh | 1,294.767 | 1,480.430 | 0.874 | 0.871–0.879 | 0.929 | 867,274 |
-| 3,000 shuffled paths, warm | 1,614.324 | 4,168,839.400 | <0.001 | <0.001 | <0.001 | 912,000 |
-| Equal roots, warm | 0.030 | 3,172.505 | <0.001 | <0.001 | <0.001 | 0 |
-| 100 scattered edits, warm | 1,199.630 | 3,202.382 | 0.375 | 0.374–0.378 | 0.384 | 21,528 |
-| 4 KiB packed blob, warm | 0.171 | 7.335 | 0.023 | 0.023–0.023 | 0.024 | 4,184 |
-| 4 KiB packed blob, fresh | 43.408 | 71.595 | 0.606 | 0.599–0.610 | 0.609 | 27,713 |
-| 8 MiB loose blob, warm | 19,752.033 | 22,627.440 | 0.873 | 0.866–0.878 | 0.881 | 10,160 |
-| 512 KiB text, verified, warm | 483.906 | 1,081.816 | 0.448 | 0.444–0.449 | 0.375 | 526,803 |
-| 512 KiB random bytes, verified, warm | 1,453.459 | 2,070.243 | 0.703 | 0.700–0.704 | 0.631 | 526,804 |
-| 64 MiB text, verified, warm | 85,529.600 | 170,693.200 | 0.500 | 0.499–0.503 | 0.496 | 2,992 |
-| 32 mixed deltas, fresh | 132.687 | 86.407 | 1.534 | 1.529–1.585 | 1.533 | 87,146 |
-| 8 mixed deltas, 256 KiB, verified, warm | 1,144.495 | 345.761 | 3.310 | 3.298–3.324 | 3.287 | 532,497 |
+| Open loose repository | 16.775 | 28.652 | 0.585 | 0.584–0.587 | 0.591 | 6,648 |
+| Open packed repository | 23.653 | 28.939 | 0.818 | 0.815–0.833 | 0.820 | 8,400 |
+| Loose release, independent, warm | 33.661 | 34.989 | 0.964 | 0.962–0.979 | 0.970 | 8,504 |
+| Packed release, independent, warm | 31.939 | 21.568 | 1.482 | 1.478–1.488 | 1.475 | 7,512 |
+| Packed release, paired, warm | 20.970 | 21.598 | 0.968 | 0.949–0.973 | 0.979 | 6,400 |
+| Short branch, 10,000 refs, warm | 50.665 | 8.787 | 5.778 | 5.747–5.970 | 5.691 | 2,528 |
+| 1,000 commits, first-parent walk, warm | 28.013 | 28.475 | 0.984 | 0.980–0.989 | 0.983 | 352 |
+| 1,000 commits, first-parent walk, fresh | 1,680.235 | 2,168.611 | 0.774 | 0.754–0.782 | 0.780 | 1,276,871 |
+| Same IDs, Git level 1, fresh | 1,662.300 | 2,161.161 | 0.775 | 0.765–0.783 | 0.781 | 1,276,871 |
+| Same IDs, Git default without deltas, fresh | 3,460.574 | 3,269.624 | 1.055 | 1.035–1.066 | 1.097 | 1,596,880 |
+| Same IDs, Git default with delta search, fresh | 3,446.600 | 3,264.576 | 1.054 | 1.049–1.062 | 1.097 | 1,596,878 |
+| 10,000 commits with merges, fresh | 23,210.980 | 24,776.280 | 0.931 | 0.921–0.952 | 0.931 | 14,847,072 |
+| First 100 in time order, fresh | 1,132.319 | 23,845.440 | 0.047 | 0.047–0.048 | 0.046 | 1,491,115 |
+| Last 100 by two-dot range, fresh | 19,640.067 | 326.094 | 60.047 | 59.515–60.512 | 61.099 | 9,836,429 |
+| Full topological walk, fresh | 47,617.000 | 24,789.280 | 1.927 | 1.874–1.969 | 2.198 | 27,011,984 |
+| 64 raw reads across 64 packs, warm | 1,419.050 | 691.081 | 2.053 | 2.029–2.079 | 2.072 | 279,555 |
+| Absent ID in 64 packs, warm | 235.777 | 64.563 | 3.650 | 3.581–3.697 | 3.605 | 38,288 |
+| Path 32 directories deep, fresh | 109.622 | 105.451 | 1.038 | 1.032–1.041 | 1.017 | 171,756 |
+| Last of 10,000 files, fresh | 1,286.273 | 1,484.231 | 0.867 | 0.861–0.871 | 0.910 | 867,576 |
+| 3,000 shuffled paths, warm | 1,607.261 | 4,175,313.900 | <0.001 | <0.001 | <0.001 | 912,000 |
+| Equal roots, warm | 0.051 | 3,178.834 | <0.001 | <0.001 | <0.001 | 0 |
+| 100 scattered edits, warm | 1,233.844 | 3,337.717 | 0.373 | 0.370–0.378 | 0.385 | 22,328 |
+| Whole tree, 12,500 changes, both modes and IDs, warm | 2,003.237 | 3,877.474 | 0.517 | 0.510–0.519 | 0.493 | 2,700,728 |
+| 4 KiB packed blob, warm | 0.175 | 7.240 | 0.024 | 0.024–0.024 | 0.024 | 4,184 |
+| 4 KiB packed blob, fresh | 42.995 | 70.835 | 0.607 | 0.605–0.610 | 0.609 | 28,049 |
+| 8 MiB loose blob, warm | 19,744.817 | 22,716.260 | 0.869 | 0.853–0.873 | 0.875 | 10,168 |
+| 512 KiB text, verified, warm | 452.956 | 1,081.446 | 0.418 | 0.416–0.420 | 0.353 | 526,818 |
+| 512 KiB random bytes, verified, warm | 1,322.284 | 2,071.852 | 0.638 | 0.628–0.640 | 0.631 | 526,818 |
+| 64 MiB text, verified, warm | 85,668.000 | 171,106.200 | 0.501 | 0.498–0.507 | 0.499 | 3,008 |
+| 32 mixed deltas, fresh | 133.068 | 86.781 | 1.532 | 1.525–1.544 | 1.520 | 87,482 |
+| 8 mixed deltas, 256 KiB, verified, warm | 1,145.577 | 345.452 | 3.317 | 3.311–3.330 | 3.279 | 532,513 |
+| 50 mixed deltas, 256 KiB text, verified, warm | 6,009.015 | 346.854 | 17.331 | 17.256–17.353 | 17.285 | 563,390 |
+| 50 mixed deltas, 256 KiB binary, verified, warm | 6,469.737 | 348.487 | 18.556 | 18.522–18.780 | 18.521 | 563,175 |
+| 8 mixed deltas, 2 MiB, verified, warm | 13,646.078 | 4,698.124 | 2.903 | 2.897–2.911 | 2.244 | 38,056 |
 
 The release check resolves an annotated tag and a branch, reads both
 commits, copies a file, compares changed paths and walks first parents.
@@ -90,7 +94,15 @@ up to 64 KiB. The verified rows use `ReadObject`, which reads current
 storage and checks each intermediate delta version. The native reader
 uses `git_odb_read` with libgit2's normal cache. For payloads over 1 MiB,
 Lokad.Git stores the snapshot in a temporary file. The allocation column
-excludes that file and the reusable output buffer.
+excludes that file and the reusable output buffer. The 64 MiB verified
+copy delivered 747 MiB/s with Lokad.Git and 374 MiB/s with libgit2.
+At depth 50 the output was about 256 KiB, but verification covered all
+51 versions. The binary workload edits byte zero on every version.
+
+The full replacement changes all 10,000 entries. Both readers copied
+660,000 bytes of ordered paths, modes and IDs across 12,500 changes.
+The mix includes content changes, executable bits, transitions from
+files to symlinks, deletions and additions. Rename detection is off.
 
 ## What happens when a release moves
 
@@ -105,25 +117,80 @@ version, start of the run and caller cache size on every request.
 
 | Requests per pass | Lokad.Git µs | libgit2 µs | Ratio | Middle nine | Repeat | Lokad.Git B/request |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| First report, 1 | 24,276 | 246 | 95.28 | 86.64–119.17 | 95.85 | 18,121,072 |
-| Later updates, 7 | 211 | 189 | 1.106 | 1.077–1.171 | 1.178 | 62,866 |
-| Unchanged tips, 56 | 91.6 | 107.4 | 0.851 | 0.834–0.872 | 0.858 | 22,020 |
-| All updates including first, 8 | 3,220 | 197 | 16.52 | 15.18–18.26 | 16.92 | 2,320,142 |
+| First report, 1 | 20,069.6 | 240.6 | 84.371 | 80.900–90.352 | 84.614 | 9,776,968 |
+| Later updates, 7 | 200.7 | 185.3 | 1.110 | 1.041–1.154 | 1.086 | 63,198 |
+| Unchanged tips, 56 | 92.4 | 107.5 | 0.861 | 0.838–0.874 | 0.857 | 20,200 |
+| All updates including first, 8 | 2,692.3 | 191.6 | 14.137 | 13.439–14.924 | 13.951 | 1,277,447 |
 
 The first request pays for checking the complete ancestry of 10,000
 commits. A prior verified tip lets Lokad.Git skip older history when all paths
 from both endpoints reach it. A side branch that forked earlier can force
-a full traversal. A diagnostic build counted 10,018 objects read on the
-first request, 13 on the next update and zero on an unchanged request.
+a full traversal.
 
 Each row uses the median of 11 pass means. Ratios compare matching groups
 within each pass. The repeat reversed which caller ran first. A held-out
-seed (731204) gave later-update ratios of 1.063 and 1.075. The default seed
-(1729) missed 1.10 twice, so performance on updates is sensitive to input.
-The first request missed by a wide margin on both seeds. With default
-runtime settings in a separate held-out run, .NET 11 took 46.1 ms for the
-first request and 275 µs for later updates. With the same settings .NET 10
-took 46.8 ms and 278 µs. These are single-run checks.
+seed (731204) gave later-update ratios of 1.092 and 1.034. The default
+seed (1729) split across the 1.10 threshold. A third process gave 1.062,
+so updates remain close to the limit. The first request missed by a
+wide margin on both seeds.
+
+With default runtime settings and the held-out seed, .NET 11 took 40.1 ms
+for the first request and averaged 259 µs across the seven later updates.
+.NET 10 took 37.3 ms and 255 µs. Each runtime ran this sequence once.
+
+## Additional managed workloads
+
+These are separate .NET 11 SHA-1 measurements on the same VM. Each
+column of times gives the median of 11 checked requests in one process.
+The [scenario runner](../benchmarks/Lokad.Git.Workloads/README.md)
+also verified these inputs on .NET 10 and with SHA-256. The allocation
+column gives bytes on the calling thread in the first run.
+
+| Request | Lokad.Git µs | Repeat µs | Lokad.Git B |
+| --- | ---: | ---: | ---: |
+| 128 files, path-only diff | 51.7 | 55.8 | 58,680 |
+| Same files, exact renames | 131.3 | 132.2 | 160,392 |
+| Same files, similarity at 50% | 513.5 | 556.5 | 269,368 |
+| Unique four-digit prefix | 51.4 | 55.8 | 8,456 |
+| Ambiguous four-digit prefix, including exception | 37.9 | 39.3 | 6,992 |
+| Short name, 10,000 stable packed refs | 42.2 | 46.0 | 2,528 |
+| Same lookup after replacing one ID | 404.3 | 416.0 | 1,035,768 |
+| 256 shuffled raw reads, 256 packs | 6,311.7 | 6,370.5 | 1,118,208 |
+| Absent ID in those packs | 937.4 | 939.9 | 147,344 |
+| Initialize a bare repository | 9,472.4 | 9,503.5 | 21,640 |
+| Initialize a working repository | 9,481.0 | 9,330.6 | 22,528 |
+| Write a new 4 KiB blob | 3,965.7 | 3,857.5 | 6,680 |
+| Write a new 2 MiB blob | 34,325.1 | 33,997.7 | 6,680 |
+| Replace two remote URLs | 3,707.5 | 3,779.5 | 22,800 |
+
+The move fixture contains 64 exact moves, 32 edited moves and 32
+replacements. The similarity pass scores 4,096 pairs. Ref publication
+happens outside the lookup timings and preserves length and timestamp.
+The write rows include flushing to disk. A 2 MiB high-entropy blob
+delivered 58 MiB/s including compression, readback and ID verification.
+
+An additional size sweep timed opening a reader and copying the last
+32-byte blob. At 65,534, 65,535 and 65,536 entries the medians were
+1.86, 1.10 and 4.23 ms for SHA-1 and 2.53, 2.51 and 4.79 ms for SHA-256.
+The last size exceeds the dense reverse map's 16-bit ordinal limit.
+Each size ran in one process.
+
+### Optional Git indexes
+
+Git 2.43 read a 5,000-commit range in 11.96 and 11.92 ms with plain
+packs and in 5.13 and 5.26 ms with a two-layer commit graph. For a
+100-commit range, plain packs, stale, split and complete graphs all
+took 1.2–1.4 ms including process startup. A Git batch across 256
+packs took 10.19 and 9.94 ms with individual indexes and 11.18 and
+11.47 ms with a multi-pack-index. Batch times include startup, output
+collection and a final probe for an absent object.
+
+Lokad.Git uses the underlying objects and individual pack indexes in
+each layout. A graph cannot establish that all excluded commits are
+present and valid. The tests check that case and discovery of a new
+pack after publication of a multi-pack-index. These process timings
+measure Git's sensitivity to layout. The paired comparison above uses
+libgit2 in process.
 
 ## Public repositories
 
@@ -160,8 +227,10 @@ bytes of the four largest distinct blobs up to 8 MiB each at the tip,
 
 - A warm reference lookup compares the current packed-ref bytes on a
   newly opened handle. This detects same-size updates with preserved
-  timestamps. A changed table requires a full parse. On 100,000 refs,
-  a remote lookup took 400 µs for SHA-1 and 591 µs for SHA-256 on .NET 11.
+  timestamps. If only direct IDs changed, the reader reuses verified
+  names and copies the lookup table. Other edits require a full parse.
+  On 100,000 refs, a remote lookup took 400 µs for SHA-1 and 591 µs for
+  SHA-256 on .NET 11.
 - A 10,000-commit walk checked one pack index. The 64 shuffled raw reads
   across 64 packs checked 64 indexes. A miss searches the pack directory.
 - The 3,000-path sequence exceeds the 2,048-entry path cache. A bounded
@@ -175,7 +244,7 @@ bytes of the four largest distinct blobs up to 8 MiB each at the tip,
 
 ## Scope and reproduction
 
-On 16 December 2026 we used Release builds on an Ubuntu 24.04 x64 VM
+On 16–17 December 2026 we used Release builds on an Ubuntu 24.04 x64 VM
 with four AMD EPYC 9V45 vCPUs, 16 GB of RAM and ext4 storage. The
 [paired suite](../benchmarks/libgit2/README.md) ran on CPU 2 under the
 VM's benchmark locks. The CPU set for workers was 0–3. The controlled
@@ -186,7 +255,7 @@ on .NET 10.0.15 and exercised SHA-256. The native adapter is SHA-1 only.
 
 Both full runs used the same binaries and prepared Git 2.54 packs.
 Five load samples before and after each run showed at most 0.25% busy
-CPU time. During each run the other three vCPUs were at most 0.09%
+CPU time. During each run the other three vCPUs were at most 0.07%
 busy, with no reported steal time.
 The three repacks preserve the same 3,035 objects. Level 1 used fixed
 Huffman blocks for all commits. Both default-compression packs used
@@ -195,5 +264,5 @@ deltas, two trees. Git checked the packs and both readers returned
 the same ordered commit IDs.
 
 These measurements cover warm OS pages on Linux. They leave open the
-cost of large binary edits, cold storage, Windows performance and lock
+cost of large binary replacements, cold storage, Windows performance and lock
 contention. Raw measurements, traces and snapshot identifiers stay local.
