@@ -13,6 +13,33 @@ public sealed class BranchTagTests : IDisposable
     public void Dispose() => _root.Delete(true);
 
     [Fact]
+    public async Task SignaturePoliciesCannotSilentlyPublishUnsignedChanges()
+    {
+        var repo = Repository.Init(Root);
+        var first = repo.Commit(Author, Actor, "first"u8, new() { AllowEmpty = true });
+        var next = repo.WriteCommit(repo.ReadCommit(first).TreeId, [first], Author, Actor, "next"u8);
+        repo.SetConfigValues("gpg", null, "program", ["no-such-program"]);
+        repo.SetConfigValues("commit", null, "gpgSign", ["true"]);
+        Assert.Throws<NotSupportedException>(() => repo.Commit(Author, Actor, "second"u8, new() { AllowEmpty = true }));
+        Assert.Throws<NotSupportedException>(() => repo.Merge(next, Actor, GitMergeMode.NoFastForward));
+        repo.SetConfigValues("merge", null, "verifySignatures", ["true"]);
+        Assert.Throws<NotSupportedException>(() => repo.Merge(next, Actor));
+        repo.SetConfigValues("tag", null, "forceSignAnnotated", ["true"]);
+        Assert.Throws<NotSupportedException>(() => repo.CreateAnnotatedTag("v1", first, Actor, "release"u8));
+        repo.SetConfigValues("tag", null, "gpgSign", ["true"]);
+        Assert.Throws<NotSupportedException>(() => repo.CreateTag("v1", first, Actor));
+        Assert.Null(repo.FindReference("v1"));
+        Assert.Equal(first, repo.Resolve("HEAD"));
+        repo.SetConfigValues("push", null, "gpgSign", ["if-asked"]);
+        GitPushUpdate[] updates = [new("refs/heads/main", first)];
+        Assert.Throws<NotSupportedException>(() => repo.Push("origin", updates, Actor));
+        await Assert.ThrowsAsync<NotSupportedException>(() => repo.PushAsync("origin", updates, Actor));
+        repo.SetConfigValues("tag", null, "gpgSign", ["yes", "false"]);
+        repo.CreateTag("v1", first, Actor);
+        Assert.Equal(first, repo.Resolve("v1"));
+    }
+
+    [Fact]
     public void RenameAndDeleteProtectCurrentAndUnmergedBranchesAndCarrySettings()
     {
         var repo = Repository.Init(Root);

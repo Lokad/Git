@@ -2,6 +2,17 @@ namespace Lokad.Git;
 
 public sealed partial class Repository
 {
+    // A configured signature requirement must not silently produce an
+    // unsigned operation. Never invoke a configured signing program.
+    private void CheckSigning(string section, string name = "gpgsign")
+    {
+        var entry = Configuration.LastOrDefault(e => e.Section == section && e.Subsection == null && e.Name == name);
+        if (entry == null) return;
+        if (section == "push" && string.Equals(entry.Value, "if-asked", StringComparison.OrdinalIgnoreCase) ||
+            RepositoryLayout.Boolean(entry.Value))
+            throw new NotSupportedException($"Signature policy {section}.{name} is unsupported.");
+    }
+
     /// <summary>Replaces all local values of one key in the common config.
     /// An empty list removes the key. A null element writes a valueless setting.
     /// User config, included files and per-worktree config are never edited.</summary>

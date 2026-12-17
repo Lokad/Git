@@ -3,14 +3,19 @@ namespace Lokad.Git;
 public sealed partial class Repository
 {
     /// <summary>Creates a lightweight tag at an existing object.</summary>
-    public void CreateTag(string name, ObjectId target, GitIdentity actor, CancellationToken cancellationToken = default) =>
+    public void CreateTag(string name, ObjectId target, GitIdentity actor, CancellationToken cancellationToken = default)
+    {
+        CheckSigning("tag");
         UpdateReferences([new(ShortRef(TagPrefix, name), null, new(target))], actor, $"tag: {name}", cancellationToken);
+    }
 
     /// <summary>Creates an annotated tag and returns the tag object's ID. Preserves exact annotation bytes.</summary>
     public ObjectId CreateAnnotatedTag(string name, ObjectId target, GitIdentity tagger, ReadOnlySpan<byte> message,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(tagger);
+        CheckSigning("tag");
+        CheckSigning("tag", "forcesignannotated");
         string full = ShortRef(TagPrefix, name);
         using var obj = ReadObject(target, cancellationToken);
         string type = obj.Kind.ToString().ToLowerInvariant();

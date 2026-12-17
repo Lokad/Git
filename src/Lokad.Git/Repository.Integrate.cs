@@ -151,9 +151,11 @@ public sealed partial class Repository
     {
         var current = head.Id!.Value;
         if (IsAncestor(target, current, token)) return null;
+        CheckSigning("merge", "verifysignatures");
         if (mode != GitMergeMode.NoFastForward && IsAncestor(current, target, token))
             return new(GitIntegrationStatus.FastForwarded, target, Snapshot(target, token));
         if (mode == GitMergeMode.FastForwardOnly) throw new InvalidOperationException("A fast-forward is impossible.");
+        CheckSigning("commit");
         var snapshot = CombineHeads(current, target, actor, token);
         var state = new IntegrationState(IntegrationKind.Merge, current, head.SymbolicTarget, current, target, []);
         var bytes = message?.ToArray() ?? HeaderEncoding.GetBytes($"Merge commit '{target}'\n");

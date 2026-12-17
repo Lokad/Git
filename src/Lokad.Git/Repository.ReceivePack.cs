@@ -10,6 +10,7 @@ public sealed partial class Repository
         ArgumentNullException.ThrowIfNull(actor);
         ArgumentNullException.ThrowIfNull(updates);
         cancellationToken.ThrowIfCancellationRequested();
+        CheckSigning("push");
         string url = PushUrl(remote, options?.DestinationIndex);
         bool atomic = options?.Atomic == true;
         var connection = await OpenPushAsync(url, transfer ?? new(), cancellationToken).ConfigureAwait(false);

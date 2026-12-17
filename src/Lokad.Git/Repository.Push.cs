@@ -5,8 +5,12 @@ public sealed partial class Repository
     /// <summary>Pushes to a configured local path or file URL. The receiver verifies the pack,
     /// checks the advertised old values under lock and publishes refs after objects.</summary>
     public GitPushResult Push(string remote, IReadOnlyList<GitPushUpdate> updates, GitIdentity actor,
-        GitPushOptions? options = null, CancellationToken cancellationToken = default) =>
-        PushLocal(PushUrl(remote, options?.DestinationIndex), updates, actor, options?.Atomic == true, cancellationToken);
+        GitPushOptions? options = null, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        CheckSigning("push");
+        return PushLocal(PushUrl(remote, options?.DestinationIndex), updates, actor, options?.Atomic == true, cancellationToken);
+    }
 
     private string PushUrl(string remote, int? destinationIndex)
     {

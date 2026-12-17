@@ -102,6 +102,7 @@ public sealed partial class Repository
         ArgumentNullException.ThrowIfNull(author);
         ArgumentNullException.ThrowIfNull(committer);
         cancellationToken.ThrowIfCancellationRequested();
+        CheckSigning("commit");
         if (encodingName is { } encoding && (encoding.Length is 0 or > 255 ||
             encoding.Any(c => c is < '!' or > '~')))
             throw new ArgumentException("Invalid encoding header.", nameof(encodingName));
