@@ -464,6 +464,59 @@ public sealed class PackStoreTests : IDisposable
     }
 
     [Theory]
+    [InlineData(false, "remove")]
+    [InlineData(true, "remove")]
+    [InlineData(false, "replace")]
+    [InlineData(true, "replace")]
+    [InlineData(false, "corrupt")]
+    [InlineData(true, "corrupt")]
+    public void EvictedIndexLocationIsOnlyAHint(bool sha256, string change)
+    {
+        var first = PackFixture.Blob("cold"u8.ToArray(), sha256);
+        var second = PackFixture.Blob("hot"u8.ToArray(), sha256);
+        var extra = PackFixture.Blob("extra"u8.ToArray(), sha256);
+        var cold = ObjectId.Parse(first.Id);
+        var hot = ObjectId.Parse(second.Id);
+        var cache = new PackIndexCache(1600); // One small index fits.
+        var store = new PackStore(_objects.FullName, sha256 ? GitObjectFormat.Sha256 : GitObjectFormat.Sha1, cache);
+        PackFixture.Write(Packs, sha256, [first]);
+        Verify(store, cold, first.Data);
+        string pack = PackFixture.Write(Packs, sha256, [second]);
+        string index = Path.ChangeExtension(pack, ".idx");
+        Verify(store, hot, second.Data);
+        Verify(store, cold, first.Data);
+        Assert.Null(cache.Find(index));
+        Assert.Equal(index, cache.Candidate(hot, default));
+        Assert.Throws<OperationCanceledException>(() => store.TryRead(hot, new CancellationToken(true)));
+        Verify(store, hot, second.Data);
+        Verify(store, cold, first.Data);
+        Assert.Null(cache.Find(index));
+
+        if (change == "corrupt")
+        {
+            var bytes = File.ReadAllBytes(index);
+            bytes[^1]++;
+            File.WriteAllBytes(index, bytes);
+            Assert.Throws<InvalidDataException>(() => store.TryRead(hot, default));
+            return;
+        }
+        if (change == "remove")
+        {
+            File.Delete(pack);
+            File.Delete(index);
+        }
+        else
+        {
+            string other = PackFixture.Write(Packs, sha256, [extra]);
+            File.Move(other, pack, true);
+            File.Move(Path.ChangeExtension(other, ".idx"), index, true);
+        }
+        Assert.Null(store.TryRead(hot, default));
+        PackFixture.Write(Packs, sha256, [second, extra]);
+        Verify(store, hot, second.Data);
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void WarmIndexHitReopensStorageAndFallsBackAfterRepacking(bool sha256)

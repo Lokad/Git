@@ -2,12 +2,12 @@ using System.IO.Compression;
 
 namespace Lokad.Git;
 
-internal sealed class PackStore(string objectsDirectory, GitObjectFormat format)
+internal sealed class PackStore(string objectsDirectory, GitObjectFormat format, PackIndexCache? cache = null)
 {
     private const long CacheLimit = 256L * 1024 * 1024;
     private const int MaxChainLength = 4096;
     private readonly string _directory = Path.Combine(objectsDirectory, "pack");
-    private readonly PackIndexCache _indexes = new(CacheLimit);
+    private readonly PackIndexCache _indexes = cache ?? new(CacheLimit);
     private readonly Lock _loadIndex = new();
     private sealed record Snapshot(PackIndex Index, byte[] Contents);
     private volatile Snapshot? _snapshot;
@@ -174,6 +174,7 @@ internal sealed class PackStore(string objectsDirectory, GitObjectFormat format)
                 {
                     throw new InvalidDataException("Truncated pack.", error);
                 }
+                if (attempt >= 0 && id.HasValue) _indexes.RememberLocation(id.Value, path);
                 // Only retain one small pack. Independent raw reads always
                 // reopen the storage files. Each extracted object is verified.
                 if (snapshot is not null && index.Size <= 256 * 1024 && id.HasValue && index.Matches(snapshot))

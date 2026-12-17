@@ -10,6 +10,7 @@ internal sealed class PackIndexCache(long capacity)
     private readonly LinkedList<(string Path, PackIndex Index)> _scanned = new();
     private readonly Lock _gate = new();
     private long _used, _protected;
+    private Dictionary<ObjectId, string>? _locations;
 
     internal PackIndex? Find(string path)
     {
@@ -23,7 +24,12 @@ internal sealed class PackIndexCache(long capacity)
         lock (_gate)
         {
             var node = Match(_reused) ?? Match(_scanned);
-            if (node == null) return null;
+            if (node == null)
+            {
+                if (_locations != null && _locations.TryGetValue(id, out string? path) && !_entries.ContainsKey(path))
+                    return path;
+                return null;
+            }
             if (node == _reused.First) return node.Value.Path;
             if (node.List == _scanned) _protected += node.Value.Index.Size;
             node.List!.Remove(node);
@@ -57,15 +63,38 @@ internal sealed class PackIndexCache(long capacity)
         {
             Remove(path);
             if (index.Size > capacity) return;
-            while (_used + index.Size > capacity) Remove((_scanned.Last ?? _reused.Last!).Value.Path);
+            while (_used + index.Size > capacity)
+            {
+                _locations ??= new();
+                Remove((_scanned.Last ?? _reused.Last!).Value.Path);
+            }
             _entries.Add(path, _scanned.AddFirst((path, index)));
             _used += index.Size;
         }
     }
 
+    // After the first eviction, remember a few successful directory searches.
+    // A repeat can reload just that index instead of every evicted index
+    // earlier in the directory. Never remember negative results.
+    internal void RememberLocation(ObjectId id, string path)
+    {
+        lock (_gate)
+        {
+            if (_locations == null) return;
+            if (_locations.Count == 64) _locations.Clear();
+            _locations[id] = path;
+        }
+    }
+
     internal void Forget(string path)
     {
-        lock (_gate) Remove(path);
+        lock (_gate)
+        {
+            Remove(path);
+            if (_locations == null) return;
+            foreach (var pair in _locations)
+                if (pair.Value == path) _locations.Remove(pair.Key);
+        }
     }
 
     private void Remove(string path)
