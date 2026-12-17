@@ -55,21 +55,36 @@ internal sealed class PackReader : Stream
         return true;
     }
 
-    private void Fill(int count)
+    // Independent reads do not need a window of neighboring objects.
+    // Walkers still benefit from reading ahead in both directions.
+    internal void PrefetchEntry(long length)
+    {
+        if (length > 0 && length <= _buffer.Length && Length > _buffer.Length)
+            Fill((int)length, exact: true);
+    }
+
+    private void Fill(int count, bool exact = false)
     {
         if (_file is null || Position < 0 || count > Length - Position)
             throw new EndOfStreamException();
         // Header and trailer checks always precede a seek. Avoid pulling
         // in a full window at either edge just to validate the pack.
-        bool edge = Position == 0 || count == Length - Position;
-        _start = edge ? Position : Math.Max(0, Position - (_buffer.Length - count) / 2);
-        int size = edge ? count : (int)Math.Min(Length - _start, _buffer.Length);
+        exact |= Length > _buffer.Length && (Position == 0 || count == Length - Position);
+        _start = exact ? Position : Math.Max(0, Position - (_buffer.Length - count) / 2);
+        int size = exact ? count : (int)Math.Min(Length - _start, _buffer.Length);
         _count = 0;
-        while (_count < size)
+        ReadAt(_file, _buffer.AsSpan(0, size), _start);
+        _count = size;
+    }
+
+    internal static void ReadAt(SafeFileHandle file, Span<byte> bytes, long offset)
+    {
+        while (!bytes.IsEmpty)
         {
-            int read = RandomAccess.Read(_file, _buffer.AsSpan(_count, size - _count), _start + _count);
+            int read = RandomAccess.Read(file, bytes, offset);
             if (read == 0) throw new EndOfStreamException();
-            _count += read;
+            bytes = bytes[read..];
+            offset += read;
         }
     }
 

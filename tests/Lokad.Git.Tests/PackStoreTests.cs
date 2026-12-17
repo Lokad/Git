@@ -18,7 +18,7 @@ public sealed class PackStoreTests : IDisposable
         PackIndex Load(params (string Id, string Type, byte[] Data)[] rows)
         {
             string path = PackFixture.Write(Packs, false, rows);
-            using var stream = File.OpenRead(Path.ChangeExtension(path, ".idx"));
+            using var stream = File.OpenHandle(Path.ChangeExtension(path, ".idx"));
             return new PackIndex(stream, GitObjectFormat.Sha1, 8192, default);
         }
 
@@ -48,7 +48,7 @@ public sealed class PackStoreTests : IDisposable
         {
             var rows = Enumerable.Range(first, count).Select(i => PackFixture.Blob(BitConverter.GetBytes(i))).ToArray();
             var path = PackFixture.Write(Packs, false, rows);
-            using var stream = File.OpenRead(Path.ChangeExtension(path, ".idx"));
+            using var stream = File.OpenHandle(Path.ChangeExtension(path, ".idx"));
             return new PackIndex(stream, GitObjectFormat.Sha1, 8192, default);
         }
 
@@ -130,7 +130,7 @@ public sealed class PackStoreTests : IDisposable
         string Name(int i) => new string('a', width * 2 - 4) + i.ToString("x4", CultureInfo.InvariantCulture);
         var rows = Enumerable.Range(0, 257).Select(i => (Name(2 * i), "blob", new byte[] { 1 })).ToArray();
         string path = PackFixture.Write(Packs, sha256, rows);
-        using var file = File.OpenRead(Path.ChangeExtension(path, ".idx"));
+        using var file = File.OpenHandle(Path.ChangeExtension(path, ".idx"));
         var index = new PackIndex(file, sha256 ? GitObjectFormat.Sha256 : GitObjectFormat.Sha1, 1024 * 1024, default);
         for (int i = 0; i < rows.Length; i++)
         {
@@ -155,7 +155,7 @@ public sealed class PackStoreTests : IDisposable
         }).ToArray();
         string path = PackFixture.Write(Packs, sha256, rows);
         var format = sha256 ? GitObjectFormat.Sha256 : GitObjectFormat.Sha1;
-        using var file = File.OpenRead(Path.ChangeExtension(path, ".idx"));
+        using var file = File.OpenHandle(Path.ChangeExtension(path, ".idx"));
         var index = new PackIndex(file, format, 1024 * 1024, default);
         long length = new FileInfo(path).Length;
         long offset = 12;

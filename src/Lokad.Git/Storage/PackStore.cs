@@ -1,4 +1,5 @@
 using System.IO.Compression;
+using Microsoft.Win32.SafeHandles;
 
 namespace Lokad.Git;
 
@@ -36,7 +37,7 @@ internal sealed class PackStore(string objectsDirectory, GitObjectFormat format,
                     if (pack.Matches(range.Start, range.Encoded, cancellationToken))
                         return GitObject.CopyVerified(id, range.Kind, range.Payload!);
                 }
-                return Read(index, pack, offset, cancellationToken, rememberDelta: true);
+                return Read(index, pack, offset, cancellationToken, standalone: true);
             }
             catch (EndOfStreamException error)
             {
@@ -60,7 +61,7 @@ internal sealed class PackStore(string objectsDirectory, GitObjectFormat format,
         catch (EndOfStreamException)
         {
             // A changed delta can refer to an object outside the old range.
-            return Read(index, pack, offset, token, rememberDelta: true);
+            return Read(index, pack, offset, token, standalone: true);
         }
         if (result.Content is MemoryStream stream && result.Kind == range.Kind)
             _delta = range with { Encoded = bytes, Payload = stream.ToArray() };
@@ -208,12 +209,12 @@ internal sealed class PackStore(string objectsDirectory, GitObjectFormat format,
                     missing = true;
                     continue;
                 }
-                long size = file.Length;
+                long size = RandomAccess.GetLength(file);
                 byte[]? snapshot = retainSnapshot && size <= PackReader.SnapshotLimit ? new byte[(int)size] : null;
-                using var pack = snapshot is null ? new PackReader(file.SafeFileHandle, size) : new PackReader(snapshot);
+                using var pack = snapshot is null ? new PackReader(file, size) : new PackReader(snapshot);
                 try
                 {
-                    if (snapshot is not null) file.ReadExactly(snapshot);
+                    if (snapshot is not null) PackReader.ReadAt(file, snapshot, 0);
                     index.ValidatePack(pack);
                 }
                 catch (EndOfStreamException error)
@@ -242,11 +243,11 @@ internal sealed class PackStore(string objectsDirectory, GitObjectFormat format,
         return file.Exists && file.Length == cached.IndexLength && file.LastWriteTimeUtc == cached.LastWriteTimeUtc;
     }
 
-    private static FileStream? TryOpen(string path)
+    private static SafeFileHandle? TryOpen(string path)
     {
         try
         {
-            return new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+            return File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
         }
         catch (FileNotFoundException) { return null; }
         catch (DirectoryNotFoundException) { return null; }
@@ -258,8 +259,8 @@ internal sealed class PackStore(string objectsDirectory, GitObjectFormat format,
         if (file == null) return null;
         token.ThrowIfCancellationRequested();
         var cached = _indexes.Find(path);
-        if (cached != null && cached.IndexLength == file.Length &&
-            cached.LastWriteTimeUtc == File.GetLastWriteTimeUtc(file.SafeFileHandle))
+        if (cached != null && cached.IndexLength == RandomAccess.GetLength(file) &&
+            cached.LastWriteTimeUtc == File.GetLastWriteTimeUtc(file))
             return cached;
 
         // Serialize large allocations without making cache hits wait for disk
@@ -268,8 +269,8 @@ internal sealed class PackStore(string objectsDirectory, GitObjectFormat format,
         {
             token.ThrowIfCancellationRequested();
             var current = _indexes.Find(path);
-            if (current != null && current != cached && current.IndexLength == file.Length &&
-                current.LastWriteTimeUtc == File.GetLastWriteTimeUtc(file.SafeFileHandle))
+            if (current != null && current != cached && current.IndexLength == RandomAccess.GetLength(file) &&
+                current.LastWriteTimeUtc == File.GetLastWriteTimeUtc(file))
                 return current;
 
             PackIndex index;
@@ -289,7 +290,7 @@ internal sealed class PackStore(string objectsDirectory, GitObjectFormat format,
     private readonly record struct Entry(ObjectId Id, long Start, long End, long Length);
 
     private GitObject Read(PackIndex index, PackReader pack, long offset, CancellationToken token,
-        bool rememberDelta = false)
+        bool standalone = false)
     {
         long start = offset, limit = offset;
         HashSet<long>? seen = null;
@@ -303,6 +304,7 @@ internal sealed class PackStore(string objectsDirectory, GitObjectFormat format,
             start = Math.Min(start, offset);
             limit = Math.Max(limit, end);
             pack.Position = offset;
+            if (standalone && deltas is null) pack.PrefetchEntry(end - offset);
             int first = ReadByte(pack);
             int type = (first >> 4) & 7;
             long length = ReadLength(pack, first);
@@ -336,7 +338,7 @@ internal sealed class PackStore(string objectsDirectory, GitObjectFormat format,
             token.ThrowIfCancellationRequested();
             current = Extract(pack, entry, basis.Kind, basis.Content, token, verifier, intermediate: deltas.Count != 0);
         }
-        if (rememberDelta && current.Content is MemoryStream && limit - start <= Scratch.MemoryLimit)
+        if (standalone && current.Content is MemoryStream && limit - start <= Scratch.MemoryLimit)
             _delta = new DeltaRange(current.Id, new(index), pack.Length, start, (int)(limit - start), current.Kind);
         return current;
     }

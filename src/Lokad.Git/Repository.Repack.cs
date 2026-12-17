@@ -65,7 +65,7 @@ public sealed partial class Repository
             EnsureRegular(stem + ".pack");
             foreach (var suffix in new[] { ".keep", ".promisor", ".mtimes", ".idx.lock" })
                 if (File.Exists(stem + suffix)) throw new NotSupportedException("Protected or active pack detected.");
-            using var indexFile = File.OpenRead(path);
+            using var indexFile = File.OpenHandle(path);
             var index = new PackIndex(indexFile, Format, 256L << 20, token);
             using var data = File.OpenRead(stem + ".pack");
             index.ValidatePack(data);

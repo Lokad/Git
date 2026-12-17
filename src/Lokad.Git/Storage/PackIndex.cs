@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Security.Cryptography;
+using Microsoft.Win32.SafeHandles;
 
 namespace Lokad.Git;
 
@@ -21,17 +22,17 @@ internal sealed class PackIndex
     internal DateTime LastWriteTimeUtc { get; }
     internal int IndexLength { get; }
 
-    internal PackIndex(FileStream file, GitObjectFormat format, long byteLimit, CancellationToken token)
+    internal PackIndex(SafeFileHandle file, GitObjectFormat format, long byteLimit, CancellationToken token)
     {
-        LastWriteTimeUtc = File.GetLastWriteTimeUtc(file.SafeFileHandle);
+        LastWriteTimeUtc = File.GetLastWriteTimeUtc(file);
         _hashSize = format.ByteLength();
         Span<byte> header = stackalloc byte[NamesStart];
-        file.ReadExactly(header);
+        PackReader.ReadAt(file, header, 0);
         if (BinaryPrimitives.ReadUInt32BigEndian(header) != 0xff744f63 || BinaryPrimitives.ReadUInt32BigEndian(header[4..]) != 2)
             throw new InvalidDataException("Expected a version 2 pack index.");
 
         long count = BinaryPrimitives.ReadUInt32BigEndian(header[^4..]);
-        long length = file.Length;
+        long length = RandomAccess.GetLength(file);
         long largeBytes = length - NamesStart - count * (_hashSize + 8) - 2 * _hashSize;
         if (largeBytes < 0 || largeBytes % 8 != 0 || largeBytes / 8 > count)
             throw new InvalidDataException("Invalid pack index size.");
@@ -47,8 +48,8 @@ internal sealed class PackIndex
         header.CopyTo(_data);
         using var checksum = IncrementalHash.CreateHash(format.HashAlgorithm());
         checksum.AppendData(header);
-        ReadTable(file, _data.AsSpan(NamesStart), checksum, token);
-        ReadTable(file, _positions, checksum, token, _hashSize);
+        ReadTable(file, NamesStart, _data.AsSpan(NamesStart), checksum, token);
+        ReadTable(file, _data.Length, _positions, checksum, token, _hashSize);
         Span<byte> digest = stackalloc byte[32];
         if (!_positions.AsSpan(^_hashSize).SequenceEqual(digest[..checksum.GetHashAndReset(digest)]))
             throw new InvalidDataException("Invalid pack index checksum.");
@@ -118,18 +119,19 @@ internal sealed class PackIndex
         }
     }
 
-    private static void ReadTable(FileStream file, Span<byte> bytes, IncrementalHash hash,
+    private static void ReadTable(SafeFileHandle file, int offset, Span<byte> bytes, IncrementalHash hash,
         CancellationToken token, int trailer = 0)
     {
         while (bytes.Length > 65536)
         {
             token.ThrowIfCancellationRequested();
-            file.ReadExactly(bytes[..32768]);
+            PackReader.ReadAt(file, bytes[..32768], offset);
             hash.AppendData(bytes[..32768]);
+            offset += 32768;
             bytes = bytes[32768..];
         }
         token.ThrowIfCancellationRequested();
-        file.ReadExactly(bytes);
+        PackReader.ReadAt(file, bytes, offset);
         hash.AppendData(bytes[..^trailer]);
     }
 
