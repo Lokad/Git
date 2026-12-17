@@ -221,27 +221,26 @@ internal static class ConcurrentStorage
             Console.WriteLine($"concurrent-cancel,{i},{times[i].Ns:F0},{times[i].Bytes},,,,");
     }
 
-    internal static void Spill(Workloads input, int samples, bool smoke)
+    internal static void Spill(string label, ReaderFixture fixture, ObjectId id, byte[] expected, int samples, bool smoke)
     {
         const int workers = 4;
-        var data = input.BinaryFile(smoke ? (1 << 20) + 1 : 2 << 20);
-        var repo = Repository.Open(input.DirectoryPath);
+        var repo = Repository.Open(fixture.DirectoryPath);
         using var process = Process.GetCurrentProcess();
         using var start = new Barrier(workers);
         var times = new (long Begin, long End, long Bytes)[workers, smoke ? 0 : samples];
         var tasks = Enumerable.Range(0, workers).Select(w => Task.Factory.StartNew(() =>
         {
-            byte[] output = new byte[data.Bytes.Length];
+            byte[] output = new byte[expected.Length];
             void Read()
             {
-                using var obj = repo.ReadObject(data.Entry.Id);
+                using var obj = repo.ReadObject(id);
                 if (obj.Content is not FileStream || obj.Length != output.Length)
                     throw new InvalidDataException("Expected a complete file-backed snapshot.");
                 obj.Content.ReadExactly(output);
             }
             void Check()
             {
-                if (!data.Bytes.AsSpan().SequenceEqual(output)) throw new InvalidDataException("Incorrect spill contents.");
+                if (!expected.AsSpan().SequenceEqual(output)) throw new InvalidDataException("Incorrect spill contents.");
             }
             for (int i = 0; i < 3; i++)
             {
@@ -260,7 +259,7 @@ internal static class ConcurrentStorage
             }
         }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default)).ToArray();
         Task.WaitAll(tasks);
-        Console.WriteLine("# verified concurrent-spill");
+        Console.WriteLine($"# verified {label}");
         if (smoke) return;
         long first = long.MaxValue, last = 0;
         for (int w = 0; w < workers; w++)
@@ -269,9 +268,9 @@ internal static class ConcurrentStorage
             var (begin, end, bytes) = times[w, i];
             first = Math.Min(first, begin);
             last = Math.Max(last, end);
-            Console.WriteLine($"concurrent-spill,{w * samples + i},{Stopwatch.GetElapsedTime(begin, end).TotalNanoseconds:F0},{bytes},,,,");
+            Console.WriteLine($"{label},{w * samples + i},{Stopwatch.GetElapsedTime(begin, end).TotalNanoseconds:F0},{bytes},,,,");
         }
-        double rate = workers * (double)samples * data.Bytes.Length / (1 << 20) / Stopwatch.GetElapsedTime(first, last).TotalSeconds;
-        Console.WriteLine($"# concurrent-spill MiB/s={rate:F2} peak_B={process.PeakWorkingSet64}");
+        double rate = workers * (double)samples * expected.Length / (1 << 20) / Stopwatch.GetElapsedTime(first, last).TotalSeconds;
+        Console.WriteLine($"# {label} MiB/s={rate:F2} peak_B={process.PeakWorkingSet64}");
     }
 }

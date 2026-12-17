@@ -159,7 +159,16 @@ if (parallel || smoke)
         if (Include("concurrent-spill"))
         {
             using var fixture = Empty();
-            ConcurrentStorage.Spill(Generate(fixture), samples, smoke);
+            var data = Generate(fixture).BinaryFile(smoke ? (1 << 20) + 1 : 2 << 20);
+            ConcurrentStorage.Spill("concurrent-spill", fixture, data.Entry.Id, data.Bytes, samples, smoke);
+        }
+        if (Include("concurrent-delta"))
+        {
+            using var fixture = Empty();
+            var blob = BlobCase.Cases.Single(b => b.Name == "mixed8spill");
+            if (smoke) blob = blob with { Size = (1 << 20) + 1, Depth = 4 };
+            var (id, bytes) = blob.Prepare(fixture, sha256, seed);
+            ConcurrentStorage.Spill("concurrent-delta", fixture, id, bytes, samples, smoke);
         }
         if (Include("concurrent-cancel"))
         {
