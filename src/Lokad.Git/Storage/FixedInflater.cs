@@ -1,4 +1,7 @@
 using System.Buffers.Binary;
+using System.Numerics;
+using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.X86;
 
 namespace Lokad.Git;
 
@@ -55,6 +58,12 @@ internal static class FixedInflater
             {
                 if (written == output.Length) return false;
                 output[written++] = (byte)symbol;
+                if (Ssse3.IsSupported && symbol < 144 && end - bit >= 120 && output.Length - written >= 16)
+                {
+                    int count = Literals(data[(bit >> 3)..], bit & 7, output[written..]);
+                    written += count;
+                    bit += 8 * count;
+                }
                 continue;
             }
 
@@ -93,6 +102,27 @@ internal static class FixedInflater
         return false;
     }
 
+    // Fixed codes for literals 0..143 occupy exactly eight bits. Align the
+    // next fifteen codes, then reverse bits in each byte with nibble lookups.
+    // Stop at the first other prefix, leaving it for the normal decoder.
+    private static int Literals(ReadOnlySpan<byte> data, int shift, Span<byte> output)
+    {
+        var input = Vector128.Create(data);
+        var even = input.AsUInt16() >> shift;
+        var odd = Sse2.ShiftRightLogical128BitLane(input, 1).AsUInt16() >> shift;
+        var aligned = ((even & Vector128.Create((ushort)255)) | (odd << 8)).AsByte();
+        var reverse = Vector128.Create((byte)0, 8, 4, 12, 2, 10, 6, 14, 1, 9, 5, 13, 3, 11, 7, 15);
+        var mask = Vector128.Create((byte)15);
+        var low = Ssse3.Shuffle(reverse, aligned & mask);
+        var high = Ssse3.Shuffle(reverse, (aligned.AsUInt16() >> 4).AsByte() & mask);
+        var values = (high | (low.AsUInt16() << 4).AsByte()) - Vector128.Create((byte)48);
+        uint stop = Vector128.GreaterThan(values, Vector128.Create((byte)143)).ExtractMostSignificantBits();
+        // Only advance by valid literals. The last lane lacks a lookahead
+        // byte, and any unconsumed output will be overwritten.
+        values.CopyTo(output);
+        return BitOperations.TrailingZeroCount(stop | (1u << 15));
+    }
+
     // Only called before the four-byte checksum. Speculative bits in the
     // checksum cannot be consumed by a valid end-of-block marker.
     private static int Peek(ReadOnlySpan<byte> data, int bit) =>
@@ -105,7 +135,29 @@ internal static class FixedInflater
         {
             // At most 5552 bytes can be accumulated without overflowing b.
             int count = Math.Min(bytes.Length, 5552);
-            foreach (byte value in bytes[..count])
+            var chunk = bytes[..count];
+            if (Ssse3.IsSupported && count >= 32)
+            {
+                // In each 16-byte group, the first byte contributes 16
+                // times to b and the last contributes once. Prior groups
+                // contribute their entire sum 16 times per later group.
+                var weights = Vector128.Create((sbyte)16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1);
+                var sums = Vector128<uint>.Zero;
+                var prior = Vector128<uint>.Zero;
+                var weighted = Vector128<uint>.Zero;
+                while (chunk.Length >= 16)
+                {
+                    var block = Vector128.Create(chunk);
+                    prior += sums;
+                    sums += Sse2.SumAbsoluteDifferences(block, Vector128<byte>.Zero).AsUInt32();
+                    var pairs = Ssse3.MultiplyAddAdjacent(block, weights);
+                    weighted += Sse2.MultiplyAddAdjacent(pairs, Vector128<short>.One).AsUInt32();
+                    chunk = chunk[16..];
+                }
+                b += (uint)(count - chunk.Length) * a + Vector128.Sum(weighted + (prior << 4));
+                a += Vector128.Sum(sums);
+            }
+            foreach (byte value in chunk)
             {
                 a += value;
                 b += a;

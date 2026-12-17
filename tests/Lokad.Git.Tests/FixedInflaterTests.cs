@@ -5,6 +5,64 @@ namespace Lokad.Git.Tests;
 public sealed class FixedInflaterTests
 {
     [Fact]
+    public void LiteralRunsMayStartAtEveryBitOffsetAndEndWithANineBitCode()
+    {
+        // Emit one fixed block directly. A nine-bit literal changes the
+        // alignment of every subsequent eight-bit literal by one bit.
+        for (int prefix = 0; prefix < 8; prefix++)
+        for (int count = 14; count <= 34; count++)
+        {
+            byte[] expected = [.. Enumerable.Repeat((byte)255, prefix),
+                .. Enumerable.Range(0, count).Select(i => (byte)(i * 13 % 144)), 144, 143, 0];
+            byte[] input = new byte[expected.Length * 2 + 8];
+            input[0] = 0x78;
+            input[1] = 1;
+            input[2] = 3;
+            int bit = 19;
+            foreach (byte value in expected)
+            {
+                int code = value < 144 ? 48 + value : 400 + value - 144;
+                for (int shift = value < 144 ? 7 : 8; shift >= 0; shift--, bit++)
+                    input[bit / 8] |= (byte)(((code >> shift) & 1) << (bit % 8));
+            }
+            int end = (bit + 7 + 7) / 8; // Seven zero bits terminate the block.
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(input.AsSpan(end), Checksum(expected));
+            var actual = new byte[expected.Length + 2];
+            actual.AsSpan().Fill(0xcc);
+            Assert.True(FixedInflater.TryDecode(input.AsSpan(0, end + 4), actual.AsSpan(1, expected.Length)));
+            Assert.Equal(expected, actual[1..^1]);
+            Assert.Equal(0xcc, actual[0]);
+            Assert.Equal(0xcc, actual[^1]);
+        }
+    }
+
+    [Fact]
+    public void AdlerHandlesMaximumSumsPartialGroupsAndIncrementalUpdates()
+    {
+        byte[] bytes = new byte[3 * 5552 + 31];
+        foreach (int size in new[] { 0, 15, 16, 31, 32, 33, 47, 48, 5551, 5552, 5553, bytes.Length })
+        {
+            var data = bytes.AsSpan(0, size);
+            data.Fill(255);
+            Assert.Equal(Checksum(data), FixedInflater.Adler32(data));
+            new Random(size).NextBytes(data);
+            int split = size / 3;
+            Assert.Equal(Checksum(data), FixedInflater.Adler32(data[split..], FixedInflater.Adler32(data[..split])));
+        }
+    }
+
+    private static uint Checksum(ReadOnlySpan<byte> data)
+    {
+        uint a = 1, b = 0;
+        foreach (byte value in data)
+        {
+            a = (a + value) % 65521;
+            b = (b + a) % 65521;
+        }
+        return (b << 16) | a;
+    }
+
+    [Fact]
     public void DecodesLiteralRunsAndOverlappingCopiesLikeZlib()
     {
         // The fixed strategy keeps this differential check independent of
