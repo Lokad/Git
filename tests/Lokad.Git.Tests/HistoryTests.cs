@@ -334,14 +334,15 @@ public sealed class HistoryTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void ScatteredHistoryChecksExcludedCommitsAfterBuffering(bool sha256)
+    [InlineData(false, 768)]
+    [InlineData(false, 1280)]
+    [InlineData(true, 768)]
+    public void ScatteredHistoryChecksExcludedCommitsAfterBuffering(bool sha256, int messageBytes)
     {
         using var fixture = new ReaderFixture(sha256, false, empty: true);
         var tree = fixture.Tree();
         var random = new Random(553);
-        var message = new byte[768];
+        var message = new byte[messageBytes];
         string? parent = null;
         for (int i = 0; i < 180; i++)
         {

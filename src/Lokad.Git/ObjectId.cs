@@ -135,9 +135,14 @@ public readonly struct ObjectId : IEquatable<ObjectId>
     internal ulong LeadingWord => _a;
 
     // SHA-1 produces five words in Git digest order.
-    internal bool MatchesSha1(uint a, uint b, uint c, uint d, uint e) =>
-        Format == GitObjectFormat.Sha1 && _a == ((ulong)a << 32 | b) &&
-        _b == ((ulong)c << 32 | d) && _c == e;
+    internal void GetSha1Words(out uint a, out uint b, out uint c, out uint d, out uint e)
+    {
+        a = (uint)(_a >> 32);
+        b = (uint)_a;
+        c = (uint)(_b >> 32);
+        d = (uint)_b;
+        e = (uint)_c;
+    }
 
     internal int CompareDigest(ObjectId other)
     {

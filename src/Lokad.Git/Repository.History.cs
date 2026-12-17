@@ -135,7 +135,7 @@ public sealed partial class Repository
         // Parent IDs decoded ahead of verification stay local to this
         // search in the open pack. Check the batch before reading other
         // storage, reporting a boundary or traversing the visible side.
-        scoped CommitBatch batch = new();
+        using var batch = new CommitBatch();
         using var lookup = new PackIndex.AncestryLookup();
         // Excluded commits never populate the cache. If empty, avoid
         // a dictionary probe per ancestor for the rest of this search.
@@ -168,7 +168,13 @@ public sealed partial class Repository
             {
                 foreach (var parent in cached.ParentIds) pending.Push(parent);
             }
-            else if (!cursor.TryReadAncestry(id, scratch, pending, primary, ordinal, rank, ref batch))
+            else if (cursor.TryReadAncestry(id, scratch, primary, ordinal, rank, out int decoded))
+            {
+                var bytes = scratch[..decoded];
+                batch.Add(id, bytes);
+                GitCommit.ReadAncestry(bytes, Format, pending);
+            }
+            else
             {
                 batch.Flush();
                 using var obj = ReadObject(id, token, cursor);

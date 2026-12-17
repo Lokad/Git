@@ -110,9 +110,10 @@ internal sealed class PackStore(string objectsDirectory, GitObjectFormat format,
         // A range only needs the parents of excluded commits. Decode small
         // whole entries into caller-owned scratch without allocating a payload.
         // Leave deltas and large entries to the full reader.
-        internal bool TryReadAncestry(ObjectId id, Span<byte> scratch, Stack<ObjectId> pending,
-            PackIndex? known, int ordinal, int rank, ref CommitBatch batch)
+        internal bool TryReadAncestry(ObjectId id, Span<byte> scratch,
+            PackIndex? known, int ordinal, int rank, out int lengthRead)
         {
+            lengthRead = 0;
             if (_active == null) return false;
             var (index, pack, _) = _active.Current;
             if (index == known && ordinal < 0) return false;
@@ -143,8 +144,7 @@ internal sealed class PackStore(string objectsDirectory, GitObjectFormat format,
                         throw new InvalidDataException("Incorrect packed commit length.");
                     source.EnsureConsumed();
                 }
-                batch.Add(id, bytes);
-                GitCommit.ReadAncestry(bytes, id.Format, pending);
+                lengthRead = bytes.Length;
                 return true;
             }
             catch (EndOfStreamException error)

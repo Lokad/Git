@@ -42,8 +42,8 @@ public sealed class SmallObjectTests
     public void CommitBatchesMatchFrameworkAcrossPaddingBoundariesAndPartialBatches()
     {
         var random = new Random(4871);
-        var batch = new CommitBatch();
-        var sizes = Enumerable.Range(0, 1600).ToArray();
+        using var batch = new CommitBatch();
+        var sizes = Enumerable.Range(0, 2305).ToArray();
         random.Shuffle(sizes);
         foreach (var size in sizes)
         {
@@ -58,9 +58,11 @@ public sealed class SmallObjectTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void CommitBatchChecksEveryLaneAndTheLastPartialBatch(bool longMessages)
+    [InlineData(46, 300, 109, 110, 45, 237, 238, 173, 172, 44, 236, 111, 47, 299, 174, 108)]
+    [InlineData(301, 492, 364, 365, 428, 429, 302, 491, 363, 366, 427, 430, 350, 390, 410, 450)]
+    [InlineData(493, 1003, 556, 557, 620, 621, 684, 685, 748, 749, 812, 813, 940, 941, 999, 1000)]
+    [InlineData(1004, 2283, 1067, 1068, 1515, 1516, 1643, 1644, 1707, 1708, 1899, 1900, 2155, 2156, 2219, 2220)]
+    public void CommitBatchChecksEveryLaneAndTheLastPartialBatch(params int[] lengths)
     {
         for (int count = 1; count <= 16; count++)
         for (int corrupt = 0; corrupt < count; corrupt++)
@@ -68,16 +70,31 @@ public sealed class SmallObjectTests
 
         void Check(int count, int corrupt)
         {
-            int[] lengths = longMessages
-                ? [301, 1515, 364, 365, 428, 429, 492, 493, 556, 557, 999, 1000, 1003, 1004, 1451, 1452]
-                : [46, 300, 109, 110, 45, 237, 238, 173, 172, 44, 236, 111, 47, 299, 174, 108];
-            var batch = new CommitBatch();
+            using var batch = new CommitBatch();
             for (int i = 0; i < count; i++)
             {
                 var bytes = new byte[lengths[i]];
                 var id = CommitId(bytes);
                 if (i == corrupt) bytes[^1] ^= 1;
                 batch.Add(id, bytes);
+            }
+            batch.Flush();
+        }
+    }
+
+    [Fact]
+    public void PartialCommitBatchesIgnoreUnusedLanesFromEarlierCommits()
+    {
+        using var batch = new CommitBatch();
+        int[] lengths = [300, 492, 1003, 2283];
+        foreach (int count in new[] { 16, 11, 1 })
+        {
+            for (int i = 0; i < count; i++)
+            foreach (int length in lengths)
+            {
+                var bytes = new byte[length - i];
+                bytes[0] = (byte)count;
+                batch.Add(CommitId(bytes), bytes);
             }
             batch.Flush();
         }
@@ -95,7 +112,7 @@ public sealed class SmallObjectTests
             var id = new ObjectId(digest);
             Assert.Throws<InvalidDataException>(() =>
             {
-                var batch = new CommitBatch();
+                using var batch = new CommitBatch();
                 batch.Add(id, bytes);
                 batch.Flush();
             });

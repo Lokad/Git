@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Buffers.Binary;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
@@ -13,44 +14,69 @@ namespace Lokad.Git;
 internal ref struct CommitBatch
 {
     private const int Width = 16;
-    private const int ShortStride = 5 * 64;
-    private const int LongStride = 24 * 64;
+    private const int TinyStride = 5 * 64;
+    private const int ShortStride = 8 * 64;
+    private const int MediumStride = 16 * 64;
+    private const int LongStride = 36 * 64;
 
-    [InlineArray(Width * ShortStride)]
+    [InlineArray(Width * TinyStride)]
     private struct Buffer { private byte _first; }
 
-    [InlineArray(Width * LongStride)]
-    private struct LongBuffer { private byte _first; }
-
     [InlineArray(Width)]
-    private struct Entries { private (ObjectId Id, int End) _first; }
+    private struct Column { private uint _first; }
 
-    // A long message would extend every lane in the same batch.
-    // Keep the common one-to-five-block commits together.
+    // One long message extends every lane. Keep up to five blocks
+    // on the stack and rent a single buffer for longer batches only
+    // when a commit needs it. Each group has a fixed slice of its own.
     private Buffer _buffer;
-    private LongBuffer _large;
-    private Group _short, _long;
+    private byte[]? _large;
+    private Group _tiny, _short, _medium, _long;
 
-    internal void Add(ObjectId id, ReadOnlySpan<byte> payload)
+    private Span<byte> ShortBuffer => _large.AsSpan(0, Width * ShortStride);
+    private Span<byte> MediumBuffer => _large.AsSpan(Width * ShortStride, Width * MediumStride);
+    private Span<byte> LongBuffer => _large.AsSpan(Width * (ShortStride + MediumStride), Width * LongStride);
+
+    internal void Add(ObjectId id, scoped ReadOnlySpan<byte> payload)
     {
         // Reserve 9 bytes for padding and 11 or 12 bytes for the header.
         if (!Avx2.IsSupported || !Ssse3.IsSupported || id.Format != GitObjectFormat.Sha1 || payload.Length > LongStride - 21)
             GitObject.VerifyPayload(id, GitObjectKind.Commit, payload);
-        else if (payload.Length <= ShortStride - 20)
-            _short.Add(id, payload, _buffer);
+        else if (payload.Length <= TinyStride - 20)
+            _tiny.Add(id, payload, _buffer);
         else
-            _long.Add(id, payload, _large);
+        {
+            _large ??= ArrayPool<byte>.Shared.Rent(Width * (ShortStride + MediumStride + LongStride));
+            if (payload.Length <= ShortStride - 20)
+                _short.Add(id, payload, ShortBuffer);
+            else if (payload.Length <= MediumStride - 21)
+                _medium.Add(id, payload, MediumBuffer);
+            else
+                _long.Add(id, payload, LongBuffer);
+        }
     }
 
     internal void Flush()
     {
-        _short.Flush(_buffer);
-        _long.Flush(_large);
+        _tiny.Flush(_buffer);
+        if (_large is not null)
+        {
+            _short.Flush(ShortBuffer);
+            _medium.Flush(MediumBuffer);
+            _long.Flush(LongBuffer);
+        }
+    }
+
+    public void Dispose()
+    {
+        if (_large is not null) ArrayPool<byte>.Shared.Return(_large);
+        _large = null;
     }
 
     private struct Group
     {
-        private Entries _entries;
+        // Store the five expected words in the same order as the
+        // working vectors. A zero end marks an inactive lane.
+        private Column _a, _b, _c, _d, _e, _ends;
         private int _count, _max;
 
         internal void Add(ObjectId id, ReadOnlySpan<byte> payload, Span<byte> buffer)
@@ -64,7 +90,8 @@ internal ref struct CommitBatch
             bytes[length] = 0x80;
             bytes[(length + 1)..(end - 4)].Clear();
             BinaryPrimitives.WriteUInt32BigEndian(bytes[(end - 4)..], (uint)length * 8);
-            _entries[_count++] = (id, end);
+            id.GetSha1Words(out _a[_count], out _b[_count], out _c[_count], out _d[_count], out _e[_count]);
+            _ends[_count++] = (uint)end;
             _max = Math.Max(end, _max);
             if (_count == Width) Flush(buffer);
         }
@@ -136,12 +163,12 @@ internal ref struct CommitBatch
                 h4 += e;
                 // Each lane is checked at its own last block. Later values in
                 // that lane, and unused lanes in a partial batch, are ignored.
-                for (int i = 0; i < _count; i++)
-                {
-                    if (_entries[i].End != offset + 64) continue;
-                    if (!_entries[i].Id.MatchesSha1(h0[i], h1[i], h2[i], h3[i], h4[i]))
-                        throw new InvalidDataException("Git object hash mismatch.");
-                }
+                var complete = Vector512.Equals(Vector512.Create<uint>(_ends), Vector512.Create((uint)(offset + 64)));
+                var mismatch = (h0 ^ Vector512.Create<uint>(_a)) | (h1 ^ Vector512.Create<uint>(_b)) |
+                    (h2 ^ Vector512.Create<uint>(_c)) | (h3 ^ Vector512.Create<uint>(_d)) |
+                    (h4 ^ Vector512.Create<uint>(_e));
+                if ((mismatch & complete) != Words.Zero)
+                    throw new InvalidDataException("Git object hash mismatch.");
 
                 [MethodImpl(MethodImplOptions.AggressiveInlining)]
                 void Round(Words word, Words f, uint k)
@@ -155,6 +182,8 @@ internal ref struct CommitBatch
                     a = next;
                 }
             }
+            // A shorter subsequent group must ignore every unused lane.
+            _ends = default;
             _count = _max = 0;
         }
     }
