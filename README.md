@@ -376,7 +376,7 @@ deletions need no search.
 | Revisions | Branch and remote names, lightweight and annotated tags, unique hex prefixes of at least four digits, `^`, `~`, `^{}` and typed peeling | Alternates, promisor remotes, replacement objects and grafts are unsupported. |
 | History | Bounded first-parent walks, full ancestry in time or topological order, ancestor tests, merge bases, two-dot and symmetric ranges, tag globs, merged tags and nearest tag | A fresh two-dot range in time order tracks reachable IDs. Topological and symmetric queries retain graph edges. Description considers ten candidates. Renamed annotations requiring a long description are unsupported. |
 | Trees | Point lookup, recursive file enumeration, executable bits, symlinks, gitlinks, raw blobs, text hunks, diffstat and optional rename detection | Symlinks and submodules are never followed. Copy detection is unsupported. Limits are 64 MiB per metadata object or text read, 128 MiB of active tree data, 1,024 directory levels and 1 MiB per path. |
-| Transfers | Local paths, file URLs, smart HTTPS and provider-backed SSH | Network interop is tested against isolated Git services on loopback. Fetch requires protocol v2. Push sends whole objects and requires complete source history. |
+| Transfers | Local paths, file URLs, smart HTTPS and provider-backed SSH | Fetch requires protocol v2. Push sends whole objects and requires complete source history. Network tests use isolated loopback services. |
 | Platform | Both targets run in the Windows and Linux CI matrix | Development measurements use Linux x64. |
 
 Missing revisions raise `KeyNotFoundException`. A missing named object raises
@@ -404,6 +404,12 @@ with SHA-256, reftable and `git refs verify` support, set
 offers the same option through `git_interop` on Windows and Linux.
 Git runs in isolated temporary repositories without user configuration.
 Network tests use loopback only.
+
+A separate read-only check on Linux used GitHub's public LibGit2Sharp
+repository over HTTPS. Both runtimes fetched an exact SHA-1 commit at
+depth one, deepened and unshallowed it, then verified an independent
+bare clone with `git fsck --strict`. Refreshing the unchanged mirror
+received no pack. Hosted authentication, SSH and pushes remain unverified.
 
 ## Benchmarks
 
