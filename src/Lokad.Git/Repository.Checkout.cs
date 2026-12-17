@@ -40,9 +40,10 @@ public sealed partial class Repository
         var head = repo.FindReference("HEAD") ?? throw new InvalidDataException("Missing HEAD.");
         if (mixed)
         {
+            int version = repo.ReadIndexForUpdate(token).Version;
             var files = repo.EnumerateFiles(target, token).Select(e => new GitIndexEntry(e)).ToArray();
             new WorktreePaths(repo).Validate(files.Select(e => e.File), token);
-            transaction.Stage(IndexPath, s => WorktreeIndex.Write(s, Format, files, token), token);
+            transaction.Stage(IndexPath, s => WorktreeIndex.Write(s, Format, files, token, version), token);
         }
         else if (repo.ReadIndex(token).Any(e => e.Stage != 0))
             throw new InvalidOperationException("Resolve conflicts before a soft reset.");
@@ -93,7 +94,7 @@ public sealed partial class Repository
         var indexPath = Path.Combine(GitDirectory, "index");
         transaction.Reserve(indexPath);
         repo.CheckNoIntegration();
-        var entries = WorktreeIndex.Read(indexPath, Format, token);
+        var (entries, version) = repo.ReadIndexForUpdate(token);
         var head = repo.FindReference("HEAD") ?? throw new InvalidDataException("Missing HEAD.");
         var updates = HeadUpdates(head, reset);
         ObjectId target;
@@ -130,7 +131,7 @@ public sealed partial class Repository
 
         using var plan = new WorktreeChanges(repo, paths, token);
         var next = plan.Prepare(head.Id, target, entries, reset.HasValue);
-        transaction.Stage(indexPath, stream => WorktreeIndex.Write(stream, Format, next, token), token);
+        transaction.Stage(indexPath, stream => WorktreeIndex.Write(stream, Format, next, token, version), token);
         repo._refs.StageUpdates(transaction, repo, updates, committer,
             reset.HasValue ? $"reset: moving to {target}" : $"checkout: moving to {revision}", token, allowRootRefs: true);
         var changed = new List<GitPath>();

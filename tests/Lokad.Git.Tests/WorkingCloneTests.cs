@@ -36,7 +36,7 @@ public sealed class WorkingCloneTests : IDisposable
             Assert.Equal(ReaderFixture.FilePath, new FileInfo(FileAt("link")).LinkTarget);
         }
         else Assert.Equal(ReaderFixture.FilePath, File.ReadAllText(FileAt("link")));
-        var index = WorktreeIndex.Read(FileAt(".git/index"), repo.Format, default);
+        var index = WorktreeIndex.Read(FileAt(".git/index"), repo.Format, default).Entries;
         Assert.Equal(repo.EnumerateFiles(repo.Resolve("HEAD")), index.Select(i => i.File));
     }
 

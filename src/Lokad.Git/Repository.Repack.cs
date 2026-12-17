@@ -164,7 +164,7 @@ public sealed partial class Repository
             if (head.Id.HasValue) roots.Add(head.Id.Value);
             foreach (var reference in checkout._refs.Enumerate(token))
                 if (reference.Id.HasValue) roots.Add(reference.Id.Value);
-            foreach (var entry in WorktreeIndex.Read(index, Format, token, roots))
+            foreach (var entry in WorktreeIndex.Read(index, Format, token, roots).Entries)
                 if (entry.File.Mode != GitFileMode.GitLink) roots.Add(entry.File.Id);
             foreach (string name in new[] { "ORIG_HEAD", "FETCH_HEAD", "AUTO_MERGE", "BISECT_HEAD" })
                 AddRecords(Path.Combine(path, name), log: false);

@@ -18,15 +18,15 @@ internal static class WorktreeIndex
     private const int Limit = 128 << 20;
     private const int PathMask = 0xfff;
 
-    internal static GitIndexEntry[] Read(string path, GitObjectFormat format, CancellationToken token,
-        HashSet<ObjectId>? protectedObjects = null)
+    internal static (GitIndexEntry[] Entries, int? Version) Read(string path, GitObjectFormat format,
+        CancellationToken token, HashSet<ObjectId>? protectedObjects = null)
     {
         token.ThrowIfCancellationRequested();
         var info = new FileInfo(path);
         if (info.LinkTarget != null) throw new NotSupportedException("Index links are unsupported.");
         FileStream input;
         try { input = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete); }
-        catch (FileNotFoundException) { return []; }
+        catch (FileNotFoundException) { return ([], null); }
         using (input)
         {
             if (input.Length > Limit) throw new NotSupportedException("Index exceeds 128 MiB.");
@@ -40,8 +40,8 @@ internal static class WorktreeIndex
         }
     }
 
-    private static GitIndexEntry[] Decode(ReadOnlySpan<byte> data, GitObjectFormat format, CancellationToken token,
-        HashSet<ObjectId>? protectedObjects)
+    private static (GitIndexEntry[] Entries, int Version) Decode(ReadOnlySpan<byte> data, GitObjectFormat format,
+        CancellationToken token, HashSet<ObjectId>? protectedObjects)
     {
         int size = format.ByteLength();
         if (data.Length < 12 + size || !data.StartsWith("DIRC"u8)) throw Invalid();
@@ -114,7 +114,7 @@ internal static class WorktreeIndex
                 ProtectExtension(body.Slice(8, length), body.StartsWith("TREE"u8), size, protectedObjects, token);
             body = body[(8 + length)..];
         }
-        return result;
+        return (result, version);
     }
 
     // Cached trees and resolve-undo entries can be the last references
@@ -196,7 +196,7 @@ internal static class WorktreeIndex
     }
 
     internal static void Write(Stream output, GitObjectFormat format, IReadOnlyList<GitIndexEntry> entries,
-        CancellationToken token, int version = 2)
+        CancellationToken token, int version)
     {
         token.ThrowIfCancellationRequested();
         if (version is < 2 or > 4) throw new ArgumentOutOfRangeException(nameof(version));

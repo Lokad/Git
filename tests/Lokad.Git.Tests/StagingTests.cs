@@ -169,6 +169,7 @@ public sealed class StagingTests : IDisposable
         var change = Assert.Single(repo.CompareUnstaged());
         Assert.Equal("added.txt", change.Path.ToString());
         repo.Stage(new("added.txt"));
+        Assert.Equal(4, WorktreeIndexTests.Version(At(".git/index")));
         Assert.Empty(await GitCli.RunAsync(Root, "diff", "--name-only"));
         Assert.Empty(repo.CompareUnstaged());
         Assert.Contains(repo.CompareStaged(), c => c.Kind == GitChangeKind.Deleted);

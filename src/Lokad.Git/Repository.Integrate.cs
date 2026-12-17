@@ -70,7 +70,7 @@ public sealed partial class Repository
         var head = repo.FindReference("HEAD") ?? throw new InvalidDataException("Missing HEAD.");
         if (head.Id is not { } original) throw new InvalidOperationException("Integration requires an existing commit.");
         if (head.SymbolicTarget != null) repo.CheckOtherWorktrees(head.SymbolicTarget, token);
-        var current = repo.ReadIndex(token);
+        var (current, version) = repo.ReadIndexForUpdate(token);
         string statePath = Path.Combine(GitDirectory, IntegrationState.FileName);
         string messagePath = Path.Combine(GitDirectory, IntegrationState.MessageFile);
         files.Reserve(statePath);
@@ -104,7 +104,7 @@ public sealed partial class Repository
         var next = paths.Validate(plan.Snapshot.Files, token);
         using var changes = new WorktreeChanges(repo, paths, token);
         changes.PrepareFiles(staged, next, abort);
-        files.Stage(IndexPath, stream => WorktreeIndex.Write(stream, Format, plan.Snapshot.Index, token), token);
+        files.Stage(IndexPath, stream => WorktreeIndex.Write(stream, Format, plan.Snapshot.Index, token, version), token);
         var updates = HeadUpdates(head, plan.Head);
         if (start != null) repo.SaveOriginalHead(files, updates, head, token);
         if ((stopped ?? plan.Pending) is { } state)

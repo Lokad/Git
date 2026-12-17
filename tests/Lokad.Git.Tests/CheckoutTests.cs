@@ -41,7 +41,7 @@ public sealed class CheckoutTests : IDisposable
         Assert.Equal("mine", File.ReadAllText(At("untracked")));
         Assert.Contains($"{source.TipId} {tagged}", File.ReadAllText(At(".git/logs/HEAD")));
         Assert.Contains($"{source.TipId} {tagged}", File.ReadAllText(At(".git/logs/refs/heads/main")));
-        var index = WorktreeIndex.Read(At(".git/index"), repo.Format, default);
+        var index = WorktreeIndex.Read(At(".git/index"), repo.Format, default).Entries;
         Assert.Equal(repo.EnumerateFiles(tagged), index.Select(e => e.File));
     }
 
@@ -119,13 +119,13 @@ public sealed class CheckoutTests : IDisposable
     {
         using var source = new ReaderFixture(false, true);
         var repo = Repository.Clone(source.DirectoryPath, Target);
-        var index = WorktreeIndex.Read(At(".git/index"), repo.Format, default);
+        var index = WorktreeIndex.Read(At(".git/index"), repo.Format, default).Entries;
         var added = new GitIndexEntry(new(new GitPath("added"), GitFileMode.Regular, ObjectId.Parse(source.BlobId)));
-        using (var stream = File.Create(At(".git/index"))) WorktreeIndex.Write(stream, repo.Format, [added, .. index], default);
+        using (var stream = File.Create(At(".git/index"))) WorktreeIndex.Write(stream, repo.Format, [added, .. index], default, 2);
         File.WriteAllText(At("added"), "staged then changed");
         File.WriteAllText(At("untracked"), "mine");
         repo.Checkout("v1", Actor);
-        Assert.Equal(added, WorktreeIndex.Read(At(".git/index"), repo.Format, default)[0]);
+        Assert.Equal(added, WorktreeIndex.Read(At(".git/index"), repo.Format, default).Entries[0]);
         Assert.Equal("staged then changed", File.ReadAllText(At("added")));
         Assert.Equal("mine", File.ReadAllText(At("untracked")));
     }
@@ -147,6 +147,7 @@ public sealed class CheckoutTests : IDisposable
             repo.HardReset(repo.Resolve("HEAD"), Actor, source.DirectoryPath);
             repo.Clean(new() { Directories = true, IncludeIgnored = true, Delete = true, ExpectedOrigin = source.DirectoryPath });
             repo.Checkout(id, Actor);
+            Assert.Equal(4, WorktreeIndexTests.Version(At(".git/index")));
             Assert.False(Directory.Exists(At("build")));
             string fresh = Path.Combine(_root.FullName, "native-" + id);
             await GitCli.RunAsync(_root.FullName, "clone", "--no-local", "-c",

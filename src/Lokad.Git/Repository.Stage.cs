@@ -12,7 +12,24 @@ public sealed partial class Repository
     public IReadOnlyList<GitIndexEntry> ReadIndex(CancellationToken cancellationToken = default)
     {
         if (IsBare) throw new InvalidOperationException("A working tree is required.");
-        return WorktreeIndex.Read(IndexPath, Format, cancellationToken);
+        return WorktreeIndex.Read(IndexPath, Format, cancellationToken).Entries;
+    }
+
+    // Read the version from the same validated snapshot as the entries.
+    // A Git writer can change the encoding between operations on this reader.
+    private (GitIndexEntry[] Entries, int Version) ReadIndexForUpdate(CancellationToken token)
+    {
+        var (entries, version) = WorktreeIndex.Read(IndexPath, Format, token);
+        return (entries, version ?? InitialIndexVersion());
+    }
+
+    internal int InitialIndexVersion()
+    {
+        var setting = Configuration.LastOrDefault(e => e is { Section: "index", Subsection: null, Name: "version" });
+        if (setting == null) return 2;
+        if (int.TryParse(setting.Value, System.Globalization.CultureInfo.InvariantCulture, out int version) &&
+            version is >= 2 and <= 4) return version;
+        throw new NotSupportedException("Expected index.version between 2 and 4.");
     }
 
     /// <summary>Compares HEAD, the index and tracked files. Optionally lists nonignored untracked files.
@@ -102,8 +119,9 @@ public sealed partial class Repository
         token.ThrowIfCancellationRequested();
         var repo = WorkingCopy(false, null);
         using var index = new GitLockFile(IndexPath);
-        var selected = repo.StageFiles(repo.ReadIndex(token), exact, pattern, force, false, token);
-        WorktreeIndex.Write(index.Content, Format, selected, token);
+        var (entries, version) = repo.ReadIndexForUpdate(token);
+        var selected = repo.StageFiles(entries, exact, pattern, force, false, token);
+        WorktreeIndex.Write(index.Content, Format, selected, token, version);
         token.ThrowIfCancellationRequested();
         index.Commit(overwrite: true);
     }

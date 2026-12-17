@@ -38,7 +38,7 @@ public sealed partial class Repository
         string index = Path.Combine(GitDirectory, "index");
         using var indexLock = options.Delete ? new GitLockFile(index) : null;
         var paths = new WorktreePaths(current);
-        var files = WorktreeIndex.Read(index, Format, cancellationToken)
+        var files = WorktreeIndex.Read(index, Format, cancellationToken).Entries
             .DistinctBy(e => e.Path).Select(e => e.File);
         var tracked = paths.Validate(files, cancellationToken);
         var cleaner = new WorktreeClean(current, paths, tracked, options);

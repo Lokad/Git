@@ -105,7 +105,7 @@ alternates. Cancellation stops before publishing the clone.
 `CloneAsync` and `CloneBareAsync` also accept HTTPS and SSH URLs with
 the same [transfer options as fetch](#fetch-from-a-remote).
 
-Checkout writes a v2 index, preserves gitlinks as empty directories and
+Checkout preserves the index version, keeps gitlinks as empty directories and
 honors built-in `text`, `binary` and `eol` attributes. It requires safe UTF-8
 paths. Windows clones store symlink targets as regular files. Linux clones
 create symlinks with relative targets confined to the tree. External
@@ -148,6 +148,12 @@ describe file content that may exist only on disk. `ReadIndex()` includes
 conflict stages. Use `Stage(path)` for a file or directory or `StageAll()`
 for the whole worktree. Staging skips ignored additions unless forced.
 It checks file bytes even if size and timestamp match the index.
+
+Lokad.Git creates a v2 index by default. Set `index.version` to 2, 3 or 4
+before the first write to choose the format. Lokad.Git writes the selected
+version even when Git would encode ordinary v3 entries as v2. Subsequent
+writes preserve the current index version, including Git's v4 path
+compression. Extended entry flags and assume-unchanged entries are unsupported.
 
 `Move` carries local edits. `Remove` and `Restore` require the expected
 origin when deleting or replacing a file in a clone. Use `cached: true`
@@ -372,7 +378,7 @@ deletions need no search.
 | --- | --- | --- |
 | Storage | SHA-1 and SHA-256, loose objects, v2 pack indexes, offset and reference deltas | Individual indexes with reverse maps must fit the 256 MiB cache. Chains are limited to 4,096 entries. Reads check index checksums, pack headers and trailers, zlib streams and object hashes for the requested chain. They do not audit unrelated pack entries. |
 | Discovery | Bare and working repositories, gitfiles, linked worktrees, common directories, UTF-8 config and multivalued settings | Configuration is read at open. User config and unconditional includes require explicit `RepositoryOptions`. Enable includes only for trusted input. Conditional includes are unsupported. Config is limited to 4 MiB. |
-| Authoring | Status, staging, commits, amendments, branches, tags and resets | Worktree operations require safe UTF-8 paths, a full index and built-in conversions. Index writes use v2 and invalidate stat data. No hooks or recursive submodule updates. |
+| Authoring | Index versions 2–4, status, staging, commits, amendments, branches, tags and resets | Worktree operations require safe UTF-8 paths, a full index and built-in conversions. Index writes invalidate stat data. No hooks or recursive submodule updates. |
 | Signatures | Raw object reads preserve signature bytes | Signing and verification are unsupported. Configured commit, tag and push signing policies, including conditional push signing, and required merge verification block the affected operations. |
 | References | Loose and packed refs, reftable v1 and v2, symbolic and detached HEAD, linked worktree logs | Packed refs, shallow metadata and each reftable file are limited to 32 MiB each. Each stack is limited to 64 MiB on disk, one million records and 128 MiB of expanded keys and logs. The writer indexes multi-block ref and log sections. Each record and each section index must fit a block smaller than 16 MiB. |
 | Revisions | Branch and remote names, lightweight and annotated tags, unique hex prefixes of at least four digits, `^`, `~`, `^{}` and typed peeling | Alternates, promisor remotes, replacement objects and grafts are unsupported. |

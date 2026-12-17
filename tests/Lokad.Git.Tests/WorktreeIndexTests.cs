@@ -7,6 +7,70 @@ namespace Lokad.Git.Tests;
 
 public sealed class WorktreeIndexTests
 {
+    internal static int Version(string path) => BinaryPrimitives.ReadInt32BigEndian(File.ReadAllBytes(path).AsSpan(4));
+
+    [Theory]
+    [InlineData(2, GitObjectFormat.Sha1)]
+    [InlineData(3, GitObjectFormat.Sha1)]
+    [InlineData(4, GitObjectFormat.Sha1)]
+    [InlineData(2, GitObjectFormat.Sha256)]
+    [InlineData(3, GitObjectFormat.Sha256)]
+    [InlineData(4, GitObjectFormat.Sha256)]
+    public void AuthoringPreservesTheExistingEncodingAcrossConfigChanges(int version, GitObjectFormat format)
+    {
+        var root = Directory.CreateTempSubdirectory("lokad-index-");
+        try
+        {
+            var actor = AuthorTests.Actor;
+            var repo = Repository.Init(root.FullName, new() { Format = format });
+            var path = Path.Combine(repo.GitDirectory, "index");
+            void CheckVersion() => Assert.Equal(version, Version(path));
+            string file = Path.Combine(root.FullName, "one");
+            File.WriteAllText(file, "initial\n");
+            repo.SetConfigValues("index", null, "version", [version.ToString()]);
+            repo.StageAll();
+            CheckVersion();
+            var basis = repo.Commit(actor, actor, "initial\n"u8);
+            repo.SetConfigValues("index", null, "version", [version == 2 ? "4" : "2"]);
+            File.WriteAllText(file, "updated\n");
+            var tip = repo.Commit(actor, actor, "tracked\n"u8, new() { IncludeTracked = true });
+            CheckVersion();
+            repo.Move(new("one"), new("two"));
+            CheckVersion();
+            repo.Restore(new("one"), staged: true);
+            CheckVersion();
+            repo.Remove(new("two"), cached: true);
+            CheckVersion();
+            repo.MixedReset(basis, actor);
+            CheckVersion();
+            repo.HardReset(basis, actor);
+            CheckVersion();
+            Assert.Equal(GitIntegrationStatus.FastForwarded, repo.Merge(tip, actor).Status);
+            CheckVersion();
+            Assert.Equal("updated\n", File.ReadAllText(file));
+            repo.Checkout(basis.ToString(), actor);
+            CheckVersion();
+            Assert.Equal("initial\n", File.ReadAllText(file));
+        }
+        finally { root.Delete(true); }
+    }
+
+    [Fact]
+    public void InvalidInitialVersionDoesNotPublishAnIndexOrLeaveALock()
+    {
+        var root = Directory.CreateTempSubdirectory("lokad-index-");
+        try
+        {
+            var repo = Repository.Init(root.FullName);
+            repo.SetConfigValues("index", null, "version", ["5"]);
+            File.WriteAllText(Path.Combine(root.FullName, "one"), "new\n");
+            Assert.Throws<NotSupportedException>(() => repo.StageAll());
+            Assert.False(File.Exists(Path.Combine(repo.GitDirectory, "index")));
+            Assert.False(File.Exists(Path.Combine(repo.GitDirectory, "index.lock")));
+        }
+        finally { root.Delete(true); }
+    }
+
     [Theory]
     [InlineData(2, false)]
     [InlineData(3, false)]
@@ -30,11 +94,11 @@ public sealed class WorktreeIndexTests
             new(new(new GitPath([255]), GitFileMode.GitLink, ObjectId.Parse(fixture.FirstCommitId)))
         ];
         using (var output = File.Create(path)) WorktreeIndex.Write(output, id.Format, entries, default, version);
-        Assert.Equal(entries, WorktreeIndex.Read(path, id.Format, default));
+        Assert.Equal(entries, WorktreeIndex.Read(path, id.Format, default).Entries);
         Assert.Throws<OperationCanceledException>(() => WorktreeIndex.Read(path, id.Format, new(true)));
-        Assert.Throws<OperationCanceledException>(() => WorktreeIndex.Write(Stream.Null, id.Format, entries, new(true)));
-        Assert.Throws<InvalidDataException>(() => WorktreeIndex.Write(Stream.Null, id.Format, [entries[0], entries[0]], default));
-        Assert.Throws<InvalidDataException>(() => WorktreeIndex.Write(Stream.Null, id.Format, [entries[2], entries[1]], default));
+        Assert.Throws<OperationCanceledException>(() => WorktreeIndex.Write(Stream.Null, id.Format, entries, new(true), version));
+        Assert.Throws<InvalidDataException>(() => WorktreeIndex.Write(Stream.Null, id.Format, [entries[0], entries[0]], default, version));
+        Assert.Throws<InvalidDataException>(() => WorktreeIndex.Write(Stream.Null, id.Format, [entries[2], entries[1]], default, version));
     }
 
     [Fact]
@@ -46,9 +110,9 @@ public sealed class WorktreeIndexTests
         var entries = Repository.Open(fixture.DirectoryPath).EnumerateFiles(ObjectId.Parse(fixture.TipId))
             .Select(f => new GitIndexEntry(f)).ToArray();
         using var stream = new MemoryStream();
-        WorktreeIndex.Write(stream, format, entries, default);
+        WorktreeIndex.Write(stream, format, entries, default, 2);
         byte[] body = stream.ToArray()[..^20];
-        GitIndexEntry[] Read() => WorktreeIndex.Read(path, format, default);
+        GitIndexEntry[] Read() => WorktreeIndex.Read(path, format, default).Entries;
         void Replace(byte[] bytes) => File.WriteAllBytes(path, [.. bytes, .. SHA1.HashData(bytes)]);
         File.WriteAllBytes(path, body);
         Assert.Throws<InvalidDataException>(Read);
@@ -71,6 +135,8 @@ public sealed class WorktreeIndexTests
     [GitTheory]
     [InlineData(false, 2)]
     [InlineData(true, 2)]
+    [InlineData(false, 3)]
+    [InlineData(true, 3)]
     [InlineData(false, 4)]
     [InlineData(true, 4)]
     public async Task ExchangesTreeAndUnmergedStagesWithGit(bool sha256, int version)
@@ -82,12 +148,12 @@ public sealed class WorktreeIndexTests
         await GitCli.RunAsync(root, "read-tree", "HEAD");
         await GitCli.RunAsync(root, "update-index", "--index-version", version.ToString());
         var expected = repo.EnumerateFiles(ObjectId.Parse(source.TipId)).Select(x => new GitIndexEntry(x)).ToArray();
-        Assert.Equal(expected, WorktreeIndex.Read(path, repo.Format, default));
+        Assert.Equal(expected, WorktreeIndex.Read(path, repo.Format, default).Entries);
         var name = new string('t', 174);
         var input = Encoding.UTF8.GetBytes($"100644 {source.BlobId} 1\t{name}\n100755 {source.TaggedBlobId} 3\t{name}\n100644 {source.BlobId} 0\tz\n");
         await GitCli.RunWithInputAsync(root, input, "update-index", "--index-info");
         var listing = await GitCli.RunAsync(root, "ls-files", "--stage", "-z");
-        var entries = WorktreeIndex.Read(path, repo.Format, default);
+        var entries = WorktreeIndex.Read(path, repo.Format, default).Entries;
         Assert.Equal([1, 3], entries.Where(e => e.Path.ToString() == name).Select(e => e.Stage));
         using (var output = File.Create(path)) WorktreeIndex.Write(output, repo.Format, entries, default, version);
         Assert.Equal(listing, await GitCli.RunAsync(root, "ls-files", "--stage", "-z"));

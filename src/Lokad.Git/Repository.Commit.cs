@@ -149,16 +149,16 @@ public sealed partial class Repository
         var head = repo.FindReference("HEAD") ?? throw new InvalidDataException("Missing HEAD.");
         var previous = head.Id is { } id ? repo.ReadCommit(id, cancellationToken) : null;
         if (options.Amend && previous == null) throw new InvalidOperationException("No commit to amend.");
-        var entries = repo.ReadIndex(cancellationToken);
+        var (entries, version) = repo.ReadIndexForUpdate(cancellationToken);
         if (entries.Any(e => e.Stage != 0)) throw new InvalidOperationException("The index contains unresolved conflicts.");
         if (options.IncludeTracked)
         {
             entries = repo.StageFiles(entries, null, null, false, true, cancellationToken);
-            transaction.Stage(IndexPath, s => WorktreeIndex.Write(s, Format, entries, cancellationToken), cancellationToken);
+            transaction.Stage(IndexPath, s => WorktreeIndex.Write(s, Format, entries, cancellationToken, version), cancellationToken);
         }
         var tree = repo.IndexTree(entries, cancellationToken);
         IReadOnlyList<ObjectId> parents = previous == null ? [] : options.Amend ? previous.Parents : [previous.Id];
-        if (!options.AllowEmpty && (parents.Count == 0 && entries.Count == 0 ||
+        if (!options.AllowEmpty && (parents.Count == 0 && entries.Length == 0 ||
             parents.Count == 1 && repo.ReadCommit(parents[0], cancellationToken).TreeId == tree))
             throw new InvalidOperationException("The commit would be empty.");
         var commit = repo.WriteCommit(tree, parents, author, committer, message, options.EncodingName, cancellationToken);

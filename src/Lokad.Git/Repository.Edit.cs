@@ -13,12 +13,12 @@ public sealed partial class Repository
         var repo = WorkingCopy(!staged, expectedOrigin);
         var paths = new WorktreePaths(repo);
         using var index = new GitLockFile(IndexPath);
-        var entries = repo.ReadIndex(cancellationToken);
+        var (entries, version) = repo.ReadIndexForUpdate(cancellationToken);
         if (staged)
         {
             var original = repo.HeadEntry(path, cancellationToken);
             if (original == null && !entries.Any(e => e.Path == path)) throw new FileNotFoundException();
-            repo.ReplaceIndexEntry(index, paths, entries, path, original, cancellationToken);
+            repo.ReplaceIndexEntry(index, paths, version, entries, path, original, cancellationToken);
             index.Commit(overwrite: true);
             return;
         }
@@ -46,7 +46,7 @@ public sealed partial class Repository
         var repo = WorkingCopy(!cached, expectedOrigin);
         var paths = new WorktreePaths(repo);
         using var index = new GitLockFile(IndexPath);
-        var entries = repo.ReadIndex(cancellationToken);
+        var (entries, version) = repo.ReadIndexForUpdate(cancellationToken);
         var files = paths.Validate(entries.Where(e => e.Stage == 0).Select(e => e.File), cancellationToken);
         if (!files.TryGetValue(name, out var file) || file.Path != path)
             throw new InvalidOperationException("Remove requires a resolved index entry.");
@@ -58,7 +58,7 @@ public sealed partial class Repository
         bool dirty = reader.Read(name, file, false, cancellationToken) != file;
         if (cached ? modified && dirty : modified || dirty && kind != DiskKind.Missing)
             throw new GitCheckoutConflictException(name);
-        repo.ReplaceIndexEntry(index, paths, entries, path, null, cancellationToken);
+        repo.ReplaceIndexEntry(index, paths, version, entries, path, null, cancellationToken);
         bool delete = !cached && kind != DiskKind.Missing;
         if (delete)
         {
@@ -79,7 +79,7 @@ public sealed partial class Repository
         var repo = WorkingCopy(false, null);
         var paths = new WorktreePaths(repo);
         using var index = new GitLockFile(IndexPath);
-        var entries = repo.ReadIndex(cancellationToken);
+        var (entries, version) = repo.ReadIndexForUpdate(cancellationToken);
         var files = paths.Validate(entries.DistinctBy(e => e.Path).Select(e => e.File), cancellationToken);
         paths.CheckParents(from);
         paths.CheckParents(to);
@@ -87,7 +87,7 @@ public sealed partial class Repository
             entries.Any(e => e.Path == source && e.Stage != 0) || paths.Kind(from) is DiskKind.Directory or DiskKind.Missing)
             throw new GitCheckoutConflictException(from);
         if (files.ContainsKey(to) || paths.Kind(to) != DiskKind.Missing) throw new GitCheckoutConflictException(to);
-        repo.ReplaceIndexEntry(index, paths, entries, source, file with { Path = destination }, cancellationToken);
+        repo.ReplaceIndexEntry(index, paths, version, entries, source, file with { Path = destination }, cancellationToken);
         paths.CheckParents(from);
         paths.CheckParents(to);
         File.Move(paths.Full(from), paths.Full(to));
@@ -101,13 +101,13 @@ public sealed partial class Repository
         return head.Id is { } id ? FindEntry(id, path, token) : null;
     }
 
-    private void ReplaceIndexEntry(GitLockFile index, WorktreePaths paths, IReadOnlyList<GitIndexEntry> entries,
+    private void ReplaceIndexEntry(GitLockFile index, WorktreePaths paths, int version, IReadOnlyList<GitIndexEntry> entries,
         GitPath path, GitTreeEntry? replacement, CancellationToken token)
     {
         var next = entries.Where(e => e.Path != path).ToList();
         if (replacement is { } file) next.Add(new(file));
         paths.Validate(next.DistinctBy(e => e.Path).Select(e => e.File), token);
-        WorktreeIndex.Write(index.Content, Format, next.OrderBy(e => e.Path).ThenBy(e => e.Stage).ToArray(), token);
+        WorktreeIndex.Write(index.Content, Format, next.OrderBy(e => e.Path).ThenBy(e => e.Stage).ToArray(), token, version);
         index.Prepare();
         token.ThrowIfCancellationRequested();
     }
