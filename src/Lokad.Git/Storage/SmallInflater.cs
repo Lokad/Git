@@ -1,14 +1,15 @@
 using System.Buffers.Binary;
 using System.Numerics;
+using System.Runtime.CompilerServices;
 using System.Runtime.Intrinsics;
 using System.Runtime.Intrinsics.X86;
 
 namespace Lokad.Git;
 
-// Small Git objects and delta programs often use fixed-Huffman DEFLATE
-// blocks. Avoid creating a stream and inflater per entry in this case. Any
-// unsupported encoding or failed check goes through the normal zlib reader.
-internal static class FixedInflater
+// Decode fixed blocks and small single dynamic blocks without allocating
+// a stream per entry. Any unsupported encoding or failed check goes
+// through the normal zlib reader from the beginning of the entry.
+internal static partial class SmallInflater
 {
     private static readonly ushort[] Symbols = CreateTable();
     private static ReadOnlySpan<ushort> Lengths =>
@@ -39,13 +40,17 @@ internal static class FixedInflater
         }
     }
 
+    // Restrict dynamic tables to short streams where zlib setup is
+    // expensive relative to decoding. TryDecode checks the actual trees.
     internal static bool CanDecode(ReadOnlySpan<byte> data) =>
         data.Length >= 8 && data[0] == 0x78 && (data[1] & 32) == 0 &&
-        (0x7800 + data[1]) % 31 == 0 && (data[2] & 6) == 2;
+        (0x7800 + data[1]) % 31 == 0 && ((data[2] & 6) == 2 ||
+            (data.Length is >= 10 and <= 512 && (data[2] & 7) == 5));
 
     internal static bool TryDecode(ReadOnlySpan<byte> data, Span<byte> output)
     {
         if (!CanDecode(data) || data.Length > 65536) return false;
+        if ((data[2] & 7) == 5) return TryDynamic(data, output);
         bool final = (data[2] & 1) != 0;
         int bit = 19; // zlib header, BFINAL, BTYPE
         int end = (data.Length - 4) * 8;
@@ -84,35 +89,53 @@ internal static class FixedInflater
                 continue;
             }
 
-            if (symbol > 285 || bit >= end) return false;
-            int index = symbol - 257;
-            int extra = index is < 8 or 28 ? 0 : (index >> 2) - 1;
-            int length = Lengths[index] + (Peek(data, bit) & ((1 << extra) - 1));
-            bit += extra;
-            if (length > output.Length - written || bit >= end) return false;
-
-            int distanceCode = DistanceCodes[Peek(data, bit) & 31];
-            bit += 5;
-            if (distanceCode >= 30 || bit >= end) return false;
-            int distance = distanceCode + 1;
-            if (distanceCode >= 4)
-            {
-                extra = (distanceCode >> 1) - 1;
-                distance = 1 + ((2 + (distanceCode & 1)) << extra) + (Peek(data, bit) & ((1 << extra) - 1));
-                bit += extra;
-            }
-            if (distance > written) return false;
-            // Copies can overlap. Double the available prefix on each step.
-            int start = written - distance;
-            while (length > 0)
-            {
-                int n = Math.Min(written - start, length);
-                output.Slice(start, n).CopyTo(output[written..]);
-                written += n;
-                length -= n;
-            }
+            if (!CopyMatch(symbol, data, ref bit, end, output, ref written, default)) return false;
         }
         return false;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool CopyMatch(int symbol, ReadOnlySpan<byte> data, ref int bit, int end,
+        Span<byte> output, ref int written, ReadOnlySpan<ushort> distances)
+    {
+        if (symbol > 285 || bit >= end) return false;
+        int index = symbol - 257;
+        int extra = index is < 8 or 28 ? 0 : (index >> 2) - 1;
+        int length = Lengths[index] + (Peek(data, bit) & ((1 << extra) - 1));
+        bit += extra;
+        if (length > output.Length - written || bit >= end) return false;
+
+        int distanceCode;
+        if (distances.IsEmpty)
+        {
+            distanceCode = DistanceCodes[Peek(data, bit) & 31];
+            bit += 5;
+        }
+        else
+        {
+            int code = distances[Peek(data, bit) & 15];
+            distanceCode = code & 511;
+            bit += code >> 9;
+        }
+        if (distanceCode >= 30 || bit >= end) return false;
+        int distance = distanceCode + 1;
+        if (distanceCode >= 4)
+        {
+            extra = (distanceCode >> 1) - 1;
+            distance = 1 + ((2 + (distanceCode & 1)) << extra) + (Peek(data, bit) & ((1 << extra) - 1));
+            bit += extra;
+        }
+        if (distance > written) return false;
+        // Copies can overlap. Double the available prefix on each step.
+        int start = written - distance;
+        while (length > 0)
+        {
+            int n = Math.Min(written - start, length);
+            output.Slice(start, n).CopyTo(output[written..]);
+            written += n;
+            length -= n;
+        }
+        return true;
     }
 
     // Fixed codes for literals 0..143 occupy exactly eight bits. Align the

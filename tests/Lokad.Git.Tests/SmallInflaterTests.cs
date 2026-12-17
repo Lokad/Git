@@ -2,8 +2,67 @@ using System.IO.Compression;
 
 namespace Lokad.Git.Tests;
 
-public sealed class FixedInflaterTests
+public sealed class SmallInflaterTests
 {
+    [Fact]
+    public void DynamicBlockMatchesZlibAndRejectsBrokenTablesLengthsAndChecksums()
+    {
+        // Pin a commit compressed with dynamic trees independently of the
+        // platform's choice of compression strategy.
+        var data = Convert.FromBase64String(
+            "eJydjVsKwjAQRf+zivkXJMlMHgUR/XEFbiCPiS1YU2KELt9id+D9Olw4nN6YQRUMRhqnUIfBl0w5opRM1ppBKY5DjqR1JrGExq8ODqkEZZCSJRMTus3Q6It3NnmHPpJCOWgnwqePtcGd3x2uO5/278JrmJcnH2t7nEE5a+VvcJBbWqQ6z1Pv/I8rbtMKfWRovHDonDdItWXxBfD1Rs0=");
+        Assert.Equal(5, data[2] & 7);
+        var actual = new byte[236];
+        Assert.True(SmallInflater.TryDecode(data, actual));
+        Check(data);
+        Assert.False(SmallInflater.TryDecode(data, new byte[235]));
+        Assert.False(SmallInflater.TryDecode(data, new byte[237]));
+        Assert.False(SmallInflater.TryDecode([.. data, 0], actual));
+        Assert.False(SmallInflater.TryDecode([.. data, .. data], actual));
+        for (int n = 0; n < data.Length; n++)
+            Assert.False(SmallInflater.TryDecode(data.AsSpan(0, n), actual));
+        for (int n = 0; n < data.Length * 8; n++)
+        {
+            data[n / 8] ^= (byte)(1 << (n % 8));
+            if (SmallInflater.TryDecode(data, actual)) Check(data);
+            data[n / 8] ^= (byte)(1 << (n % 8));
+        }
+
+        void Check(byte[] encoded)
+        {
+            using var zlib = new ZLibStream(new MemoryStream(encoded), CompressionMode.Decompress);
+            var expected = new byte[actual.Length];
+            zlib.ReadExactly(expected);
+            Assert.Equal(-1, zlib.ReadByte());
+            Assert.Equal(expected, actual);
+        }
+    }
+
+    [Fact]
+    public void SmallDynamicBlocksDecodeRandomLiteralRunsAndOverlappingMatches()
+    {
+        var random = new Random(53136);
+        for (int i = 0; i < 1000; i++)
+        {
+            int alphabet = random.Next(2, 128);
+            int period = random.Next(20, 400);
+            byte[] expected = new byte[random.Next(period, 2048)];
+            for (int j = 0; j < period; j++) expected[j] = (byte)random.Next(alphabet);
+            for (int j = period; j < expected.Length; j++) expected[j] = expected[j - period];
+            using var buffer = new MemoryStream();
+            using (var stream = new ZLibStream(buffer, CompressionLevel.Optimal, leaveOpen: true))
+                stream.Write(expected);
+            var input = buffer.ToArray();
+            if ((input[2] & 7) != 5) continue;
+            var actual = new byte[expected.Length + 2];
+            actual.AsSpan().Fill(0xcc);
+            if (SmallInflater.TryDecode(input, actual.AsSpan(1, expected.Length)))
+                Assert.Equal(expected, actual[1..^1]);
+            Assert.Equal(0xcc, actual[0]);
+            Assert.Equal(0xcc, actual[^1]);
+        }
+    }
+
     [Fact]
     public void FixedBlocksShareHistoryAtEveryBitAlignment()
     {
@@ -36,15 +95,15 @@ public sealed class FixedInflaterTests
             }
             Assert.Equal(expected, actual);
             actual.AsSpan().Clear();
-            Assert.True(FixedInflater.TryDecode(input, actual));
+            Assert.True(SmallInflater.TryDecode(input, actual));
             Assert.Equal(expected, actual);
-            Assert.False(FixedInflater.TryDecode(Encode(start + empty + "010" + copy), actual));
-            Assert.False(FixedInflater.TryDecode(Encode(start + empty + "111" + copy), actual));
-            Assert.False(FixedInflater.TryDecode(Encode(start + empty + "101" + copy), actual));
-            Assert.False(FixedInflater.TryDecode(Encode(start + empty + "100" + copy), actual));
-            Assert.False(FixedInflater.TryDecode(Encode(start + "110" + copy + empty), actual));
+            Assert.False(SmallInflater.TryDecode(Encode(start + empty + "010" + copy), actual));
+            Assert.False(SmallInflater.TryDecode(Encode(start + empty + "111" + copy), actual));
+            Assert.False(SmallInflater.TryDecode(Encode(start + empty + "101" + copy), actual));
+            Assert.False(SmallInflater.TryDecode(Encode(start + empty + "100" + copy), actual));
+            Assert.False(SmallInflater.TryDecode(Encode(start + "110" + copy + empty), actual));
             input[^1] ^= 1;
-            Assert.False(FixedInflater.TryDecode(input, actual));
+            Assert.False(SmallInflater.TryDecode(input, actual));
         }
     }
 
@@ -73,7 +132,7 @@ public sealed class FixedInflaterTests
             System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(input.AsSpan(end), Checksum(expected));
             var actual = new byte[expected.Length + 2];
             actual.AsSpan().Fill(0xcc);
-            Assert.True(FixedInflater.TryDecode(input.AsSpan(0, end + 4), actual.AsSpan(1, expected.Length)));
+            Assert.True(SmallInflater.TryDecode(input.AsSpan(0, end + 4), actual.AsSpan(1, expected.Length)));
             Assert.Equal(expected, actual[1..^1]);
             Assert.Equal(0xcc, actual[0]);
             Assert.Equal(0xcc, actual[^1]);
@@ -88,10 +147,10 @@ public sealed class FixedInflaterTests
         {
             var data = bytes.AsSpan(0, size);
             data.Fill(255);
-            Assert.Equal(Checksum(data), FixedInflater.Adler32(data));
+            Assert.Equal(Checksum(data), SmallInflater.Adler32(data));
             new Random(size).NextBytes(data);
             int split = size / 3;
-            Assert.Equal(Checksum(data), FixedInflater.Adler32(data[split..], FixedInflater.Adler32(data[..split])));
+            Assert.Equal(Checksum(data), SmallInflater.Adler32(data[split..], SmallInflater.Adler32(data[..split])));
         }
     }
 
@@ -120,12 +179,12 @@ public sealed class FixedInflaterTests
             random.NextBytes(bytes);
             for (int i = period; i < bytes.Length; i++) bytes[i] = bytes[i - period];
             var compressed = Compress(bytes);
-            if (!FixedInflater.CanDecode(compressed)) continue;
+            if (!SmallInflater.CanDecode(compressed)) continue;
             var actual = new byte[size];
-            Assert.True(FixedInflater.TryDecode(compressed, actual));
+            Assert.True(SmallInflater.TryDecode(compressed, actual));
             Assert.Equal(bytes, actual);
-            Assert.False(FixedInflater.TryDecode(compressed, new byte[size + 1]));
-            if (size > 0) Assert.False(FixedInflater.TryDecode(compressed, new byte[size - 1]));
+            Assert.False(SmallInflater.TryDecode(compressed, new byte[size + 1]));
+            if (size > 0) Assert.False(SmallInflater.TryDecode(compressed, new byte[size - 1]));
             matched++;
         }
         Assert.True(matched > 50);
@@ -137,17 +196,17 @@ public sealed class FixedInflaterTests
         var bytes = "a Git tree with a Git tree and a Git tree"u8.ToArray();
         var data = Compress(bytes);
         var actual = new byte[bytes.Length];
-        Assert.True(FixedInflater.TryDecode(data, actual));
+        Assert.True(SmallInflater.TryDecode(data, actual));
         for (int size = 0; size < data.Length; size++)
-            Assert.False(FixedInflater.TryDecode(data.AsSpan(0, size), actual));
-        Assert.False(FixedInflater.TryDecode([.. data, 0], actual));
-        Assert.False(FixedInflater.TryDecode([.. data, .. data], actual));
+            Assert.False(SmallInflater.TryDecode(data.AsSpan(0, size), actual));
+        Assert.False(SmallInflater.TryDecode([.. data, 0], actual));
+        Assert.False(SmallInflater.TryDecode([.. data, .. data], actual));
         for (int i = 0; i < data.Length; i++)
         for (int bit = 0; bit < 8; bit++)
         {
             data[i] ^= (byte)(1 << bit);
             // RFC 1951 permits the unused padding bits before the trailer to vary.
-            if (FixedInflater.TryDecode(data, actual))
+            if (SmallInflater.TryDecode(data, actual))
             {
                 Assert.Equal(data.Length - 5, i);
                 Assert.Equal(bytes, actual);
@@ -167,10 +226,10 @@ public sealed class FixedInflaterTests
             random.NextBytes(data);
             data[0] = 0x78;
             data[1] = 0x01;
-            data[2] = (byte)((data[2] & 249) | 2);
+            data[2] = (byte)(i % 2 == 0 ? (data[2] & 249) | 2 : (data[2] & 248) | 5);
             // A zero trailer cannot be the Adler-32 of at most 257 bytes.
             data.AsSpan(^4).Clear();
-            Assert.False(FixedInflater.TryDecode(data, buffer.AsSpan(0, random.Next(buffer.Length))));
+            Assert.False(SmallInflater.TryDecode(data, buffer.AsSpan(0, random.Next(buffer.Length))));
         }
     }
 

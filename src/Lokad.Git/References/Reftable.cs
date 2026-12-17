@@ -126,7 +126,7 @@ internal sealed partial class Reftable(GitObjectFormat format, bool includeLogs)
         }
         if (written != length || z.ReadByte() != -1) throw Corrupt();
         int used = (int)input.Position;
-        uint adler = FixedInflater.Adler32(result);
+        uint adler = SmallInflater.Adler32(result);
 #if NET10_0
         // .NET 10 leaves the input positioned after the entire last read,
         // which may include the start of the next compressed log block.

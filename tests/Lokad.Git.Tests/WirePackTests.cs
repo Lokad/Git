@@ -11,7 +11,7 @@ public sealed class WirePackTests
         using var remote = new ReaderFixture(false, false, empty: true);
         using var local = new ReaderFixture(false, false, empty: true);
         byte[] first = [98, 98, 98], second = [99, 96, 99];
-        Assert.Equal(FixedInflater.Adler32(first), FixedInflater.Adler32(second));
+        Assert.Equal(SmallInflater.Adler32(first), SmallInflater.Adler32(second));
         byte[] large = new byte[(2 << 20) + 1];
         new Random(1729).NextBytes(large);
         var rows = new[] { first, second, large, first[..1] }.Select(x => PackFixture.Blob(x)).ToArray();

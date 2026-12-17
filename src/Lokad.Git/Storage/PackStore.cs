@@ -126,7 +126,7 @@ internal sealed class PackStore(string objectsDirectory, GitObjectFormat format,
                 long size = index.GetEntry(offset, pack.Length).End - pack.Position;
                 if (size is <= 0 or > 16384) return false;
                 var bytes = scratch[..(int)length];
-                if (!FixedInflater.TryDecode(pack.Peek((int)size), bytes))
+                if (!SmallInflater.TryDecode(pack.Peek((int)size), bytes))
                 {
                     using var source = new ZlibSource(pack, size);
                     using var stream = new ZLibStream(source, CompressionMode.Decompress);
@@ -401,10 +401,10 @@ internal sealed class PackStore(string objectsDirectory, GitObjectFormat format,
         if (size <= 16384 && entry.Length <= GitObject.BufferedLimit)
         {
             var compressed = pack.Peek((int)size);
-            if (FixedInflater.CanDecode(compressed))
+            if (SmallInflater.CanDecode(compressed))
             {
                 var bytes = GC.AllocateUninitializedArray<byte>((int)entry.Length);
-                if (FixedInflater.TryDecode(compressed, bytes))
+                if (SmallInflater.TryDecode(compressed, bytes))
                 {
                     if (basis is null) return GitObject.VerifyBuffer(entry.Id, kind, bytes);
                     using var instructions = new MemoryStream(bytes, writable: false);

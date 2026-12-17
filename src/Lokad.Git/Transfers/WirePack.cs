@@ -122,7 +122,7 @@ internal sealed class WirePack(Repository repo, IncomingPack output, FileStream 
             while ((n = payload.Read(buffer)) > 0)
             {
                 token.ThrowIfCancellationRequested();
-                adler = FixedInflater.Adler32(buffer.AsSpan(0, n), adler);
+                adler = SmallInflater.Adler32(buffer.AsSpan(0, n), adler);
             }
         }
         long left = Math.Max(start, member.LastRead - 3);
