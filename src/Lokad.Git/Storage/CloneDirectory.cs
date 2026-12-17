@@ -9,13 +9,13 @@ internal sealed class CloneDirectory : IDisposable
     private bool _published;
     internal string StagingPath { get; }
 
-    internal CloneDirectory(Repository source, string destination)
+    internal CloneDirectory(Repository? source, string destination)
     {
         ArgumentException.ThrowIfNullOrEmpty(destination);
         _destination = Path.TrimEndingDirectorySeparator(Path.GetFullPath(destination));
         string parent = Path.GetDirectoryName(_destination) ??
             throw new ArgumentException("Cannot clone into the filesystem root.", nameof(destination));
-        if (Within(source.CommonDirectory) || Within(source.GitDirectory))
+        if (source != null && (Within(source.CommonDirectory) || Within(source.GitDirectory)))
             throw new ArgumentException("The clone would overlap source metadata.", nameof(destination));
         _exists = Directory.Exists(_destination);
         if (_exists) CheckEmpty();

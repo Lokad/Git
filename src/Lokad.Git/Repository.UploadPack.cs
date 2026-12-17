@@ -37,7 +37,8 @@ public sealed partial class Repository
         {
             var protocol = new UploadPack(connection);
             var refs = await protocol.DiscoverAsync(token).ConfigureAwait(false);
-            return await ReceiveFetchAsync(connection, protocol, refs, remote, committer, options, progress, token)
+            var selection = new FetchSelection(remote, options, refs.Refs, refs.Head, token);
+            return await ReceiveFetchAsync(connection, protocol, refs, selection, committer, options, progress, token)
                 .ConfigureAwait(false);
         }
         catch (EndOfStreamException) when (connection is SshConnection)
@@ -48,12 +49,11 @@ public sealed partial class Repository
     }
 
     private async Task<GitFetchResult> ReceiveFetchAsync(IUploadConnection connection, UploadPack protocol,
-        RemoteRefs refs, GitRemote remote, GitIdentity committer, GitFetchOptions options,
+        RemoteRefs refs, FetchSelection selection, GitIdentity? committer, GitFetchOptions options,
         IProgress<long>? progress, CancellationToken token)
     {
         options.Validate(Format);
         if (refs.Format != Format) throw new NotSupportedException("The remote has a different object format.");
-        var selection = new FetchSelection(remote, options, refs.Refs, refs.Head, token);
         var local = _refs.Enumerate(token).ToDictionary(r => r.Name, StringComparer.Ordinal);
         using var transaction = new ReferenceFiles();
         transaction.Reserve(Path.Combine(CommonDirectory, "shallow"));

@@ -81,7 +81,7 @@ checks the structure of trees, commits and tags before publishing. It
 leaves the input stream open. This low-level operation neither updates refs
 nor checks that referenced objects exist.
 
-## Clone a local repository
+## Clone a repository
 
 `Repository.Clone(source, destination)` creates an independent working
 tree with origin tracking. Use a local path or `file://` URL and an absent
@@ -90,6 +90,9 @@ or a tag or full commit ID to detach HEAD. `Repository.CloneBare` records
 the origin URL and keeps branches under `refs/heads/` without a fetch
 refspec. Both copy verified reachable objects without hard links or
 alternates. Cancellation stops before publishing the clone.
+
+`CloneAsync` and `CloneBareAsync` also accept HTTPS and SSH URLs with
+the same [transfer options as fetch](#fetch-from-a-remote).
 
 Checkout writes a v2 index, preserves gitlinks as empty directories and
 honors built-in `text`, `binary` and `eol` attributes. It requires safe UTF-8

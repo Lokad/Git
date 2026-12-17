@@ -16,18 +16,68 @@ public sealed partial class Repository
         CancellationToken cancellationToken = default) =>
         CloneLocal(source, destination, revision, false, cancellationToken);
 
+    /// <summary>Clones a local or protocol v2 repository with a working tree.</summary>
+    public static Task<Repository> CloneAsync(string source, string destination, string? revision = null,
+        GitTransferOptions? transfer = null, CancellationToken cancellationToken = default) =>
+        CloneRemoteAsync(source, destination, revision, false, transfer ?? new(), cancellationToken);
+
+    /// <summary>Clones a local or protocol v2 repository into independent bare storage.</summary>
+    public static Task<Repository> CloneBareAsync(string source, string destination, string? revision = null,
+        GitTransferOptions? transfer = null, CancellationToken cancellationToken = default) =>
+        CloneRemoteAsync(source, destination, revision, true, transfer ?? new(), cancellationToken);
+
+    private static async Task<Repository> CloneRemoteAsync(string source, string destination, string? revision,
+        bool bare, GitTransferOptions transfer, CancellationToken token)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(source);
+        token.ThrowIfCancellationRequested();
+        var connection = await OpenConnectionAsync(source, transfer, token).ConfigureAwait(false);
+        if (connection == null) return CloneLocal(source, destination, revision, bare, token);
+        await using var lifetime = connection.ConfigureAwait(false);
+        try
+        {
+            var protocol = new UploadPack(connection);
+            var remote = await protocol.DiscoverAsync(token).ConfigureAwait(false);
+            var input = CloneSelection.Select(source, remote, revision);
+            using var stage = new CloneDirectory(null, destination);
+            var clone = input.Initialize(stage, bare);
+            var options = new GitFetchOptions { Tags = GitFetchTags.None, WriteFetchHead = false };
+            var selection = new FetchSelection(input.Refs, input.Tip, options);
+            await clone.ReceiveFetchAsync(connection, protocol, remote, selection, null, options, transfer.Progress, token)
+                .ConfigureAwait(false);
+            return FinishClone(clone, stage, input, token);
+        }
+        catch (EndOfStreamException) when (connection is SshConnection)
+        {
+            await connection.CompleteAsync(token).ConfigureAwait(false);
+            throw;
+        }
+    }
+
     private static Repository CloneLocal(string source, string destination, string? revision, bool bare,
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var input = LocalSource.Open(source, revision, cancellationToken);
-        using var stage = new CloneDirectory(input.Repository, destination);
-        var clone = Init(stage.StagingPath, new RepositoryInitOptions
+        var (repo, url) = OpenLocal(source);
+        var head = repo.FindReference("HEAD") ?? throw new InvalidDataException("Missing source HEAD.");
+        var refs = new Dictionary<string, ObjectId>(StringComparer.Ordinal);
+        foreach (var reference in repo._refs.Enumerate(cancellationToken))
         {
-            Bare = bare,
-            InitialBranch = input.Branch ?? "main",
-            Format = input.Repository.Format
-        });
+            if (CloneSelection.Include(reference.Name))
+                refs.Add(reference.Name, reference.Id ?? throw new InvalidDataException("Dangling source ref."));
+        }
+        var input = CloneSelection.Select(url, new(repo.Format, refs, head.Id, head.SymbolicTarget, []), revision);
+        using var stage = new CloneDirectory(repo, destination);
+        var clone = input.Initialize(stage, bare);
+        input.CopyObjects(repo, clone, cancellationToken);
+        return FinishClone(clone, stage, input, cancellationToken);
+    }
+
+    private static Repository FinishClone(Repository clone, CloneDirectory stage, CloneSelection input,
+        CancellationToken cancellationToken)
+    {
+        bool bare = clone.IsBare;
+        var selected = input.Branch == null ? clone.Peel(input.Tip!.Value, GitObjectKind.Commit, cancellationToken) : input.Tip;
         var changes = new List<GitReferenceUpdate>();
         if (bare) clone.SetConfigValues("remote", "origin", "url", [input.Url]);
         else
@@ -40,7 +90,7 @@ public sealed partial class Repository
                 clone.SetConfigValues("branch", branch, "merge", ["refs/heads/" + branch]);
                 if (input.Tip is { } id) changes.Add(new("refs/heads/" + branch, null, new(id)));
             }
-            if (input.Repository._refs.HeadBranch() is { } name && input.Refs.ContainsKey("refs/heads/" + name))
+            if (input.DefaultBranch is { } name && input.Refs.ContainsKey("refs/heads/" + name))
                 changes.Add(new("refs/remotes/origin/HEAD", null, new("refs/remotes/origin/" + name)));
         }
         foreach (var (name, id) in input.Refs)
@@ -49,11 +99,11 @@ public sealed partial class Repository
                 ? "refs/remotes/origin/" + name["refs/heads/".Length..] : name;
             changes.Add(new(target, null, new(id)));
         }
-        input.CopyObjects(clone, cancellationToken);
+
         if (input.Branch == null)
-            changes.Add(new("HEAD", clone.FindReference("HEAD")!.Value, new(input.Tip!.Value)));
+            changes.Add(new("HEAD", clone.FindReference("HEAD")!.Value, new(selected!.Value)));
         clone._refs.Update(clone, changes, null, "", cancellationToken);
-        if (!bare && input.Tip is { } tip) WorktreeWriter.Populate(clone, tip, cancellationToken);
+        if (!bare && selected is { } tip) WorktreeWriter.Populate(clone, tip, cancellationToken);
         return stage.Publish(cancellationToken);
     }
 
@@ -91,53 +141,56 @@ public sealed partial class Repository
         return (repo, url);
     }
 
-    private sealed record LocalSource(Repository Repository, string Url, Dictionary<string, ObjectId> Refs,
-        string? Branch, ObjectId? Tip)
+    private sealed record CloneSelection(string Url, GitObjectFormat Format, Dictionary<string, ObjectId> Refs,
+        string? Branch, string? DefaultBranch, ObjectId? Tip)
     {
-        internal static LocalSource Open(string source, string? revision, CancellationToken token)
+        internal Repository Initialize(CloneDirectory stage, bool bare) => Init(stage.StagingPath, new RepositoryInitOptions
         {
-            var (repo, url) = OpenLocal(source);
-            var refs = new Dictionary<string, ObjectId>(StringComparer.Ordinal);
-            foreach (var reference in repo._refs.Enumerate(token))
-            {
-                if (reference.Name.StartsWith("refs/heads/", StringComparison.Ordinal) ||
-                    reference.Name.StartsWith("refs/tags/", StringComparison.Ordinal))
-                    refs.Add(reference.Name, reference.Id ?? throw new InvalidDataException("Dangling source ref."));
-            }
+            Bare = bare,
+            InitialBranch = Branch ?? "main",
+            Format = Format
+        });
 
+        internal static bool Include(string name) => name.StartsWith("refs/heads/", StringComparison.Ordinal) ||
+            name.StartsWith("refs/tags/", StringComparison.Ordinal);
+
+        internal static CloneSelection Select(string url, RemoteRefs source, string? revision)
+        {
+            var refs = source.Refs.Where(r => Include(r.Key)).ToDictionary(StringComparer.Ordinal);
             const string heads = "refs/heads/";
+            string? initial = source.HeadTarget is { } target && target.StartsWith(heads, StringComparison.Ordinal)
+                ? target[heads.Length..] : null;
             if (revision == null || revision == "HEAD")
             {
-                var head = repo.FindReference("HEAD") ?? throw new InvalidDataException("Missing source HEAD.");
-                if (head.SymbolicTarget is { } target && target.StartsWith(heads, StringComparison.Ordinal))
+                if (initial != null)
                 {
-                    if (refs.TryGetValue(target, out var current)) return new(repo, url, refs, target[heads.Length..], current);
-                    if (head.Id == null) return new(repo, url, refs, target[heads.Length..], null);
-                    throw new IOException("The source branch changed while reading references.");
+                    if (refs.TryGetValue(heads + initial, out var current))
+                        return new(url, source.Format, refs, initial, initial, current);
+                    if (source.Head != null) throw new IOException("The source branch changed while reading references.");
                 }
-                if (head.Id is not { } id) throw new InvalidDataException("Unresolved source HEAD.");
-                return new(repo, url, refs, null, repo.Peel(id, GitObjectKind.Commit, token));
+                if (source.Head == null) initial ??= "main";
+                return new(url, source.Format, refs, initial, initial, source.Head);
             }
 
             bool full = revision.StartsWith("refs/", StringComparison.Ordinal);
             string branch = full ? revision : heads + revision;
             if (branch.StartsWith(heads, StringComparison.Ordinal) && refs.TryGetValue(branch, out var branchId))
-                return new(repo, url, refs, branch[heads.Length..], branchId);
+                return new(url, source.Format, refs, branch[heads.Length..], initial, branchId);
             string tag = full ? revision : "refs/tags/" + revision;
             if (refs.TryGetValue(tag, out var tagId))
-                return new(repo, url, refs, null, repo.Peel(tagId, GitObjectKind.Commit, token));
-            if (!ObjectId.TryParse(revision, out var exact) || exact.Format != repo.Format)
+                return new(url, source.Format, refs, null, initial, tagId);
+            if (!ObjectId.TryParse(revision, out var exact) || exact.Format != source.Format)
                 throw new KeyNotFoundException("No matching source branch, tag or full object ID.");
-            return new(repo, url, refs, null, repo.Peel(exact, GitObjectKind.Commit, token));
+            return new(url, source.Format, refs, null, initial, exact);
         }
 
-        internal void CopyObjects(Repository destination, CancellationToken token)
+        internal void CopyObjects(Repository repository, Repository destination, CancellationToken token)
         {
-            var shallow = Repository._refs.ReadShallow(token);
+            var shallow = repository._refs.ReadShallow(token);
             IEnumerable<ObjectId> roots = Refs.Values;
             if (Tip is { } id) roots = roots.Append(id);
             using var pack = new IncomingPack(destination);
-            var visited = Repository.VisitObjects(roots, shallow, obj => pack.Add(obj, token), token);
+            var visited = repository.VisitObjects(roots, shallow, obj => pack.Add(obj, token), token);
             pack.Prepare(token);
             pack.Publish(token);
             var boundaries = shallow.Where(visited.ContainsKey).ToArray();

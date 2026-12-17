@@ -10,6 +10,16 @@ internal sealed class FetchSelection
     private readonly Dictionary<string, ObjectId> _advertised;
     private readonly GitFetchOptions _options;
 
+    // Clone installs its own branch and tag layout after the transfer.
+    internal FetchSelection(Dictionary<string, ObjectId> refs, ObjectId? tip, GitFetchOptions options)
+    {
+        _advertised = refs;
+        _options = options;
+        _specs = [];
+        foreach (var entry in refs) Wants.Add(entry.Key, entry.Value);
+        if (tip.HasValue) Wants.Add("HEAD", tip.Value);
+    }
+
     internal FetchSelection(GitRemote remote, GitFetchOptions options, Dictionary<string, ObjectId> advertised,
         ObjectId? head, CancellationToken token)
     {

@@ -12,6 +12,67 @@ public sealed class TransferTests
     private const string HttpsUrl = "https://host.example/team/project.git";
 
     [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    public async Task BothTransportsPublishIndependentClones(bool ssh, bool bare)
+    {
+        using var source = new ReaderFixture(ssh, true);
+        var root = Directory.CreateTempSubdirectory("lokad-protocol-");
+        try
+        {
+            string path = Path.Combine(root.FullName, "copy");
+            string url = ssh ? SshUrl : HttpsUrl;
+            var script = new Script(source);
+            var session = new Session(new UploadPackTests.ShortStream(script.All));
+            using var handler = new SmartHttp(script, false, false);
+            var options = ssh ? new GitTransferOptions { SshTransport = new Provider(session) }
+                : new GitTransferOptions { HttpHandler = handler };
+            if (ssh) await Assert.ThrowsAsync<NotSupportedException>(() => Repository.CloneAsync(url, path));
+            Assert.Empty(root.EnumerateFileSystemInfos());
+            var clone = bare ? await Repository.CloneBareAsync(url, path, transfer: options) :
+                await Repository.CloneAsync(url, path, transfer: options);
+            Assert.Equal(ssh, session.Disposed);
+            Assert.Equal(bare, clone.IsBare);
+            Assert.Equal(source.TipId, clone.Resolve("HEAD").ToString());
+            Assert.Equal("refs/heads/main", clone.FindReference("HEAD")?.SymbolicTarget);
+            Assert.Equal(url, clone.FindRemote("origin")?.StoredUrls.Single());
+            if (!bare)
+            {
+                Assert.Equal("refs/remotes/origin/main", clone.FindUpstream()?.TrackingRef);
+                Assert.Equal(ReaderFixture.FileContent, File.ReadAllBytes(Path.Combine(path, ReaderFixture.FilePath)));
+            }
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public async Task CorruptOrRefusedTransferNeverPublishesAClone()
+    {
+        using var source = new ReaderFixture(false, true);
+        var root = Directory.CreateTempSubdirectory("lokad-protocol-");
+        try
+        {
+            string path = Path.Combine(root.FullName, "copy");
+            var script = new Script(source);
+            script.Replies[2][^6] ^= 128;
+            var session = new Session(new MemoryStream(script.All));
+            await Assert.ThrowsAsync<InvalidDataException>(() => Repository.CloneAsync(SshUrl, path,
+                transfer: new() { SshTransport = new Provider(session) }));
+            Assert.True(session.Disposed);
+            Assert.Empty(root.EnumerateFileSystemInfos());
+            var failed = new Session(new MemoryStream("0014ERR secret-data\n"u8.ToArray()));
+            var error = await Assert.ThrowsAsync<GitFetchRejectedException>(() => Repository.CloneAsync(SshUrl, path,
+                transfer: new() { SshTransport = new Provider(failed) }));
+            Assert.DoesNotContain("secret-data", error.ToString());
+            Assert.True(failed.Disposed);
+            Assert.Empty(root.EnumerateFileSystemInfos());
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
+    [Theory]
     [InlineData(SshUrl, "host.example", "builder", null, "team/it's mine.git", "git-upload-pack 'team/it'\\''s mine.git'")]
     [InlineData("ssh://git@host.example:2222/a%20b", "host.example", "git", 2222, "/a b", "git-upload-pack '/a b'")]
     [InlineData("ssh://[::1]/a", "::1", null, null, "/a", "git-upload-pack '/a'")]

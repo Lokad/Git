@@ -78,7 +78,7 @@ public sealed partial class Repository
     }
 
     private GitFetchResult PublishFetch(ReferenceFiles transaction, FetchSelection selection,
-        List<GitReferenceUpdate> changes, GitFetchOptions options, GitIdentity committer, ObjectId? head,
+        List<GitReferenceUpdate> changes, GitFetchOptions options, GitIdentity? committer, ObjectId? head,
         IReadOnlySet<ObjectId> previous, IReadOnlySet<ObjectId> next, int objects, long bytes, CancellationToken token)
     {
         if (!previous.SetEquals(next))
