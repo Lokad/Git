@@ -1069,6 +1069,36 @@ foreach (string layout in RangePacks.Layouts)
     FreshRange(fixture.DirectoryPath, label, ids, smoke ? 10 : 100, timeGit: false);
 }
 
+if (git && Include("range-repeat"))
+{
+    using var fixture = Empty();
+    string root = fixture.DirectoryPath;
+    var ids = RangePacks.Prepare(Generate(fixture), sha256, "standard", smoke, null);
+    int take = smoke ? 10 : 100;
+    FreshRange(root, "range-repeat-fresh", ids, take, timeGit: false);
+    var left = ids[^(take + 1)];
+    // The tip merges two siblings. Its second parent excludes both the
+    // merge and the first parent while retaining the rest of the range.
+    var full = ids.TakeLast(take).Reverse().ToArray();
+    var expected = new[] { full, full[2..] };
+    var shorter = GitCli.RunAsync(root, "rev-list", $"{left}..{ids[^3]}").GetAwaiter().GetResult();
+    if (!System.Text.Encoding.ASCII.GetString(shorter).Split('\n', StringSplitOptions.RemoveEmptyEntries)
+        .Select(ObjectId.Parse).SequenceEqual(expected[1]))
+        throw new InvalidDataException("Unexpected shorter range from Git.");
+    var reader = Repository.Open(root);
+    var output = new ObjectId[take];
+    int Read(int variant)
+    {
+        int n = 0;
+        foreach (var commit in reader.WalkRange(left, expected[variant][0])) output[n++] = commit.Id;
+        return n;
+    }
+    bool Check(int count, int variant) => output.AsSpan(0, count).SequenceEqual(expected[variant]);
+    Run("range-repeat-identical", () => Read(0), n => Check(n, 0));
+    int step = 0;
+    Run("range-repeat-moving", () => Read(++step % 2), n => Check(n, step % 2));
+}
+
 if (git && Include("commit-graph"))
 {
     using var fixture = Empty();

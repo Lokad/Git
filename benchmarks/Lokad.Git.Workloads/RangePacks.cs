@@ -36,7 +36,11 @@ internal static class RangePacks
         var original = Directory.GetFiles(directory, "pack-*.idx").Single();
         var names = PackLayout.IndexNames(original, ids[0].Format);
         void Git(params string[] args) => GitCli.RunAsync(root, args).GetAwaiter().GetResult();
-        if (source == null)
+        if (layout == "standard")
+        {
+            Git("-c", "pack.threads=1", "repack", "-adfF");
+        }
+        else if (source == null)
         {
             // Keep deltas out of both packs to isolate compression on the same IDs.
             Git("-c", "pack.threads=1", "-c", "pack.compression=" + (layout == "level1" ? "1" : "-1"),
@@ -53,6 +57,12 @@ internal static class RangePacks
             throw new InvalidDataException("Range pack does not match the generated history.");
         Git("fsck", "--strict");
         var blocks = PackLayout.Inspect(file, ids[0].Format);
+        if (layout == "standard")
+        {
+            Console.WriteLine($"# range-repeat commits_fixed={blocks.Fixed} commits_dynamic={blocks.Dynamic} " +
+                $"deltas={blocks.Deltas} {Path.GetFileName(file)}");
+            return ids;
+        }
         if (blocks.Fixed + blocks.Dynamic != ids.Length || blocks.Deltas != 0)
             throw new InvalidDataException("Expected one fixed or dynamic block per commit and no deltas.");
         Console.WriteLine($"# range-repack-{layout} commits_fixed={blocks.Fixed} commits_dynamic={blocks.Dynamic} {Path.GetFileName(file)}");
