@@ -63,14 +63,45 @@ internal sealed class PackReader : Stream
             Fill((int)length, exact: true);
     }
 
-    private void Fill(int count, bool exact = false)
+    // Interleaved branches can alternate between two distant regions.
+    // Both windows borrow the same open handle from the traversal.
+    internal PackReader WindowFor(long position, ref PackReader? alternate)
+    {
+        if (_file is null || Nearby(position)) return this;
+        if (alternate is null) return alternate = new PackReader(_file, Length);
+        return alternate.Nearby(position) ? alternate : this;
+    }
+
+    private bool Nearby(long position) =>
+        position >= _start - 4096 && position - _start <= _count + 4096;
+
+    // The ancestry walk knows the full extent of the entry. Fetch the
+    // header and compressed bytes in one read when they fit the window.
+    internal void SeekCommit(long start, long end)
+    {
+        Position = start;
+        if (_file != null && end > start && end - start <= _buffer.Length &&
+            (start < _start || end - _start > _count))
+            Fill((int)(end - start), ancestry: true);
+    }
+
+    private void Fill(int count, bool exact = false, bool ancestry = false)
     {
         if (_file is null || Position < 0 || count > Length - Position)
             throw new EndOfStreamException();
         // Header and trailer checks always precede a seek. Avoid pulling
         // in a full window at either edge just to validate the pack.
         exact |= Length > _buffer.Length && (Position == 0 || count == Length - Position);
-        _start = exact ? Position : Math.Max(0, Position - (_buffer.Length - count) / 2);
+        int room = _buffer.Length - count;
+        int behind = room / 2;
+        if (ancestry)
+        {
+            // Bias the window towards the next likely parent when we
+            // cross a nearby edge. For a distant jump read just the entry.
+            if (!Nearby(Position)) exact = true;
+            else behind = Position < _start ? room - room / 8 : room / 8;
+        }
+        _start = exact ? Position : Math.Max(0, Position - behind);
         int size = exact ? count : (int)Math.Min(Length - _start, _buffer.Length);
         _count = 0;
         ReadAt(_file, _buffer.AsSpan(0, size), _start);

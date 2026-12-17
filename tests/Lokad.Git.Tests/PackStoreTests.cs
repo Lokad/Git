@@ -419,6 +419,71 @@ public sealed class PackStoreTests : IDisposable
         Verify(store, ObjectId.Parse(rows[^1].Id), final);
     }
 
+    [Fact]
+    public void InterleavedCommitWindowsHaveIndependentPositionsOnOneHandle()
+    {
+        var bytes = new byte[100000];
+        new Random(231).NextBytes(bytes);
+        string path = Path.Combine(_objects.FullName, "branches.pack");
+        File.WriteAllBytes(path, bytes);
+        using var file = File.OpenHandle(path);
+        using var primary = new PackReader(file, bytes.Length);
+        using var snapshot = new PackReader(bytes);
+        PackReader? other = null;
+        primary.SeekCommit(5000, 5100);
+        Assert.Same(snapshot, snapshot.WindowFor(85000, ref other));
+        Assert.Same(primary, primary.WindowFor(5100, ref other));
+        Assert.Null(other);
+        using (var second = primary.WindowFor(85000, ref other))
+        {
+            Assert.NotSame(primary, second);
+            Assert.Same(other, second);
+            second.SeekCommit(85000, 85100);
+            for (int i = 1; i <= 120; i++)
+            {
+                int a = 5000 + i * 320, b = 85000 - i * 140;
+                var forward = primary.WindowFor(a, ref other);
+                var backward = primary.WindowFor(b, ref other);
+                Assert.Same(primary, forward);
+                Assert.Same(second, backward);
+                forward.SeekCommit(a, a + 320);
+                backward.SeekCommit(b, b + 140);
+                Assert.True(forward.Peek(320).SequenceEqual(bytes.AsSpan(a, 320)));
+                Assert.True(backward.Peek(140).SequenceEqual(bytes.AsSpan(b, 140)));
+            }
+        }
+        Assert.False(file.IsClosed);
+        primary.SeekCommit(99000, bytes.Length);
+        Assert.True(primary.Peek(1000).SequenceEqual(bytes.AsSpan(99000)));
+    }
+
+    [Fact]
+    public void CommitWindowCoversAdjacentAndDistantEntriesInEitherDirection()
+    {
+        var bytes = new byte[130123];
+        new Random(4279).NextBytes(bytes);
+        string path = Path.Combine(_objects.FullName, "walk.pack");
+        File.WriteAllBytes(path, bytes);
+        using var file = File.OpenHandle(path);
+        using var reader = new PackReader(file, bytes.Length);
+        using var snapshot = new PackReader(bytes);
+        (int Start, int Length)[] entries =
+        [
+            (60000, 217), (59700, 300), (59400, 300), (45600, 1400), (41600, 4000),
+            (98000, 168), (98168, 199), (112000, 1200), (112100, 19), (120000, 10123),
+            (12, 16384), (16396, 16385), (32781, 16383), (130120, 3), (0, 1)
+        ];
+        foreach (var pack in new[] { reader, snapshot })
+        foreach (var (start, length) in entries.Concat(entries.Reverse()))
+        {
+            pack.SeekCommit(start, start + length);
+            Assert.Equal(start, pack.Position);
+            Assert.Equal(bytes[start], pack.ReadByte());
+            Assert.True(pack.Peek(length - 1).SequenceEqual(bytes.AsSpan(start + 1, length - 1)));
+        }
+        Assert.Throws<EndOfStreamException>(() => reader.SeekCommit(bytes.Length - 1, bytes.Length + 1));
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

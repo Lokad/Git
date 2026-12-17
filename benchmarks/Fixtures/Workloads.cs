@@ -43,9 +43,9 @@ internal sealed partial class Workloads(ReaderFixture fixture, bool sha256 = fal
         return Add("commit", Encoding.UTF8.GetBytes($"tree {tree}\n{links}author {identity}committer {identity}\n{message}"));
     }
 
-    private void Publish(ObjectId tip)
+    private void Publish(ObjectId tip, IReadOnlyList<(string Id, string Type, byte[] Data)>? rows = null)
     {
-        PackFixture.Write(Packs, sha256, _rows);
+        PackFixture.Write(Packs, sha256, rows ?? _rows);
         File.WriteAllText(Path.Combine(DirectoryPath, "refs", "heads", "main"), tip + "\n");
     }
 
@@ -67,6 +67,57 @@ internal sealed partial class Workloads(ReaderFixture fixture, bool sha256 = fal
 
     internal ObjectId[] ExtendGraph(ObjectId[] previous, int count, bool merges)
     {
+        var ids = BuildGraph(previous, count, merges);
+        Publish(ids[^1]);
+        return ids;
+    }
+
+    internal static readonly string[] RangeLayouts = ["newest", "clustered", "interleaved", "shuffled", "fork", "split"];
+
+    internal ObjectId[] RangeByLayout(int count, string layout)
+    {
+        // Keep the IDs identical across the four permutations. For the
+        // long fork, compare the same two branches in one and two packs.
+        if (count < 204 || count % 2 != 0) throw new ArgumentOutOfRangeException(nameof(count));
+        bool fork = layout is "fork" or "split";
+        var ids = BuildGraph([], count, merges: !fork, fork: fork);
+        var rows = _rows.ToArray();
+        switch (layout)
+        {
+            case "newest":
+                Array.Reverse(rows);
+                break;
+            case "clustered":
+                rows = _rows.OrderBy(r => r.Type, StringComparer.Ordinal).ToArray();
+                break;
+            case "interleaved":
+                // Put even and odd commits in opposite halves of the pack.
+                for (int i = 0; i < count; i++)
+                    _rows.CopyTo(i * 3, rows, (i / 2 + i % 2 * (count / 2)) * 3, 3);
+                break;
+            case "shuffled":
+                _random.Shuffle(rows);
+                break;
+            case "fork":
+                break;
+            case "split":
+                int split = count / 2 * 3;
+                PackFixture.Write(Packs, sha256, rows[..split]);
+                rows = rows[split..];
+                break;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(layout));
+        }
+        Publish(ids[^1], rows);
+        var repo = Repository.Open(DirectoryPath);
+        if (!repo.WalkHistory(ids[^1]).Select(c => c.Id).SequenceEqual(ids.Reverse()) ||
+            !repo.WalkRange(ids[^101], ids[^1]).Select(c => c.Id).SequenceEqual(ids.TakeLast(100).Reverse()))
+            throw new InvalidDataException("Changing the pack layout changed the history.");
+        return ids;
+    }
+
+    private ObjectId[] BuildGraph(ObjectId[] previous, int count, bool merges, bool fork = false)
+    {
         // Every tenth commit merges two branches forked three commits earlier.
         // Unique increasing dates give a known order for both traversals.
         _rows.Clear();
@@ -77,10 +128,11 @@ internal sealed partial class Workloads(ReaderFixture fixture, bool sha256 = fal
             var blob = Add("blob", Encoding.UTF8.GetBytes(FormattableString.Invariant($"version = {i}\n")));
             var tree = Tree([("100644 version", blob)]);
             ids[i] = i == 0 ? Commit(tree, i) :
+                fork && i == count / 2 ? Commit(tree, i, ids[0]) :
+                fork && i == count - 101 ? Commit(tree, i, ids[i - 1], ids[count / 2 - 1]) :
                 merges && i % 10 == 9 ? Commit(tree, i, ids[i - 1], ids[i - 2]) :
                 Commit(tree, i, ids[i - (merges && i % 10 == 8 ? 2 : 1)]);
         }
-        Publish(ids[^1]);
         return ids;
     }
 

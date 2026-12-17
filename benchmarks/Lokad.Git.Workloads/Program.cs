@@ -1167,6 +1167,15 @@ foreach (int depth in Workloads.RangeDepths)
     FreshRange(fixture.DirectoryPath, label, ids, smoke ? 10 : 100, timeGit: false);
 }
 
+foreach (string layout in Workloads.RangeLayouts)
+{
+    string label = "range-order-" + layout;
+    if (!(large || smoke) || !Include(label)) continue;
+    using var fixture = Empty();
+    var ids = Generate(fixture).RangeByLayout(smoke ? 300 : 10000, layout);
+    FreshRange(fixture.DirectoryPath, label, ids, 100, timeGit: false);
+}
+
 foreach (string layout in RangePacks.Layouts)
 {
     string label = "range-repack-" + layout;

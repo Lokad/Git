@@ -53,6 +53,8 @@ internal static partial class LibGit2Comparison
             yield return new("refs", layout, layout, Query.EndpointPair);
         }
 
+        foreach (string order in Workloads.RangeLayouts)
+            yield return new("graph", "order-" + order, "order-" + order, Query.Range, true);
         foreach (int depth in Workloads.RangeDepths)
         {
             if (depth == 10000) continue; // Also measured with the full graph below.
@@ -158,6 +160,11 @@ internal static partial class LibGit2Comparison
                                 var missing = ObjectId.Parse(new string('1', 40));
                                 foreach (var item in group)
                                     Compare(item, workloads.DirectoryPath, missing, ids[0], smoke, ids: ids);
+                            }
+                            else if (group.Key.StartsWith("order-", StringComparison.Ordinal))
+                            {
+                                var commits = workloads.RangeByLayout(10000, group.Key["order-".Length..]);
+                                Check(workloads.DirectoryPath, commits[^1], commits[^101]);
                             }
                             else
                             {

@@ -138,9 +138,20 @@ public sealed partial class Repository
         scoped CommitBatch batch = new();
         using var lookup = new PackIndex.AncestryLookup();
         pending.Push(left);
+        bool afterMerge = false;
         while (pending.TryPop(out var id))
         {
             token.ThrowIfCancellationRequested();
+            bool hasSibling = afterMerge;
+            afterMerge = false;
+            // Two branches that immediately rejoin can leave the same
+            // parent on top twice. Only one lookup is needed.
+            if (pending.Count != 0 && pending.Peek() == id)
+            {
+                pending.Pop();
+                hasSibling = false;
+            }
+            int count = pending.Count;
             int ordinal = primary is null ? -1 : lookup.Find(primary, id);
             if (ordinal >= 0)
             {
@@ -170,6 +181,19 @@ public sealed partial class Repository
                         if (position >= 0) excluded[position] = true;
                     }
                 }
+            }
+            // Visit the other parent of a merge before following the
+            // first parent's chain. Short branches then share a read
+            // window. Resume depth-first traversal on long branches to
+            // avoid switching packs at every step.
+            int parents = pending.Count - count;
+            afterMerge = parents > 1;
+            if (hasSibling && parents == 1)
+            {
+                var parent = pending.Pop();
+                var other = pending.Pop();
+                pending.Push(parent);
+                pending.Push(other);
             }
             if (boundaries.Contains(id))
             {

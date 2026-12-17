@@ -251,6 +251,29 @@ public sealed class HistoryTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public void ExclusionsCheckEveryParentOfNestedAndRepeatedMerges(bool sha256)
+    {
+        using var g = new MergeGraph(sha256);
+        var branch = g.Commit("branch", 80, g.Left);
+        var other = g.Commit("other", 85, g.Right);
+        var fork = g.Commit("fork", 90, branch, other);
+        var left = g.Commit("many parents", 100, g.Isolated, g.Tip, fork, fork);
+        var right = g.Commit("visible", 110, left, other);
+        Assert.Equal([right], Ids(g.Repo.WalkRange(left, right)));
+
+        string shallow = Path.Combine(g.DirectoryPath, "shallow");
+        foreach (var id in new[] { g.Root, g.Left, g.Right, g.FirstMerge, g.SecondMerge,
+            g.Tip, g.Isolated, branch, other, fork, left })
+        {
+            File.WriteAllText(shallow, id + "\n");
+            var repo = Repository.Open(g.DirectoryPath);
+            Assert.Equal(id, Assert.Throws<ShallowHistoryException>(() => repo.WalkRange(left, right).First()).Id);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public void ExclusionsFollowObjectIdsAcrossPacksAndLooseMerges(bool sha256)
     {
         using var g = new MergeGraph(sha256);

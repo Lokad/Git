@@ -74,6 +74,7 @@ internal sealed class PackStore(string objectsDirectory, GitObjectFormat format,
     internal sealed class Cursor(PackStore store) : IDisposable
     {
         private IEnumerator<(PackIndex Index, PackReader Pack, long Offset)>? _active;
+        private PackReader? _alternate;
         internal PackIndex? ActiveIndex => _active?.Current.Index;
         private Dictionary<ObjectId, (byte[] Bytes, int Depth)>? _bases;
         private int _baseCost;
@@ -119,12 +120,14 @@ internal sealed class PackStore(string objectsDirectory, GitObjectFormat format,
             if (offset < 0) return false;
             try
             {
-                pack.Position = offset;
+                long end = index.GetEntry(offset, pack.Length).End;
+                pack = pack.WindowFor(offset, ref _alternate);
+                pack.SeekCommit(offset, end);
                 int first = ReadByte(pack);
                 if (((first >> 4) & 7) != (int)GitObjectKind.Commit) return false;
                 long length = ReadLength(pack, first);
                 if (length >= scratch.Length) return false;
-                long size = index.GetEntry(offset, pack.Length).End - pack.Position;
+                long size = end - pack.Position;
                 if (size is <= 0 or > 16384) return false;
                 var bytes = scratch[..(int)length];
                 if (!SmallInflater.TryDecode(pack.Peek((int)size), bytes))
@@ -198,6 +201,8 @@ internal sealed class PackStore(string objectsDirectory, GitObjectFormat format,
 
         private void ClosePack()
         {
+            _alternate?.Dispose();
+            _alternate = null;
             _active?.Dispose();
             _active = null;
             _bases = null;
