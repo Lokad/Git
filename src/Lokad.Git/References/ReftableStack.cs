@@ -33,10 +33,15 @@ internal sealed class ReftableStack(string root, GitObjectFormat format)
             if (ReferenceEquals(list, cached?.List)) return cached;
             string[] names = MetadataFile.Decode(list).Split('\n', StringSplitOptions.RemoveEmptyEntries);
             if (names.Length > 4096) throw new InvalidDataException("Too many reftables.");
-            var table = new Reftable(format, logs);
-            int size = 0;
+            // A manifest append cannot change an earlier immutable table.
+            // Compaction, rewrites and all writes require a fresh scan.
+            if (cached != null && (cached.List.Length == 0 || cached.List[^1] != '\n' ||
+                !list.AsSpan().StartsWith(cached.List)))
+                cached = null;
+            var table = cached == null ? new Reftable(format, logs) : new Reftable(cached.Table);
+            int size = cached?.Bytes ?? 0;
             bool missing = false;
-            for (int i = 0; i < names.Length; i++)
+            for (int i = cached?.Names.Length ?? 0; i < names.Length; i++)
             {
                 string name = names[i] = names[i].TrimEnd('\r');
                 if (name.Length is < 5 or > 255 || name[0] == '.' || name.Contains("..", StringComparison.Ordinal) ||

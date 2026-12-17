@@ -18,6 +18,19 @@ internal sealed partial class Reftable(GitObjectFormat format, bool includeLogs)
     private int _records;
     private long _expanded;
 
+    // Keep earlier enumerations isolated from later additions and deletions.
+    // Preserve cumulative limits when only the tail of a stack needs decoding.
+    internal Reftable(Reftable prefix) : this(prefix.Format, false)
+    {
+        Refs = new(prefix.Refs, StringComparer.Ordinal);
+        Min = prefix.Min;
+        Max = prefix.Max;
+        _records = prefix._records;
+        _expanded = prefix._expanded;
+    }
+
+    private GitObjectFormat Format => format;
+
     private const int MaxKey = 4 * 4096 + 9;
     private const int MaxRecords = 1_000_000;
     private const long MaxExpanded = 128L << 20;
