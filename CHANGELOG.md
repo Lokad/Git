@@ -15,6 +15,8 @@
 - Retrieve exact commits, deepen shallow history and fetch remaining ancestors.
 - Clone and fetch with Git protocol v2 over smart HTTPS or a caller-provided SSH transport.
 - Push branches and tags over local paths, file URLs, smart HTTPS or SSH with leases and atomic updates.
+- Merge, cherry-pick, revert, rebase and pull with conflict resolution and abort.
+- Consolidate packs and optionally prune unreachable objects across linked worktrees.
 - Edit local configuration and manage remote settings under Git file locks.
 - Publish conditional reference updates, including symbolic refs, packed deletions and worktree reflogs.
 - Resolve revisions, upstreams and tags, inspect commits and read effective fetch URLs.

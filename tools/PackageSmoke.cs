@@ -56,6 +56,13 @@ foreach (bool sha256 in new[] { false, true })
             clone.ReadTag(tagId).TargetId != commit || clone.Status().Count != 0 ||
             clone.ReadText(commit, new("notes.txt")) != "notes\n")
             throw new InvalidOperationException("The packaged authoring workflow failed.");
+        var parent = clone.Resolve("HEAD~1");
+        clone.HardReset(parent, actor, bare.GitDirectory);
+        var merged = clone.Merge(commit, actor, GitMergeMode.NoFastForward);
+        if (!clone.ReadCommit(merged.Head).Parents.SequenceEqual([parent, commit]) ||
+            GitDiffStat.Summarize(clone.Diff(parent, merged.Head)) != new GitDiffStat(1, 0, 1, 0) ||
+            clone.Repack().PrunedObjects != 0 || Repository.Open(path).PeelTag("test-tag") != commit)
+            throw new InvalidOperationException("The packaged integration and maintenance workflow failed.");
     }
     finally { copies.Delete(recursive: true); }
 

@@ -224,6 +224,37 @@ can be `Unknown`. Call `ReadPushReferencesAsync` on the same destination
 before deciding whether to retry. Local pushes protect checked-out
 branches and never execute server hooks.
 
+## Integrate changes
+
+`Merge(target, actor)` fast-forwards when possible. Choose
+`GitMergeMode.FastForwardOnly` to reject divergence or
+`GitMergeMode.NoFastForward` to record a merge commit. `CherryPick`
+and `Revert` take a one-based mainline parent for merge commits.
+`Rebase` replays non-merge commits in topological order and skips
+empty results. `PullAsync(actor, mode)` fetches the configured upstream
+and applies `FastForwardOnly`, `Merge` or `Rebase`.
+
+Start with a clean index and tracked files. Integration protects untracked
+files and saves the original tip in `ORIG_HEAD`. If the result reports
+`Conflicts`, inspect `Conflicts` and `ReadIndex()`, resolve the files,
+stage them and call `ContinueIntegration(actor)`. The original branch
+stays at its old tip throughout conflict resolution, including a stopped
+rebase. `AbortIntegration(expectedOrigin)` discards tracked resolutions
+and restores the checkout. Use the same library to continue or abort.
+The merge uses built-in text comparisons and rename detection. Complex
+overlapping renames can exceed the available index stages.
+
+## Consolidate packs
+
+`Repack()` writes and verifies a single pack before retiring redundant
+packs and loose copies. It keeps unreachable objects by default. To
+discard them, exclude concurrent writers and call
+`Repack(pruneUnreachable: true)`. Pruning checks refs, reflogs,
+shallow boundaries, worktree heads, indexes and recovery records.
+It refuses an active integration or commit graph. Consolidation
+requires ordinary packs without a multi-pack-index, keep markers,
+promisor metadata or cruft timestamps.
+
 ## Publish refs
 
 Each `GitReferenceUpdate` names a full ref or `HEAD` and supplies its

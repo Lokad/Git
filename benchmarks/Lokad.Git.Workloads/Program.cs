@@ -358,6 +358,41 @@ foreach (string name in new[] { "push-first", "push-noop", "push-incremental" })
     if (!smoke) Console.WriteLine($"# {name} pack_bytes_including_preflight={fixture.Bytes} calls={samples + 3}");
 }
 
+foreach (string name in new[] { "diff-hunks", "merge-text", "merge-conflict", "rebase-one" })
+{
+    if (!Include(name)) continue;
+    using var fixture = new IntegrationWorkload(name, sha256);
+    if (name == "diff-hunks") Run(name, fixture.Diff, stat => stat == new GitDiffStat(1, 0, 2, 2));
+    else Run(name, fixture.Integrate, fixture.Check);
+}
+
+if (Include("repack"))
+{
+    ReaderFixture Source()
+    {
+        var source = new ReaderFixture(sha256, true);
+        for (int i = 0; i < 8; i++) source.Commit(source.TipTreeId, source.TipId, 1700000500 + i, $"additional {i}\n");
+        return source;
+    }
+
+    var fixture = Source();
+    try
+    {
+        var repo = Repository.Open(fixture.DirectoryPath);
+        Run("repack", () => repo.Repack(), result =>
+        {
+            bool ok = result.PackedObjects == fixture.Objects.Count && result.PrunedObjects == 0 &&
+                result.RetiredPacks == 1 && Directory.GetFiles(Path.Combine(fixture.DirectoryPath, "objects/pack"), "*.idx").Length == 1;
+            foreach (var (hex, _, _) in fixture.Objects) repo.ReadObject(ObjectId.Parse(hex)).Dispose();
+            fixture.Dispose();
+            fixture = Source();
+            repo = Repository.Open(fixture.DirectoryPath);
+            return ok;
+        });
+    }
+    finally { fixture.Dispose(); }
+}
+
 if (Include("write-refs"))
 {
     using var fixture = new ReaderFixture(sha256, true);
