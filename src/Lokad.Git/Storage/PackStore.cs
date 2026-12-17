@@ -12,6 +12,12 @@ internal sealed class PackStore(string objectsDirectory, GitObjectFormat format)
     private sealed record Snapshot(PackIndex Index, byte[] Contents);
     private volatile Snapshot? _snapshot;
 
+    internal void ForgetPack(string indexPath)
+    {
+        _indexes.Forget(indexPath);
+        _snapshot = null;
+    }
+
     internal GitObject? TryRead(ObjectId id, CancellationToken cancellationToken)
     {
         using var cursor = new Cursor(this);

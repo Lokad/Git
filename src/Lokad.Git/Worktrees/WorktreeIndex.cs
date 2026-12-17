@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Buffers.Text;
 using System.Security.Cryptography;
 
 namespace Lokad.Git;
@@ -17,7 +18,8 @@ internal static class WorktreeIndex
     private const int Limit = 128 << 20;
     private const int PathMask = 0xfff;
 
-    internal static GitIndexEntry[] Read(string path, GitObjectFormat format, CancellationToken token)
+    internal static GitIndexEntry[] Read(string path, GitObjectFormat format, CancellationToken token,
+        HashSet<ObjectId>? protectedObjects = null)
     {
         token.ThrowIfCancellationRequested();
         var info = new FileInfo(path);
@@ -34,11 +36,12 @@ internal static class WorktreeIndex
                 token.ThrowIfCancellationRequested();
                 input.ReadExactly(data.AsSpan(i, Math.Min(data.Length - i, 65536)));
             }
-            return Decode(data, format, token);
+            return Decode(data, format, token, protectedObjects);
         }
     }
 
-    private static GitIndexEntry[] Decode(ReadOnlySpan<byte> data, GitObjectFormat format, CancellationToken token)
+    private static GitIndexEntry[] Decode(ReadOnlySpan<byte> data, GitObjectFormat format, CancellationToken token,
+        HashSet<ObjectId>? protectedObjects)
     {
         int size = format.ByteLength();
         if (data.Length < 12 + size || !data.StartsWith("DIRC"u8)) throw Invalid();
@@ -107,9 +110,62 @@ internal static class WorktreeIndex
                 throw new NotSupportedException("Required index extension is unsupported.");
             int length = BinaryPrimitives.ReadInt32BigEndian(body[4..]);
             if ((uint)length > body.Length - 8) throw Invalid();
+            if (protectedObjects != null && (body.StartsWith("TREE"u8) || body.StartsWith("REUC"u8)))
+                ProtectExtension(body.Slice(8, length), body.StartsWith("TREE"u8), size, protectedObjects, token);
             body = body[(8 + length)..];
         }
         return result;
+    }
+
+    // Cached trees and resolve-undo entries can be the last references
+    // to objects after a Git write-tree or conflict resolution.
+    private static void ProtectExtension(ReadOnlySpan<byte> body, bool tree, int size,
+        HashSet<ObjectId> roots, CancellationToken token)
+    {
+        Span<int> modes = stackalloc int[3];
+        while (!body.IsEmpty)
+        {
+            token.ThrowIfCancellationRequested();
+            Field(ref body, 0);
+            if (tree)
+            {
+                var count = Field(ref body, 32);
+                if (!Utf8Parser.TryParse(count, out int entries, out int used) || used != count.Length) throw Invalid();
+                Field(ref body, 10);
+                if (entries >= 0) roots.Add(TakeId(ref body, size));
+            }
+            else
+            {
+                for (int i = 0; i < 3; i++)
+                {
+                    var value = Field(ref body, 0);
+                    if (!Utf8Parser.TryParse(value, out modes[i], out int used) || used != value.Length) throw Invalid();
+                }
+                foreach (int mode in modes)
+                {
+                    if (mode == 0) continue;
+                    var id = TakeId(ref body, size);
+                    if (mode != 160000) roots.Add(id);
+                }
+            }
+        }
+
+        static ReadOnlySpan<byte> Field(ref ReadOnlySpan<byte> data, byte delimiter)
+        {
+            int n = data.IndexOf(delimiter);
+            if (n < 0) throw Invalid();
+            var value = data[..n];
+            data = data[(n + 1)..];
+            return value;
+        }
+
+        static ObjectId TakeId(ref ReadOnlySpan<byte> data, int length)
+        {
+            if (data.Length < length) throw Invalid();
+            var id = new ObjectId(data[..length]);
+            data = data[length..];
+            return id;
+        }
     }
 
     private static int ReadStripCount(ref ReadOnlySpan<byte> bytes)

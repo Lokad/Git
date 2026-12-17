@@ -174,7 +174,7 @@ internal sealed class PackIndex
         {
             token.ThrowIfCancellationRequested();
             var id = new ObjectId(Name(i));
-            if (!id.ToString().StartsWith(prefix, StringComparison.Ordinal)) break;
+            if (prefix.Length != 0 && !id.ToString().StartsWith(prefix, StringComparison.Ordinal)) break;
             yield return id;
         }
     }

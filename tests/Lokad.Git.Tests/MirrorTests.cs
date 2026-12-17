@@ -89,6 +89,12 @@ public sealed class MirrorTests : IDisposable
                 await GitCli.RunAsync(Mirror, "repack", "-ad");
                 await GitCli.RunAsync(Mirror, "pack-refs", "--all", "--prune");
             }
+            else
+            {
+                var result = repo.Repack();
+                Assert.Equal(0, result.PrunedObjects);
+                Assert.Single(Directory.GetFiles(Path.Combine(Mirror, "objects", "pack"), "*.idx"));
+            }
             List<ObjectId> actual = [];
             while (history.MoveNext()) actual.Add(history.Current.Id);
             Assert.Equal(expected, actual);
@@ -101,6 +107,15 @@ public sealed class MirrorTests : IDisposable
             Assert.Equal(id, repo.Resolve(branch));
         }
         if (git) await GitCli.RunAsync(Mirror, "fsck", "--strict");
+        else
+        {
+            var before = repo.EnumerateReferences().Select(r => (r.Name, r.Id)).ToArray();
+            repo.Repack(pruneUnreachable: true);
+            var fresh = Repository.Open(Mirror);
+            Assert.Equal(before, fresh.EnumerateReferences().Select(r => (r.Name, r.Id)));
+            foreach (var (_, id) in before) Assert.NotEmpty(fresh.WalkHistory(id!.Value));
+            Assert.Equal(0, fresh.Fetch("origin", Actor, options).ReceivedObjects);
+        }
 
         Repository Create()
         {
