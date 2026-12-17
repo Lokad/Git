@@ -414,6 +414,94 @@ if ((large || smoke) && Include("refs-100000"))
     Run("refs-100000-enumerate", () => reader.EnumerateReferences().Count(), actual => actual == n);
 }
 
+foreach (int count in new[] { 65534, 65535, 65536 })
+{
+    string label = $"index-{count}";
+    if (!(large || smoke) || !Include(label)) continue;
+    using var fixture = Empty();
+    int n = smoke ? 128 + count - 65534 : count;
+    var random = new Random(seed);
+    var rows = Enumerable.Range(0, n).Select(_ =>
+    {
+        var content = new byte[32];
+        random.NextBytes(content);
+        return PackFixture.Blob(content, sha256);
+    }).ToArray();
+    PackFixture.Write(Path.Combine(fixture.DirectoryPath, "objects", "pack"), sha256, rows);
+    var id = ObjectId.Parse(rows[^1].Id);
+    byte[] buffer = new byte[32];
+    Run(label, () =>
+    {
+        using var obj = Repository.Open(fixture.DirectoryPath).ReadObject(id);
+        obj.Content.ReadExactly(buffer);
+        return obj.Length;
+    }, length => length == buffer.Length && buffer.AsSpan().SequenceEqual(rows[^1].Data));
+}
+
+if (git && Include("multi-pack-index"))
+{
+    using var fixture = Empty();
+    int packs = smoke ? 8 : 256;
+    var rows = Generate(fixture).StorageSeries(packs, packs * 8);
+    string root = fixture.DirectoryPath;
+    var extra = PackFixture.Blob("published after the multi-pack-index"u8.ToArray(), sha256);
+    var missing = ObjectId.Parse(extra.Id);
+    var reader = Repository.Open(root);
+    Query("plain", false);
+    GitCli.RunAsync(root, "multi-pack-index", "write").GetAwaiter().GetResult();
+    GitCli.RunAsync(root, "multi-pack-index", "verify").GetAwaiter().GetResult();
+    Query("indexed", false);
+    PackFixture.Write(Path.Combine(root, "objects", "pack"), sha256, [extra]);
+    Query("stale", true);
+
+    void Query(string layout, bool published)
+    {
+        string prefix = "multi-pack-index-" + layout;
+        using var oracle = new MemoryStream();
+        foreach (var row in rows) Append(row.Id, row.Payload);
+        if (published) Append(missing, extra.Data);
+        else oracle.Write(System.Text.Encoding.ASCII.GetBytes($"{missing} missing\n"));
+        void Append(ObjectId id, byte[] payload)
+        {
+            oracle.Write(System.Text.Encoding.ASCII.GetBytes($"{id} blob {payload.Length}\n"));
+            oracle.Write(payload);
+            oracle.WriteByte(10);
+        }
+        var commands = System.Text.Encoding.ASCII.GetBytes(string.Concat(rows.Select(r => r.Id + "\n")) + missing + "\n");
+        var expected = oracle.ToArray();
+        Run(prefix + "-git", () => GitCli.RunWithInputAsync(root, commands, "cat-file", "--batch")
+            .GetAwaiter().GetResult(), bytes => bytes.AsSpan().SequenceEqual(expected));
+        var buffer = new byte[rows.Length * 2048];
+        Run(prefix + "-managed", () =>
+        {
+            for (int i = 0; i < rows.Length; i++)
+            {
+                using var obj = reader.ReadObject(rows[i].Id);
+                if (obj.Length != 2048 || obj.Kind != GitObjectKind.Blob)
+                    throw new InvalidDataException("Incorrect packed blob.");
+                obj.Content.ReadExactly(buffer.AsSpan(i * 2048, 2048));
+            }
+            return buffer;
+        }, data =>
+        {
+            for (int i = 0; i < rows.Length; i++)
+                if (!rows[i].Payload.AsSpan().SequenceEqual(data.AsSpan(i * 2048, 2048))) return false;
+            return true;
+        });
+        var tail = new byte[extra.Data.Length];
+        Run(prefix + "-last", () =>
+        {
+            try
+            {
+                using var obj = reader.ReadObject(missing);
+                obj.Content.ReadExactly(tail);
+                return obj.Length;
+            }
+            catch (GitObjectNotFoundException e) when (e.Id == missing) { return -1L; }
+        }, n => published ? n == tail.Length && tail.AsSpan().SequenceEqual(extra.Data) : n == -1);
+    }
+}
+
 if (git && Include("commit-graph"))
 {
     using var fixture = Empty();

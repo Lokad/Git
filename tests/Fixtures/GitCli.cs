@@ -5,7 +5,11 @@ namespace Lokad.Git.Fixtures;
 // Only opt-in interop tests and pack comparison setup use the Git executable.
 internal static class GitCli
 {
-    internal static async Task<byte[]> RunAsync(string directory, params string[] arguments)
+    internal static Task<byte[]> RunAsync(string directory, params string[] arguments) =>
+        RunWithInputAsync(directory, default, arguments);
+
+    internal static async Task<byte[]> RunWithInputAsync(string directory, ReadOnlyMemory<byte> input,
+        params string[] arguments)
     {
         var start = new ProcessStartInfo("git")
         {
@@ -35,13 +39,14 @@ internal static class GitCli
         start.Environment["LC_ALL"] = "C";
 
         using var git = Process.Start(start) ?? throw new InvalidOperationException("Could not start Git.");
-        git.StandardInput.Close();
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         using var output = new MemoryStream();
         var copy = git.StandardOutput.BaseStream.CopyToAsync(output, timeout.Token);
         var error = git.StandardError.ReadToEndAsync(timeout.Token);
         try
         {
+            if (!input.IsEmpty) await git.StandardInput.BaseStream.WriteAsync(input, timeout.Token);
+            git.StandardInput.Close();
             await git.WaitForExitAsync(timeout.Token);
             await copy;
             var message = await error;

@@ -147,7 +147,10 @@ internal sealed partial class Workloads(ReaderFixture fixture, bool sha256 = fal
         return (tip, previous);
     }
 
-    internal ObjectId[] Storage(int packCount, int count = 512)
+    internal ObjectId[] Storage(int packCount, int count = 512) =>
+        StorageSeries(packCount, count).Select(r => r.Id).ToArray();
+
+    internal (ObjectId Id, byte[] Payload)[] StorageSeries(int packCount, int count)
     {
         // Identical objects across layouts. Each of the 64 requests selects
         // a different group of eight entries, shuffled before any timing.
@@ -170,6 +173,6 @@ internal sealed partial class Workloads(ReaderFixture fixture, bool sha256 = fal
             if (!buffer.ToArray().AsSpan().SequenceEqual(rows[i].Data))
                 throw new InvalidDataException("Unexpected object bytes.");
         }
-        return indices.Select(i => ObjectId.Parse(rows[i].Id)).ToArray();
+        return indices.Select(i => (ObjectId.Parse(rows[i].Id), rows[i].Data)).ToArray();
     }
 }

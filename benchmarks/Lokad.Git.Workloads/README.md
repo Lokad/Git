@@ -20,6 +20,7 @@ dotnet "$app" --large --filter 'refs-*,graph-*' --samples 5 > tmp/scenarios/larg
 dotnet "$app" --parallel --samples 2000 > tmp/scenarios/workers.csv
 # Opt in to an installed Git for a separate graph experiment.
 dotnet "$app" --git --filter commit-graph --samples 11 > tmp/scenarios/graphs.csv
+dotnet "$app" --git --large --filter 'multi-pack-index,index-*' --samples 11 > tmp/scenarios/indexes.csv
 ```
 
 Change `net11.0` to `net10.0` to compare runtimes. Use `--sha256` for the
@@ -37,6 +38,8 @@ Specify a comma-separated case-sensitive `--filter` on workload names.
 | `refs-live-10`, `refs-live-10000` | Look up a short branch on a warm reader. Compare a stable table with atomic replacement before each call. Alternate the branch ID while preserving length and timestamp. Exclude publication time and allocations. |
 | `moves-*` | Compare two directories with 128 files, including 64 exact moves, 32 edited moves and 32 replacements. Check ordered raw paths, both modes, IDs and scores in each detection mode. Similarity scores 4,096 pairs after exact matching and reads 128 different blobs. |
 | `commit-graph` with `--git` | Read 100 and 5,000 commits by range from a fresh 10,000-commit repository. Use identical packs with no graph, a graph missing the last 200 commits, two split layers and one complete graph. Verify both sequences against generated IDs. Compare layouts within each reader. |
+| `multi-pack-index` with `--git` | Use a single managed reader across 256 packs with individual indexes, with a verified multi-pack-index and after publishing another pack. Copy one shuffled 2 KiB object per pack. Time an absent ID separately and verify discovery after publication. Git's batch includes the final probe and process startup. |
+| `index-*` with `--large` | Open a fresh reader and copy the last blob in a pack of 65,534, 65,535 or 65,536 distinct 32-byte blobs. The dense reverse map can address at most 65,535 entries. |
 | `payload-*` | Verify a packed blob and copy every byte. Sweep payload sizes around 47 bytes (55 canonical SHA-1 bytes), 8 KiB, 16 KiB, 64 KiB and the 1 MiB scratch spill. Check the actual stream type. |
 | `compressed-*`, `pack-*` | Open a fresh repository and copy a blob. Generate and check the exact compressed member length around 16 KiB or the exact whole pack length around 64 KiB. |
 | `seek-*` | Read the first and last 64 bytes on a warm repository. Cross the blob cache limit and the spill limit. |
