@@ -250,6 +250,45 @@ public sealed class HistoryTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public void ExclusionsFollowObjectIdsAcrossPacksAndLooseMerges(bool sha256)
+    {
+        using var g = new MergeGraph(sha256);
+        // The left history crosses into a second pack and returns to the
+        // first one. The loose tip reaches it via both sides of a merge.
+        Pack(g.Root, g.FirstMerge, g.Left);
+        Pack(g.Right, g.SecondMerge);
+        Assert.Equal([g.Tip, g.SecondMerge], Ids(g.Repo.WalkRange(g.FirstMerge, g.Tip)));
+        var warm = Repository.Open(g.DirectoryPath);
+        warm.ReadCommit(g.FirstMerge);
+        Assert.Equal([g.Tip, g.SecondMerge], Ids(warm.WalkRange(g.FirstMerge, g.Tip)));
+        Assert.Equal([g.Tip, g.FirstMerge],
+            Ids(Repository.Open(g.DirectoryPath).WalkRange(g.SecondMerge, g.Tip)));
+        var loose = g.Commit("loose parent", 90, g.Right, g.Isolated);
+        Assert.Equal([loose, g.Isolated],
+            Ids(Repository.Open(g.DirectoryPath).WalkRange(g.FirstMerge, loose)));
+        File.WriteAllText(Path.Combine(g.DirectoryPath, "shallow"), g.Root + "\n");
+        Assert.Equal(g.Root, Assert.Throws<ShallowHistoryException>(() =>
+            Repository.Open(g.DirectoryPath).WalkRange(g.FirstMerge, g.Tip).First()).Id);
+
+        void Pack(params ObjectId[] ids)
+        {
+            string objects = Path.Combine(g.DirectoryPath, "objects");
+            var rows = ids.Select(id =>
+            {
+                using var obj = g.Repo.ReadObject(id);
+                var bytes = new byte[obj.Length];
+                obj.Content.ReadExactly(bytes);
+                return (id.ToString(), "commit", bytes);
+            }).ToArray();
+            PackFixture.Write(Path.Combine(objects, "pack"), sha256, rows);
+            foreach (var (id, _, _) in rows)
+                File.Delete(Path.Combine(objects, id[..2], id[2..]));
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public void ExcludedPackedParentStillRequiresAnExactHash(bool sha256)
     {
         using var fixture = new ReaderFixture(sha256, false);

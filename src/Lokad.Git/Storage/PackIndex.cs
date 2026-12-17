@@ -136,7 +136,9 @@ internal sealed class PackIndex
     private int Fanout(int prefix) => BinaryPrimitives.ReadInt32BigEndian(_data.AsSpan(8 + 4 * prefix));
     private ReadOnlySpan<byte> Name(int ordinal) => _data.AsSpan(NamesStart + ordinal * _hashSize, _hashSize);
 
-    private long Offset(int ordinal)
+    internal int Count => _count;
+
+    internal long Offset(int ordinal)
     {
         uint value = BinaryPrimitives.ReadUInt32BigEndian(_positions.AsSpan(4 * (_count + ordinal)));
         if (value < 0x80000000) return value;
@@ -161,10 +163,16 @@ internal sealed class PackIndex
 
     internal long FindOffset(ObjectId id)
     {
+        int ordinal = FindOrdinal(id);
+        return ordinal >= 0 ? Offset(ordinal) : -1;
+    }
+
+    internal int FindOrdinal(ObjectId id)
+    {
         Span<byte> bytes = stackalloc byte[_hashSize];
         id.CopyTo(bytes);
         int ordinal = LowerBound(bytes);
-        return ordinal < _count && Name(ordinal).SequenceEqual(bytes) ? Offset(ordinal) : -1;
+        return ordinal < _count && Name(ordinal).SequenceEqual(bytes) ? ordinal : -1;
     }
 
     internal IEnumerable<ObjectId> Find(string prefix, CancellationToken token)

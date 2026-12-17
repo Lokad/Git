@@ -1,3 +1,5 @@
+using System.Collections;
+
 namespace Lokad.Git;
 
 /// <summary>Traversal order for commits reachable through all parents.</summary>
@@ -123,22 +125,45 @@ public sealed partial class Repository
     {
         using var cursor = new PackStore.Cursor(_packs);
         var hidden = new HashSet<ObjectId>(ObjectId.DigestComparer.Instance);
+        // A short range can exclude millions of commits from one pack.
+        // Keep one bit per object in that index and reuse the exact lookup
+        // for decoding. Other packs and loose objects still use full IDs.
+        PackIndex? primary = null;
+        BitArray? excluded = null;
         var pending = new Stack<ObjectId>();
         Span<byte> scratch = stackalloc byte[GitObject.BufferedLimit];
         pending.Push(left);
         while (pending.TryPop(out var id))
         {
             token.ThrowIfCancellationRequested();
-            if (!hidden.Add(id)) continue;
+            int ordinal = primary?.FindOrdinal(id) ?? -1;
+            if (ordinal >= 0)
+            {
+                if (excluded![ordinal]) continue;
+                excluded[ordinal] = true;
+            }
+            else if (!hidden.Add(id)) continue;
             if (_commits.Find(id) is { } cached)
             {
                 foreach (var parent in cached.ParentIds) pending.Push(parent);
             }
-            else if (!cursor.TryReadAncestry(id, scratch, pending))
+            else if (!cursor.TryReadAncestry(id, scratch, pending, primary, ordinal))
             {
                 using var obj = ReadObject(id, token, cursor);
                 var bytes = Metadata(obj, GitObjectKind.Commit, token);
                 GitCommit.ReadAncestry(bytes, Format, pending);
+                if (primary is null && cursor.ActiveIndex is { } index)
+                {
+                    primary = index;
+                    excluded = new BitArray(index.Count);
+                    // A previously resolved tip can already be in the
+                    // commit cache before the walk opens its first pack.
+                    foreach (var seen in hidden)
+                    {
+                        int position = index.FindOrdinal(seen);
+                        if (position >= 0) excluded[position] = true;
+                    }
+                }
             }
             if (boundaries.Contains(id)) throw new ShallowHistoryException(id);
         }
@@ -149,6 +174,14 @@ public sealed partial class Repository
         {
             token.ThrowIfCancellationRequested();
             if (hidden.Contains(id) || !visible.Add(id)) continue;
+            int ordinal = primary?.FindOrdinal(id) ?? -1;
+            if (ordinal >= 0 && excluded![ordinal])
+            {
+                // The time-ordered walk stops at its first encounter with
+                // the excluded history on each path.
+                hidden.Add(id);
+                continue;
+            }
             var commit = ReadCommit(id, token, cursor);
             if (boundaries.Contains(id)) throw new ShallowHistoryException(id);
             foreach (var parent in commit.ParentIds) pending.Push(parent);

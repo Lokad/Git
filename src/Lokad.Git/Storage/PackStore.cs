@@ -29,15 +29,18 @@ internal sealed class PackStore(string objectsDirectory, GitObjectFormat format,
     internal sealed class Cursor(PackStore store) : IDisposable
     {
         private IEnumerator<(PackIndex Index, PackReader Pack, long Offset)>? _active;
+        internal PackIndex? ActiveIndex => _active?.Current.Index;
 
         // A range only needs the parents of excluded commits. Decode small
         // whole entries into caller-owned scratch without creating streams.
         // Fall back to the full reader for deltas and other zlib encodings.
-        internal bool TryReadAncestry(ObjectId id, Span<byte> scratch, Stack<ObjectId> pending)
+        internal bool TryReadAncestry(ObjectId id, Span<byte> scratch, Stack<ObjectId> pending,
+            PackIndex? known, int ordinal)
         {
             if (_active == null) return false;
             var (index, pack, _) = _active.Current;
-            long offset = index.FindOffset(id);
+            if (index == known && ordinal < 0) return false;
+            long offset = index == known ? index.Offset(ordinal) : index.FindOffset(id);
             if (offset < 0) return false;
             try
             {
