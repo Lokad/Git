@@ -75,7 +75,7 @@ internal ref struct CommitBatch
             for (int i = 16; i < words.Length; i++)
             {
                 var x = words[i - 3] ^ words[i - 8] ^ words[i - 14] ^ words[i - 16];
-                words[i] = (x << 1) | (x >> 31);
+                words[i] = Avx512F.IsSupported ? Avx512F.RotateLeft(x, 1) : (x << 1) | (x >> 31);
             }
 
             Words a = h0, b = h1, c = h2, d = h3, e = h4;
@@ -106,10 +106,11 @@ internal ref struct CommitBatch
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
             void Round(Words word, Words f, uint k)
             {
-                Words next = ((a << 5) | (a >> 27)) + f + (e + word + Vector512.Create(k));
+                Words rotated = Avx512F.IsSupported ? Avx512F.RotateLeft(a, 5) : (a << 5) | (a >> 27);
+                Words next = rotated + f + (e + word + Vector512.Create(k));
                 e = d;
                 d = c;
-                c = (b << 30) | (b >> 2);
+                c = Avx512F.IsSupported ? Avx512F.RotateLeft(b, 30) : (b << 30) | (b >> 2);
                 b = a;
                 a = next;
             }
