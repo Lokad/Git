@@ -129,6 +129,98 @@ internal static class ConcurrentStorage
             Console.WriteLine($"{name},{i},{times[i].Ns:F0},{times[i].Bytes},,,,");
     }
 
+    internal static void Cancel(Workloads input, int samples, bool smoke)
+    {
+        var data = input.BinaryFile(smoke ? (1 << 20) + 1 : 2 << 20);
+        var reader = Repository.Open(input.DirectoryPath);
+        void Read(byte[] buffer, CancellationToken token)
+        {
+            using var obj = reader.ReadObject(data.Entry.Id, token);
+            if (obj.Content is not FileStream || obj.Length != buffer.Length)
+                throw new InvalidDataException("Expected a complete file-backed snapshot.");
+            obj.Content.ReadExactly(buffer);
+            if (!buffer.AsSpan().SequenceEqual(data.Bytes)) throw new InvalidDataException("Incorrect spill contents.");
+        }
+
+        var output = new byte[data.Bytes.Length];
+        var cancelled = new CancellationToken(true);
+        for (int i = 0; i < 3; i++)
+        {
+            Read(output, default);
+            try
+            {
+                Read(output, cancelled);
+                throw new InvalidDataException("Expected cancellation.");
+            }
+            catch (OperationCanceledException ex) when (ex.CancellationToken == cancelled) { }
+        }
+        Console.WriteLine("# verified concurrent-cancel");
+        if (smoke) return;
+
+        // Keep three readers busy while the controller cancels a fourth.
+        // Completion can win the race. Check its bytes and count it separately.
+        using var stop = new CancellationTokenSource();
+        using var ready = new CountdownEvent(3);
+        var workers = Enumerable.Range(0, 3).Select(_ => Task.Factory.StartNew(() =>
+        {
+            try
+            {
+                byte[] buffer = new byte[data.Bytes.Length];
+                Read(buffer, default);
+                ready.Signal();
+                int reads = 0;
+                while (!stop.IsCancellationRequested)
+                {
+                    Read(buffer, default);
+                    reads++;
+                }
+                return reads;
+            }
+            catch { stop.Cancel(); throw; }
+        }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default)).ToArray();
+        var times = new List<(double Ns, long Bytes)>(samples);
+        try
+        {
+            ready.Wait(stop.Token);
+            for (int i = 0; i < samples + 3; i++)
+            {
+                using var source = new CancellationTokenSource();
+                using var started = new ManualResetEventSlim();
+                var request = Task.Run(() =>
+                {
+                    long bytes = GC.GetAllocatedBytesForCurrentThread();
+                    started.Set();
+                    try
+                    {
+                        Read(output, source.Token);
+                        return (0L, 0L);
+                    }
+                    catch (OperationCanceledException ex) when (ex.CancellationToken == source.Token)
+                    {
+                        return (Stopwatch.GetTimestamp(), GC.GetAllocatedBytesForCurrentThread() - bytes);
+                    }
+                });
+                started.Wait();
+                Thread.Sleep(1);
+                long begin = Stopwatch.GetTimestamp();
+                source.Cancel();
+                var (end, allocated) = request.GetAwaiter().GetResult();
+                if (i >= 3 && end != 0)
+                    times.Add((Stopwatch.GetElapsedTime(begin, end).TotalNanoseconds, allocated));
+            }
+        }
+        finally
+        {
+            stop.Cancel();
+            Task.WaitAll(workers);
+        }
+        Read(output, default);
+        Console.WriteLine($"# concurrent-cancel cancelled={times.Count} completed={samples - times.Count} " +
+            $"background_reads={workers.Sum(w => w.Result)}");
+        for (int i = 0; i < times.Count; i++)
+            Console.WriteLine($"concurrent-cancel,{i},{times[i].Ns:F0},{times[i].Bytes},,,,");
+    }
+
     internal static void Spill(Workloads input, int samples, bool smoke)
     {
         const int workers = 4;

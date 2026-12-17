@@ -161,6 +161,11 @@ if (parallel || smoke)
             using var fixture = Empty();
             ConcurrentStorage.Spill(Generate(fixture), samples, smoke);
         }
+        if (Include("concurrent-cancel"))
+        {
+            using var fixture = Empty();
+            ConcurrentStorage.Cancel(Generate(fixture), samples, smoke);
+        }
     }
     if (parallel && !smoke)
     {
