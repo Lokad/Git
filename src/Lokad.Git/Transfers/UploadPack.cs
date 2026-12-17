@@ -1,16 +1,21 @@
 namespace Lokad.Git;
 
 // The connection owns response streams until the next request or disposal.
-internal interface IUploadConnection : IAsyncDisposable
+internal interface IGitConnection : IAsyncDisposable
 {
     ValueTask<Stream> ExchangeAsync(ReadOnlyMemory<byte> request, CancellationToken token);
     ValueTask CompleteAsync(CancellationToken token);
 }
 
+internal interface IPushConnection : IGitConnection
+{
+    ValueTask<Stream> SendAsync(Stream commands, CancellationToken token);
+}
+
 internal sealed record RemoteRefs(GitObjectFormat Format, Dictionary<string, ObjectId> Refs,
     ObjectId? Head, string? HeadTarget, Dictionary<string, ObjectId> Peeled);
 
-internal sealed class UploadPack(IUploadConnection connection)
+internal sealed class UploadPack(IGitConnection connection)
 {
     private readonly Dictionary<string, string> _capabilities = new(StringComparer.Ordinal);
     private string _format = "sha1";

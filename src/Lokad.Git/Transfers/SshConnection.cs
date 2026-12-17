@@ -32,12 +32,13 @@ public sealed class GitSshExitException : IOException
     public int ExitStatus { get; }
 }
 
-internal sealed class SshConnection : IUploadConnection
+internal sealed class SshConnection : IPushConnection
 {
     private readonly IGitSshSession _session;
     private readonly CancellationTokenSource _stop;
     private readonly Task _diagnostics;
     private bool _completed;
+    private bool _sent;
 
     private SshConnection(IGitSshSession session, CancellationToken token)
     {
@@ -70,11 +71,20 @@ internal sealed class SshConnection : IUploadConnection
         return _session.StandardOutput;
     }
 
+    public async ValueTask<Stream> SendAsync(Stream commands, CancellationToken token)
+    {
+        await commands.CopyToAsync(_session.StandardInput, 65536, token).ConfigureAwait(false);
+        await _session.StandardInput.FlushAsync(token).ConfigureAwait(false);
+        await _session.CompleteInputAsync(token).ConfigureAwait(false);
+        _sent = true;
+        return _session.StandardOutput;
+    }
+
     public async ValueTask CompleteAsync(CancellationToken token)
     {
         if (_completed) return;
         _completed = true;
-        await _session.CompleteInputAsync(token).ConfigureAwait(false);
+        if (!_sent) await _session.CompleteInputAsync(token).ConfigureAwait(false);
         await DrainAsync(_session.StandardOutput, token).ConfigureAwait(false);
         int status = await _session.WaitForExitAsync(token).ConfigureAwait(false);
         await _diagnostics.ConfigureAwait(false);

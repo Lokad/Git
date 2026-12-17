@@ -63,7 +63,7 @@ public sealed class UploadPackTests
             base.ReadAsync(buffer[..Math.Min(buffer.Length, 3)], token);
     }
 
-    internal sealed class GitConnection(string root) : IUploadConnection
+    internal sealed class GitConnection(string root) : IGitConnection
     {
         private Stream? _stream;
         public async ValueTask<Stream> ExchangeAsync(ReadOnlyMemory<byte> request, CancellationToken token)

@@ -6,7 +6,7 @@ namespace Lokad.Git;
 
 // Packet lengths include the four ASCII hex digits. Control packets have
 // their own lengths. An empty data packet (0004) is distinct from a flush.
-internal sealed class GitPackets(Stream input)
+internal sealed class GitPackets(Stream input, bool receivePack = false)
 {
     internal const int Limit = 65520;
     private readonly byte[] _buffer = new byte[Limit];
@@ -21,7 +21,7 @@ internal sealed class GitPackets(Stream input)
         var payload = _buffer.AsMemory(0, Math.Max(0, length - 4));
         if (!payload.IsEmpty) await input.ReadExactlyAsync(payload, token).ConfigureAwait(false);
         Data = payload;
-        if (payload.Span.StartsWith("ERR "u8))
+        if (payload.Span.StartsWith("ERR "u8) && !receivePack)
             throw new GitFetchRejectedException("The remote refused the Git request.");
         return length;
     }
@@ -32,9 +32,14 @@ internal sealed class GitPackets(Stream input)
 internal sealed class PacketRequest
 {
     private readonly ArrayBufferWriter<byte> _buffer = new();
-    internal void Line(string line)
+    internal void Line(string line, string? capabilities = null)
     {
         if (line.AsSpan().ContainsAny('\n', '\r', '\0')) throw new InvalidDataException("Invalid Git protocol line.");
+        if (capabilities != null)
+        {
+            if (capabilities.AsSpan().ContainsAny('\n', '\r', '\0')) throw new InvalidDataException("Invalid Git capabilities.");
+            line += "\0 " + capabilities;
+        }
         int length = Encoding.UTF8.GetByteCount(line) + 5;
         if (length > GitPackets.Limit || _buffer.WrittenCount > (32 << 20) - length)
             throw new NotSupportedException("Git request exceeds its size limit.");

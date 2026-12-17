@@ -19,7 +19,7 @@ public sealed partial class Repository
             .ConfigureAwait(false);
     }
 
-    private static async Task<IUploadConnection?> OpenConnectionAsync(string url, GitTransferOptions options,
+    private static async Task<IGitConnection?> OpenConnectionAsync(string url, GitTransferOptions options,
         CancellationToken token)
     {
         if (GitSshRequest.IsSsh(url))
@@ -29,7 +29,7 @@ public sealed partial class Repository
         return null;
     }
 
-    internal async Task<GitFetchResult> FetchOverProtocolAsync(IUploadConnection connection, GitRemote remote,
+    internal async Task<GitFetchResult> FetchOverProtocolAsync(IGitConnection connection, GitRemote remote,
         GitIdentity committer, GitFetchOptions options, IProgress<long>? progress, CancellationToken token)
     {
         await using var lifetime = connection.ConfigureAwait(false);
@@ -48,7 +48,7 @@ public sealed partial class Repository
         }
     }
 
-    private async Task<GitFetchResult> ReceiveFetchAsync(IUploadConnection connection, UploadPack protocol,
+    private async Task<GitFetchResult> ReceiveFetchAsync(IGitConnection connection, UploadPack protocol,
         RemoteRefs refs, FetchSelection selection, GitIdentity? committer, GitFetchOptions options,
         IProgress<long>? progress, CancellationToken token)
     {

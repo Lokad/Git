@@ -14,14 +14,22 @@ internal sealed class PackWriter : IDisposable
     private readonly List<Member> _members = [];
     private readonly GitObjectFormat _format;
     private readonly FileStream _stream;
+    private readonly long _start;
+    private readonly bool _leaveOpen;
     private readonly byte[] _buffer;
     private bool _disposed;
 
     internal PackWriter(string file, GitObjectFormat format)
+        : this(new FileStream(file, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None), format, false) { }
+
+    // A receive-pack request can put commands before the binary pack.
+    internal PackWriter(FileStream stream, GitObjectFormat format, bool leaveOpen)
     {
         _format = format;
-        _stream = new FileStream(file, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None);
-        _stream.Position = 12;
+        _stream = stream;
+        _start = stream.Position;
+        _leaveOpen = leaveOpen;
+        _stream.Position += 12;
         _buffer = ArrayPool<byte>.Shared.Rent(65536);
     }
 
@@ -63,7 +71,7 @@ internal sealed class PackWriter : IDisposable
     internal byte[] Finish(CancellationToken token)
     {
         long end = _stream.Position;
-        _stream.Position = 0;
+        _stream.Position = _start;
         Span<byte> header = stackalloc byte[12];
         "PACK"u8.CopyTo(header);
         BinaryPrimitives.WriteInt32BigEndian(header[4..], 2);
@@ -88,8 +96,8 @@ internal sealed class PackWriter : IDisposable
         }
         byte[] checksum = hash.GetHashAndReset();
         _stream.Write(checksum);
-        _stream.Flush(flushToDisk: true);
-        _stream.Dispose();
+        _stream.Flush(flushToDisk: !_leaveOpen);
+        if (!_leaveOpen) _stream.Dispose();
         return checksum;
     }
 
@@ -183,6 +191,6 @@ internal sealed class PackWriter : IDisposable
         if (_disposed) return;
         _disposed = true;
         ArrayPool<byte>.Shared.Return(_buffer);
-        _stream.Dispose();
+        if (!_leaveOpen) _stream.Dispose();
     }
 }
