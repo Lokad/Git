@@ -1,0 +1,190 @@
+using Lokad.Git.Fixtures;
+
+namespace Lokad.Git.Tests;
+
+public sealed class FetchTests : IDisposable
+{
+    private static readonly GitIdentity Actor = new("Ada", "ada@example.org", DateTimeOffset.FromUnixTimeSeconds(1700001100));
+    private readonly DirectoryInfo _root = Directory.CreateTempSubdirectory("lokad-fetch-");
+    private string Target => Path.Combine(_root.FullName, "copy");
+    private string At(string name) => Path.Combine(Target, name);
+    public void Dispose() => _root.Delete(recursive: true);
+
+    private Repository Mirror(ReaderFixture source, string? name = null)
+    {
+        var repo = Repository.Init(name ?? Target, new()
+        {
+            Bare = true, Format = ObjectId.Parse(source.TipId).Format
+        });
+        repo.AddRemote("origin", new Uri(source.DirectoryPath).AbsoluteUri);
+        return repo;
+    }
+
+    private static void Put(ReaderFixture source, string name, string? id)
+    {
+        string path = Path.Combine(source.DirectoryPath, "refs", name);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        if (id == null) File.Delete(path);
+        else File.WriteAllText(path, id + "\n");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void MirrorPrunesInsideRefspecAndPreservesPinsAndExcludedBranches(bool sha256)
+    {
+        using var source = new ReaderFixture(sha256, false);
+        Put(source, "heads/other", source.FirstCommitId);
+        Put(source, "heads/private", source.FirstCommitId);
+        var repo = Mirror(source);
+        var settings = new GitFetchOptions
+        {
+            Tags = GitFetchTags.None, WriteFetchHead = false, Prune = true,
+            RefSpecs = ["+refs/heads/*:refs/builds/*", "^refs/heads/private"]
+        };
+        var first = repo.Fetch("origin", Actor, settings);
+        Assert.True(first.ReceivedBytes > 0);
+        Assert.Equal(source.Objects.Count - 1, first.ReceivedObjects);
+        Assert.Equal(2, first.Updates.Count);
+        Assert.Equal(source.TipId, repo.Resolve("refs/builds/main").ToString());
+        Assert.Null(repo.FindReference("refs/builds/private"));
+        Assert.Null(repo.FindReference("refs/tags/v1"));
+        Assert.Throws<GitObjectNotFoundException>(() => repo.ReadObject(ObjectId.Parse(source.TagId)));
+        Assert.False(File.Exists(At("FETCH_HEAD")));
+
+        var pin = new GitReferenceValue(ObjectId.Parse(source.TaggedCommitId));
+        repo.UpdateReferences([new("refs/pins/keep", null, pin), new("refs/builds/private", null, pin)], Actor, "pin");
+        Put(source, "heads/other", null);
+        Put(source, "heads/main", source.FirstCommitId);
+        var update = repo.Fetch("origin", Actor, settings);
+        Assert.Equal(0, update.ReceivedObjects);
+        Assert.Equal(0, update.ReceivedBytes);
+        Assert.Equal(2, update.Updates.Count);
+        Assert.Null(repo.FindReference("refs/builds/other"));
+        Assert.Equal(source.FirstCommitId, repo.Resolve("refs/builds/main").ToString());
+        Assert.Equal(pin.Id, repo.Resolve("refs/pins/keep"));
+        Assert.Equal(pin.Id, repo.Resolve("refs/builds/private"));
+        Assert.Empty(repo.Fetch("origin", Actor, settings).Updates);
+        Assert.Single(Directory.GetFiles(At("objects/pack"), "*.pack"));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void WorkingFetchKeepsHeadAndHeldReadersWhilePublishingNewObjects(bool sha256)
+    {
+        using var source = new ReaderFixture(sha256, false);
+        var repo = Repository.Clone(source.DirectoryPath, Target);
+        var old = repo.Resolve("HEAD");
+        using var history = repo.WalkHistory(old).GetEnumerator();
+        using var tree = repo.EnumerateFiles(old).GetEnumerator();
+        using var blob = repo.OpenBlob(ObjectId.Parse(source.BlobId));
+        Assert.True(history.MoveNext());
+        Assert.True(tree.MoveNext());
+        string next = source.Commit(source.TipTreeId, source.TipId, 1700000400, "another\n");
+        var id = ObjectId.Parse(next);
+        Assert.Throws<GitObjectNotFoundException>(() => repo.ReadObject(id));
+        Put(source, "heads/main", next);
+        Put(source, "tags/new", next);
+        File.WriteAllText(At("run.sh"), "dirty");
+        var result = repo.Fetch("origin", Actor);
+        Assert.Equal(1, result.ReceivedObjects);
+        Assert.Equal(id, result.FetchHead);
+        Assert.Equal(id, repo.Resolve("FETCH_HEAD"));
+        Assert.Equal(id, repo.Resolve("@{upstream}"));
+        Assert.Equal(id, repo.Resolve("refs/tags/new"));
+        Assert.Equal("another", repo.ReadCommit(id).Subject);
+        Assert.Equal("dirty", File.ReadAllText(At("run.sh")));
+        Assert.Equal(old, repo.Resolve("HEAD"));
+        Assert.True(history.MoveNext());
+        Assert.Equal(source.TaggedCommitId, history.Current.Id.ToString());
+        Assert.True(tree.MoveNext());
+        Assert.Equal(new GitPath(ReaderFixture.FilePath), tree.Current.Path);
+        var actual = new byte[ReaderFixture.FileContent.Length];
+        blob.ReadExactly(actual);
+        Assert.Equal(ReaderFixture.FileContent, actual);
+        Assert.Empty(repo.Fetch("origin", Actor).Updates);
+        Assert.Throws<GitFetchRejectedException>(() =>
+            repo.Fetch("origin", Actor, new() { RefSpecs = ["+refs/heads/main:refs/heads/main"] }));
+        Assert.Equal(old, repo.Resolve("HEAD"));
+    }
+
+    [Fact]
+    public void BranchAndTagRewritesRequireForceAndFailuresPreserveAtomicBatch()
+    {
+        using var source = new ReaderFixture(false, false);
+        var repo = Mirror(source);
+        GitFetchOptions normal = new() { RefSpecs = ["*:*"], Prune = true };
+        GitFetchOptions forced = new() { RefSpecs = ["+*:*"], Prune = true };
+        repo.Fetch("origin", Actor, normal);
+        var refs = repo.EnumerateReferences().ToArray();
+        byte[] fetchHead = File.ReadAllBytes(At("FETCH_HEAD"));
+        Put(source, "heads/main", source.FirstCommitId);
+        Put(source, "tags/light", null);
+        Assert.Throws<GitFetchRejectedException>(() => repo.Fetch("origin", Actor, normal));
+        Put(source, "heads/main", source.TipId);
+        Put(source, "tags/v1", source.TipId);
+        Assert.Throws<GitFetchRejectedException>(() => repo.Fetch("origin", Actor, normal));
+        Put(source, "heads/main", source.TaggedCommitId);
+        File.WriteAllText(At("refs/tags/v1.lock"), "busy");
+        Assert.Throws<GitLockException>(() => repo.Fetch("origin", Actor, forced));
+        Assert.Equal("busy", File.ReadAllText(At("refs/tags/v1.lock")));
+        File.Delete(At("refs/tags/v1.lock"));
+        Assert.Equal(refs, repo.EnumerateReferences());
+        Assert.Equal(fetchHead, File.ReadAllBytes(At("FETCH_HEAD")));
+        Assert.Empty(Directory.GetFiles(Target, "*.lock", SearchOption.AllDirectories));
+        repo.Fetch("origin", Actor, forced);
+        Assert.Equal(source.TaggedCommitId, repo.Resolve("main").ToString());
+        Assert.Equal(source.TipId, repo.Resolve("v1").ToString());
+        Assert.Null(repo.FindReference("refs/tags/light"));
+        Assert.Equal(source.TaggedCommitId, repo.Resolve("FETCH_HEAD").ToString());
+    }
+
+    [Fact]
+    public void RefusesCrossFormatMissingRefsAndBrokenGraphsBeforePublication()
+    {
+        using var source = new ReaderFixture(false, false);
+        var repo = Mirror(source);
+        var wrong = Repository.Init(At("other"), new() { Bare = true, Format = GitObjectFormat.Sha256 });
+        wrong.AddRemote("origin", source.DirectoryPath);
+        Assert.Throws<NotSupportedException>(() => wrong.Fetch("origin", Actor));
+        Assert.Throws<OperationCanceledException>(() => repo.Fetch("origin", Actor, cancellationToken: new(true)));
+        Assert.Throws<GitFetchRejectedException>(() => repo.Fetch("origin", Actor, new() { RefSpecs = ["refs/heads/nope"] }));
+        File.Delete(Path.Combine(source.DirectoryPath, "objects", source.BlobId[..2], source.BlobId[2..]));
+        Assert.Throws<GitObjectNotFoundException>(() => repo.Fetch("origin", Actor));
+        Assert.Empty(repo.EnumerateReferences());
+        Assert.Empty(Directory.GetFiles(At("objects/pack")));
+        Assert.Empty(Directory.GetDirectories(At("objects"), "incoming-*"));
+        Assert.False(File.Exists(At("FETCH_HEAD")));
+    }
+
+    [GitTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RepeatedForcedMirrorWithPruningMatchesGit(bool sha256)
+    {
+        using var source = new ReaderFixture(sha256, false);
+        var repo = Mirror(source);
+        string other = Path.Combine(_root.FullName, "reference");
+        Mirror(source, other);
+        var options = new GitFetchOptions { Prune = true, Force = true, RefSpecs = ["*:*"], Tags = GitFetchTags.All };
+        Put(source, "heads/topic", source.TaggedCommitId);
+        await Compare();
+        Put(source, "heads/topic", null);
+        Put(source, "heads/main", source.FirstCommitId);
+        Put(source, "tags/v1", source.TipId);
+        await Compare();
+        await Compare();
+        async Task Compare()
+        {
+            // Explicit API refspecs replace configured mappings, including
+            // Git's opportunistic updates of remote-tracking branches.
+            await GitCli.RunAsync(other, "fetch", "--refmap=", "--tags", "--prune", "--force", "origin", "*:*");
+            repo.Fetch("origin", Actor, options);
+            await GitCli.RunAsync(Target, "fsck", "--strict");
+            var expected = System.Text.Encoding.UTF8.GetString(await GitCli.RunAsync(other, "show-ref", "--dereference"));
+            var actual = System.Text.Encoding.UTF8.GetString(await GitCli.RunAsync(Target, "show-ref", "--dereference"));
+            Assert.Equal(expected, actual);
+        }
+    }
+}

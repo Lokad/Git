@@ -20,9 +20,10 @@ public sealed partial class Repository
     // decoded commit must not hide a missing tree, parent or blob. Gitlinks
     // belong to a different object store. Shallow commits still need trees.
     internal Dictionary<ObjectId, GitObjectKind> VisitObjects(IEnumerable<ObjectId> roots,
-        IReadOnlySet<ObjectId> shallow, Action<GitObject>? visit, CancellationToken token)
+        IReadOnlySet<ObjectId> shallow, Action<GitObject>? visit, CancellationToken token,
+        Dictionary<ObjectId, GitObjectKind>? visited = null)
     {
-        var kinds = new Dictionary<ObjectId, GitObjectKind>(ObjectId.DigestComparer.Instance);
+        var kinds = visited ?? new Dictionary<ObjectId, GitObjectKind>(ObjectId.DigestComparer.Instance);
         var pending = new Stack<(ObjectId Id, GitObjectKind? Expected)>();
         foreach (var id in roots) pending.Push((id, null));
         using var cursor = new PackStore.Cursor(_packs);

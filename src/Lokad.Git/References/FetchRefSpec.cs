@@ -40,4 +40,10 @@ internal readonly record struct FetchRefSpec(string Source, string? Destination,
         return string.Concat(Destination.AsSpan(0, insert), source.AsSpan(prefix.Length, source.Length - prefix.Length - suffix.Length),
             Destination.AsSpan(insert + 1));
     }
+
+    internal bool Matches(string name) => Source.Contains('*')
+        ? (this with { Destination = "*" }).Map(name) != null : Source == name;
+
+    internal string? Unmap(string destination) => Destination == null ? null :
+        new FetchRefSpec(Destination, Source, false, false).Map(destination);
 }

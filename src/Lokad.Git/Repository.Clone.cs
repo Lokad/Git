@@ -57,38 +57,46 @@ public sealed partial class Repository
         return stage.Publish(cancellationToken);
     }
 
+    private static (Repository Repository, string Url) OpenLocal(string source, string? relativeTo = null)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(source);
+        string path, url;
+        if (source.StartsWith("file://", StringComparison.OrdinalIgnoreCase))
+        {
+            if (!Uri.TryCreate(source, UriKind.Absolute, out var uri) || !uri.IsFile ||
+                uri.Host.Length != 0 && !uri.Host.Equals("localhost", StringComparison.OrdinalIgnoreCase) ||
+                uri.Query.Length != 0 || uri.Fragment.Length != 0 || uri.UserInfo.Length != 0)
+                throw new ArgumentException("Expected a local file URL.", nameof(source));
+            path = new UriBuilder(uri) { Host = "" }.Uri.LocalPath;
+            if (!Path.IsPathFullyQualified(path)) throw new ArgumentException("Expected an absolute local path.", nameof(source));
+            url = source;
+        }
+        else
+        {
+            if (source.Contains("://", StringComparison.Ordinal))
+                throw new NotSupportedException("Only local paths and file URLs are supported.");
+            if (!Path.IsPathFullyQualified(source) && source.Contains(':'))
+                throw new NotSupportedException("A local filesystem path is required.");
+            path = url = relativeTo == null ? Path.GetFullPath(source) : Path.GetFullPath(source, relativeTo);
+        }
+        if (source.StartsWith(@"\\", StringComparison.Ordinal) || source.StartsWith("//", StringComparison.Ordinal) ||
+            path.StartsWith(@"\\", StringComparison.Ordinal) || path.StartsWith("//", StringComparison.Ordinal))
+            throw new NotSupportedException("Network paths are unsupported.");
+        path = Path.TrimEndingDirectorySeparator(path);
+        var repo = Repository.Open(path);
+        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        if (!path.Equals(repo.GitDirectory, comparison) && !path.Equals(repo.WorkingDirectory, comparison) &&
+            !path.Equals(repo.CommonDirectory, comparison) && !File.Exists(path))
+            throw new DirectoryNotFoundException("The source must identify the repository root.");
+        return (repo, url);
+    }
+
     private sealed record LocalSource(Repository Repository, string Url, Dictionary<string, ObjectId> Refs,
         string? Branch, ObjectId? Tip)
     {
         internal static LocalSource Open(string source, string? revision, CancellationToken token)
         {
-            ArgumentException.ThrowIfNullOrEmpty(source);
-            string path, url;
-            if (source.StartsWith("file://", StringComparison.OrdinalIgnoreCase))
-            {
-                if (!Uri.TryCreate(source, UriKind.Absolute, out var uri) || !uri.IsFile ||
-                    uri.Host.Length != 0 && !uri.Host.Equals("localhost", StringComparison.OrdinalIgnoreCase) ||
-                    uri.Query.Length != 0 || uri.Fragment.Length != 0 || uri.UserInfo.Length != 0)
-                    throw new ArgumentException("Expected a local file URL.", nameof(source));
-                path = new UriBuilder(uri) { Host = "" }.Uri.LocalPath;
-                if (!Path.IsPathFullyQualified(path)) throw new ArgumentException("Expected an absolute local path.", nameof(source));
-                url = source;
-            }
-            else
-            {
-                if (source.Contains("://", StringComparison.Ordinal))
-                    throw new NotSupportedException("Only local paths and file URLs are supported.");
-                path = url = Path.GetFullPath(source);
-            }
-            if (source.StartsWith(@"\\", StringComparison.Ordinal) || source.StartsWith("//", StringComparison.Ordinal) ||
-                path.StartsWith(@"\\", StringComparison.Ordinal) || path.StartsWith("//", StringComparison.Ordinal))
-                throw new NotSupportedException("Network paths are unsupported.");
-            path = Path.TrimEndingDirectorySeparator(path);
-            var repo = Repository.Open(path);
-            var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-            if (!path.Equals(repo.GitDirectory, comparison) && !path.Equals(repo.WorkingDirectory, comparison) &&
-                !path.Equals(repo.CommonDirectory, comparison) && !File.Exists(path))
-                throw new DirectoryNotFoundException("The source must identify the repository root.");
+            var (repo, url) = OpenLocal(source);
             var refs = new Dictionary<string, ObjectId>(StringComparer.Ordinal);
             foreach (var reference in repo._refs.Enumerate(token))
             {

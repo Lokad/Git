@@ -113,6 +113,21 @@ paths already changed if a write fails or cancellation interrupts it.
 Keep other processes from editing the worktree until the operation ends.
 Files change individually before index and ref publication.
 
+## Fetch from a local remote
+
+`repo.Fetch("origin", actor)` uses the effective local path or `file://`
+URL and configured fetch mappings. It follows new reachable tags, verifies
+incoming objects and publishes a pack before updating refs and `FETCH_HEAD`.
+The result reports ref changes, new objects and compressed pack bytes.
+An interrupted fetch can leave a verified pack. Fetch leaves the working
+tree and index alone.
+
+For a bare mirror, set `GitFetchOptions.RefSpecs` to `["+*:*"]` and
+`Prune` to `true`. Explicit mappings replace configured ones as with Git's
+`--refmap=`. For a dedicated namespace use, for example,
+`["+refs/heads/*:refs/builds/*"]`, `Tags = GitFetchTags.None` and
+`WriteFetchHead = false`. Pruning stays within mapped destinations.
+
 ## Publish refs
 
 Each `GitReferenceUpdate` names a full ref or `HEAD` and supplies its
@@ -208,7 +223,7 @@ pairings can differ when several edited files compete.
 | Revisions | Files and packed refs, detached and symbolic HEAD, branch and remote names, lightweight and annotated tags, unique hex prefixes of at least four digits, `^`, `~`, `^{}` and typed peeling | Reftable, alternates, promisor remotes, replacement objects and grafts are unsupported. Packed refs and shallow metadata are limited to 32 MiB each. |
 | History | Bounded first-parent walks, full ancestry in time or topological order, ancestor tests, merge bases, two-dot and symmetric ranges, tag globs, merged tags and nearest tag | A fresh two-dot range in time order tracks reachable IDs. Topological and symmetric queries retain graph edges. Description considers ten candidates. Renamed annotations requiring a long description are unsupported. |
 | Trees | Point lookup, recursive file enumeration, executable bits, symlinks, gitlinks, raw blobs, text and diffs with optional rename detection | Symlinks and submodules are never followed. No copy detection, text hunks or diffstat yet. Limits are 64 MiB per metadata object or text read, 128 MiB of active tree data, 1,024 directory levels and 1 MiB per path. |
-| Platform | Both targets run in the Windows and Linux CI matrix | Development measurements use Linux x64. Fetch, push and SSH remain future work. |
+| Platform | Both targets run in the Windows and Linux CI matrix | Development measurements use Linux x64. HTTPS, SSH and push remain future work. |
 
 Missing revisions raise `KeyNotFoundException`. A missing named object raises
 `GitObjectNotFoundException`. Ambiguous references and prefixes raise
