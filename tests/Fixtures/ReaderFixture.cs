@@ -94,7 +94,7 @@ internal sealed class ReaderFixture : IDisposable
             File.Delete(LoosePath(obj.Id));
     }
 
-    private string Commit(string tree, string? parent, int time, string message)
+    internal string Commit(string tree, string? parent, int time, string message)
     {
         var parentLine = parent == null ? "" : $"parent {parent}\n";
         var author = FormattableString.Invariant($"author Ada Author <ada@example.org> {time} +0530\n");
@@ -102,7 +102,7 @@ internal sealed class ReaderFixture : IDisposable
         return Add("commit", Encoding.UTF8.GetBytes($"tree {tree}\n{parentLine}{author}{committer}\n{message}"));
     }
 
-    private string Tree(params (string Entry, string Id)[] entries)
+    internal string Tree(params (string Entry, string Id)[] entries)
     {
         using var tree = new MemoryStream();
         foreach (var (entry, id) in entries)

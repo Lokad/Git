@@ -6,23 +6,54 @@ public sealed partial class Repository
     /// The destination must be absent or empty. A branch selects symbolic HEAD.
     /// A tag or full commit ID selects detached HEAD.</summary>
     public static Repository CloneBare(string source, string destination, string? revision = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        CloneLocal(source, destination, revision, true, cancellationToken);
+
+    /// <summary>Clones a local path or file URL into a new independent working tree.
+    /// Tracks the selected source branch or checks out a tag or full commit ID detached.
+    /// The destination must be absent or empty.</summary>
+    public static Repository Clone(string source, string destination, string? revision = null,
+        CancellationToken cancellationToken = default) =>
+        CloneLocal(source, destination, revision, false, cancellationToken);
+
+    private static Repository CloneLocal(string source, string destination, string? revision, bool bare,
+        CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var input = LocalSource.Open(source, revision, cancellationToken);
         using var stage = new CloneDirectory(input.Repository, destination);
         var clone = Init(stage.StagingPath, new RepositoryInitOptions
         {
-            Bare = true,
+            Bare = bare,
             InitialBranch = input.Branch ?? "main",
             Format = input.Repository.Format
         });
-        clone.SetConfigValues("remote", "origin", "url", [input.Url]);
+        var changes = new List<GitReferenceUpdate>();
+        if (bare) clone.SetConfigValues("remote", "origin", "url", [input.Url]);
+        else
+        {
+            clone.AddRemote("origin", input.Url);
+            if (OperatingSystem.IsWindows()) clone.SetConfigValues("core", null, "symlinks", ["false"]);
+            if (input.Branch is { } branch)
+            {
+                clone.SetConfigValues("branch", branch, "remote", ["origin"]);
+                clone.SetConfigValues("branch", branch, "merge", ["refs/heads/" + branch]);
+                if (input.Tip is { } id) changes.Add(new("refs/heads/" + branch, null, new(id)));
+            }
+            if (input.Repository._refs.HeadBranch() is { } name && input.Refs.ContainsKey("refs/heads/" + name))
+                changes.Add(new("refs/remotes/origin/HEAD", null, new("refs/remotes/origin/" + name)));
+        }
+        foreach (var (name, id) in input.Refs)
+        {
+            string target = !bare && name.StartsWith("refs/heads/", StringComparison.Ordinal)
+                ? "refs/remotes/origin/" + name["refs/heads/".Length..] : name;
+            changes.Add(new(target, null, new(id)));
+        }
         input.CopyObjects(clone, cancellationToken);
-        var changes = input.Refs.Select(r => new GitReferenceUpdate(r.Key, null, new(r.Value))).ToList();
         if (input.Branch == null)
             changes.Add(new("HEAD", clone.FindReference("HEAD")!.Value, new(input.Tip!.Value)));
         clone._refs.Update(clone, changes, null, "", cancellationToken);
+        if (!bare && input.Tip is { } tip) WorktreeWriter.Populate(clone, tip, cancellationToken);
         return stage.Publish(cancellationToken);
     }
 

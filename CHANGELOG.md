@@ -5,7 +5,7 @@
 - Set up the .NET 10 and .NET 11 library, xUnit tests, BenchmarkDotNet baselines and NuGet packaging.
 - Read local SHA-1 and SHA-256 repositories, including packed objects and linked worktrees.
 - Initialize bare and working repositories and publish verified loose objects.
-- Clone local repositories into independent bare storage.
+- Clone local repositories into independent bare or working repositories with branch, tag or exact commit selection.
 - Edit local configuration and manage remote settings under Git file locks.
 - Publish conditional reference updates, including symbolic refs, packed deletions and worktree reflogs.
 - Resolve revisions, upstreams and tags, inspect commits and read effective fetch URLs.

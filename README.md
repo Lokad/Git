@@ -82,12 +82,19 @@ nor checks that referenced objects exist.
 
 ## Clone a local repository
 
-`Repository.CloneBare(source, destination)` copies the objects reachable
-from branches, tags and HEAD into independent storage. Use a local path or
-`file://` URL and an absent or empty destination. The clone records the
-origin URL and keeps branches under `refs/heads/` without a fetch refspec.
-Pass a branch as the third argument to select it, or a tag or full commit
-ID to detach HEAD. Cancellation stops before publishing the clone.
+`Repository.Clone(source, destination)` creates an independent working
+tree with origin tracking. Use a local path or `file://` URL and an absent
+or empty destination. Pass a branch as the third argument to select it,
+or a tag or full commit ID to detach HEAD. `Repository.CloneBare` records
+the origin URL and keeps branches under `refs/heads/` without a fetch
+refspec. Both copy verified reachable objects without hard links or
+alternates. Cancellation stops before publishing the clone.
+
+Checkout writes a v2 index, preserves gitlinks as empty directories and
+honors built-in `text`, `binary` and `eol` attributes. It requires safe UTF-8
+paths. Windows clones store symlink targets as regular files. Linux clones
+create symlinks with relative targets confined to the tree. External
+filters, attribute macros, ident and working-tree encodings are unsupported.
 
 ## Publish refs
 
@@ -175,7 +182,7 @@ as Git does. LibGit2Sharp 0.31.0 paired `a` with `folder/b` on this fixture.
 All three returned the same destination order. Similarity scores and
 pairings can differ when several edited files compete.
 
-## Reader support
+## Repository support
 
 | Area | Available | Boundaries |
 | --- | --- | --- |
@@ -184,7 +191,7 @@ pairings can differ when several edited files compete.
 | Revisions | Files and packed refs, detached and symbolic HEAD, branch and remote names, lightweight and annotated tags, unique hex prefixes of at least four digits, `^`, `~`, `^{}` and typed peeling | Reftable, alternates, promisor remotes, replacement objects and grafts are unsupported. Packed refs and shallow metadata are limited to 32 MiB each. |
 | History | Bounded first-parent walks, full ancestry in time or topological order, ancestor tests, merge bases, two-dot and symmetric ranges, tag globs, merged tags and nearest tag | A fresh two-dot range in time order tracks reachable IDs. Topological and symmetric queries retain graph edges. Description considers ten candidates. Renamed annotations requiring a long description are unsupported. |
 | Trees | Point lookup, recursive file enumeration, executable bits, symlinks, gitlinks, raw blobs, text and diffs with optional rename detection | Symlinks and submodules are never followed. No copy detection, text hunks or diffstat yet. Limits are 64 MiB per metadata object or text read, 128 MiB of active tree data, 1,024 directory levels and 1 MiB per path. |
-| Platform | Both targets run in the Windows and Linux CI matrix | Development measurements use Linux x64. Checkout, fetch, push and SSH remain future work. |
+| Platform | Both targets run in the Windows and Linux CI matrix | Development measurements use Linux x64. Fetch, push and SSH remain future work. |
 
 Missing revisions raise `KeyNotFoundException`. A missing named object raises
 `GitObjectNotFoundException`. Ambiguous references and prefixes raise
