@@ -135,11 +135,12 @@ public sealed partial class Repository
     // divergent or long histories before falling back to the full walk.
     private List<GitCommit>? TryShortRange(ObjectId left, ObjectId right, CancellationToken token)
     {
-        var cutoff = ReadCommit(left, token).Committer.When;
+        using var cursor = new PackStore.Cursor(_packs, probeIndex: true);
+        var cutoff = ReadCommit(left, token, cursor).Committer.When;
         int older = 0;
         var range = new List<GitCommit>();
         int remaining = 12 << 20;
-        foreach (var commit in WalkByTime(right, null, [left], token))
+        foreach (var commit in WalkByTime(right, null, [left], token, shared: cursor))
         {
             if (commit.Parents.Count == 0 || range.Count == 1024 || commit.CacheCost > remaining)
                 return null;
@@ -304,12 +305,13 @@ public sealed partial class Repository
     }
 
     private IEnumerable<GitCommit> WalkByTime(ObjectId right, ObjectId? left, HashSet<ObjectId>? excluded,
-        CancellationToken token, IReadOnlySet<ObjectId>? boundaries = null)
+        CancellationToken token, IReadOnlySet<ObjectId>? boundaries = null, PackStore.Cursor? shared = null)
     {
         token.ThrowIfCancellationRequested();
         // Range callers check shallow boundaries when computing exclusions.
         if (excluded is null) boundaries ??= _refs.ReadShallow(token);
-        using var cursor = new PackStore.Cursor(_packs);
+        using var local = shared is null ? new PackStore.Cursor(_packs) : null;
+        var cursor = shared ?? local!;
         var seen = excluded ?? [];
         ObjectId? incomplete = null;
         var ready = new PriorityQueue<ObjectId, (long Time, int Sequence)>();

@@ -42,11 +42,14 @@ on the same `Repository` instance.
 Network transfers use asynchronous I/O.
 
 By default, a short two-dot range in time order can stop at the excluded
-commit when every path from the included tip reaches it. A lookup by
-full reference name can check just the requested packed record, including
-its peeled ID. Damage in older excluded commits or unrelated packed
-records can go unnoticed. To check the entire excluded ancestry on a
-fresh walk and every packed-ref byte before reusing a table, open with
+commit when every path from the included tip reaches it. The reader
+can look up just the required pack index entries and check the encoded
+data against their CRCs. A lookup by full reference name can check
+just the requested packed record, including its peeled ID. Damage
+in older excluded commits, unused index data or unrelated packed
+records can go unnoticed. To validate complete pack
+indexes, check the entire excluded ancestry on a fresh walk and compare
+every packed-ref byte before reusing a table, open with
 `Repository.Open(path, new RepositoryOptions { FullVerification = true })`.
 Both modes verify the objects they read.
 
@@ -56,7 +59,8 @@ While that pack is open, the traversal can reuse small, verified commit
 delta bases within an estimated 1 MiB budget. A two-dot range uses up
 to two 16 KiB read windows. Each can grow to 128 KiB for sequential
 reads or hold a whole pack of up to 4 MiB for scattered reads.
-The walk returns the buffers when it closes the pack.
+Short ranges can also rent up to 4 MiB to read pack index columns
+together. The walk returns the buffers when it closes the pack.
 The repository caches up to 256 MiB of pack indexes, favoring indexes
 reused for exact lookups. After an eviction it can remember up to 64
 object locations. Each hint is checked against the current files.

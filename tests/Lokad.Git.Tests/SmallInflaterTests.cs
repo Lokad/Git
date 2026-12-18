@@ -19,6 +19,12 @@ public sealed class SmallInflaterTests
         Assert.False(SmallInflater.TryDecode(data, new byte[237]));
         Assert.False(SmallInflater.TryDecode([.. data, 0], actual));
         Assert.False(SmallInflater.TryDecode([.. data, .. data], actual));
+        Assert.True(SmallInflater.TryDecodePrefix([.. data, .. data], actual, out int used));
+        Assert.Equal(data.Length, used);
+        Check(data);
+        var damaged = data.ToArray();
+        damaged[^1] ^= 1;
+        Assert.False(SmallInflater.TryDecodePrefix([.. damaged, .. data], actual, out _));
         for (int n = 0; n < data.Length; n++)
             Assert.False(SmallInflater.TryDecode(data.AsSpan(0, n), actual));
         for (int n = 0; n < data.Length * 8; n++)
@@ -335,6 +341,9 @@ public sealed class SmallInflaterTests
             actual.AsSpan().Clear();
             Assert.True(SmallInflater.TryDecode(input, actual));
             Assert.Equal(expected, actual);
+            Assert.True(SmallInflater.TryDecodePrefix([.. input, .. input], actual, out int used));
+            Assert.Equal(input.Length, used);
+            Assert.Equal(expected, actual);
             Assert.False(SmallInflater.TryDecode(Encode(start + empty + "010" + copy), actual));
             Assert.False(SmallInflater.TryDecode(Encode(start + empty + "111" + copy), actual));
             Assert.False(SmallInflater.TryDecode(Encode(start + empty + "101" + copy), actual));
@@ -342,6 +351,7 @@ public sealed class SmallInflaterTests
             Assert.False(SmallInflater.TryDecode(Encode(start + "110" + copy + empty), actual));
             input[^1] ^= 1;
             Assert.False(SmallInflater.TryDecode(input, actual));
+            Assert.False(SmallInflater.TryDecodePrefix([.. input, 0, 0, 0, 0], actual, out _));
         }
     }
 

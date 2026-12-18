@@ -4,7 +4,7 @@ using Microsoft.Win32.SafeHandles;
 
 namespace Lokad.Git;
 
-internal sealed class PackStore(string objectsDirectory, GitObjectFormat format, PackIndexCache? cache = null)
+internal sealed partial class PackStore(string objectsDirectory, GitObjectFormat format, PackIndexCache? cache = null)
 {
     private const long CacheLimit = 256L * 1024 * 1024;
     private const int MaxChainLength = 4096;
@@ -71,8 +71,9 @@ internal sealed class PackStore(string objectsDirectory, GitObjectFormat format,
 
     // One operation owns the enumerator, and thus the open pack, until it
     // switches packs or finishes. Never share stream positions across readers.
-    internal sealed class Cursor(PackStore store) : IDisposable
+    internal sealed class Cursor(PackStore store, bool probeIndex = false) : IDisposable
     {
+        private Probe? _probe;
         private IEnumerator<(PackIndex Index, PackReader Pack, long Offset)>? _active;
         private PackReader? _alternate;
         internal PackIndex? ActiveIndex => _active?.Current.Index;
@@ -171,6 +172,11 @@ internal sealed class PackStore(string objectsDirectory, GitObjectFormat format,
 
         internal GitObject? TryReadCurrent(ObjectId id, CancellationToken token, bool allowSnapshot = true)
         {
+            if (_probe != null)
+            {
+                if (_probe.TryRead(id, this, token) is { } commit) return commit;
+                ClosePack();
+            }
             if (_active is not null)
             {
                 long offset = _active.Current.Index.FindOffset(id);
@@ -191,6 +197,13 @@ internal sealed class PackStore(string objectsDirectory, GitObjectFormat format,
         internal GitObject? TryRead(ObjectId id, CancellationToken token, bool retainSnapshot = true)
         {
             ClosePack();
+            if (probeIndex)
+            {
+                probeIndex = false;
+                _probe = store.TryProbe(id, token);
+                if (_probe?.TryRead(id, this, token) is { } commit) return commit;
+                ClosePack();
+            }
             _active = store.OpenPacks(id, token, retainSnapshot).GetEnumerator();
             if (_active.MoveNext()) return Read(_active.Current.Offset, token);
             ClosePack();
@@ -219,6 +232,8 @@ internal sealed class PackStore(string objectsDirectory, GitObjectFormat format,
 
         private void ClosePack()
         {
+            _probe?.Dispose();
+            _probe = null;
             _alternate?.Dispose();
             _alternate = null;
             _active?.Dispose();

@@ -1,0 +1,229 @@
+using System.Buffers.Binary;
+using Lokad.Git.Fixtures;
+
+namespace Lokad.Git.Tests;
+
+public sealed class RangeIndexTests
+{
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ShortRangesCanSkipTheIndexChecksumWithoutPublishingAPartialIndex(bool sha256)
+    {
+        using var fixture = new ReaderFixture(sha256, true);
+        string index = Directory.GetFiles(Packs(fixture), "*.idx").Single();
+        var bytes = File.ReadAllBytes(index);
+        bytes[^1] ^= 1;
+        File.WriteAllBytes(index, bytes);
+        var left = ObjectId.Parse(fixture.FirstCommitId);
+        var right = ObjectId.Parse(fixture.TipId);
+        var repo = Repository.Open(fixture.DirectoryPath);
+        Assert.Equal([right, ObjectId.Parse(fixture.TaggedCommitId)], repo.WalkRange(left, right).Select(c => c.Id));
+        Assert.Throws<InvalidDataException>(() => repo.ReadObject(right));
+        var strict = Repository.Open(fixture.DirectoryPath, new RepositoryOptions { FullVerification = true });
+        Assert.Throws<InvalidDataException>(() => strict.WalkRange(left, right).First());
+        Assert.Throws<InvalidDataException>(() =>
+            Repository.Open(fixture.DirectoryPath).WalkRange(left, right, symmetric: true).First());
+    }
+
+    [Theory]
+    [InlineData("index header")]
+    [InlineData("fanout")]
+    [InlineData("index size")]
+    [InlineData("pack count")]
+    [InlineData("pack trailer")]
+    [InlineData("offset")]
+    [InlineData("bad crc")]
+    [InlineData("payload")]
+    public void ShortWalkChecksThePackAndTheRequestedEntry(string damage)
+    {
+        using var fixture = new ReaderFixture(false, true);
+        string index = Directory.GetFiles(Packs(fixture), "*.idx").Single();
+        string pack = Path.ChangeExtension(index, ".pack");
+        var table = File.ReadAllBytes(index);
+        var data = File.ReadAllBytes(pack);
+        int count = fixture.Objects.Count;
+        int ordinal = fixture.Objects.Select(x => x.Id).Order(StringComparer.Ordinal).ToList().IndexOf(fixture.TipId);
+        int crc = 1032 + count * 20 + 4 * ordinal;
+        int position = crc + count * 4;
+        int offset = BinaryPrimitives.ReadInt32BigEndian(table.AsSpan(position));
+        switch (damage)
+        {
+            case "index header": table[7]++; break;
+            case "fanout": table[8] = 127; break;
+            case "index size": table = table[..^1]; break;
+            case "pack count": data[11]--; break;
+            case "pack trailer": data[^1] ^= 1; break;
+            case "offset": BinaryPrimitives.WriteInt32BigEndian(table.AsSpan(position), 11); break;
+            case "bad crc": table[crc] ^= 1; break;
+            case "payload": data[offset + 8] ^= 1; break;
+        }
+        File.WriteAllBytes(index, table);
+        File.WriteAllBytes(pack, data);
+        var repo = Repository.Open(fixture.DirectoryPath);
+        Assert.Throws<InvalidDataException>(() => repo.WalkRange(
+            ObjectId.Parse(fixture.TaggedCommitId), ObjectId.Parse(fixture.TipId)).First());
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void EveryVisitedCommitIsHashed(bool sha256, bool damageLeft)
+    {
+        using var fixture = new ReaderFixture(sha256, false);
+        var id = damageLeft ? fixture.TaggedCommitId : fixture.TipId;
+        fixture.Objects.Single(x => x.Id == id).Data[^1] ^= 1;
+        fixture.Repack();
+        var repo = Repository.Open(fixture.DirectoryPath);
+        var error = Assert.Throws<InvalidDataException>(() => repo.WalkRange(
+            ObjectId.Parse(fixture.TaggedCommitId), ObjectId.Parse(fixture.TipId)).First());
+        Assert.Contains("hash mismatch", error.Message);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SearchVerifiesEveryByteAcrossWindowsOfEqualPrefixes(bool sha256)
+    {
+        using var fixture = new ReaderFixture(sha256, false);
+        var entry = fixture.Objects.Single(x => x.Id == fixture.TaggedCommitId);
+        // Force a very skewed bucket with a run of names matching the
+        // first 64 bits. Only the real commit will pass verification.
+        string prefix = entry.Id[..16];
+        string Name(int i) => prefix + i.ToString("x4") + new string('0', entry.Id.Length - 20);
+        var rows = Enumerable.Range(0, 257).Select(i => (Name(i), "blob", new byte[] { 1 })).ToList();
+        rows.Add(entry);
+        string pack = PackFixture.Write(Packs(fixture), sha256, rows);
+        var cache = new PackIndexCache(1 << 20);
+        var id = ObjectId.Parse(entry.Id);
+        var store = new PackStore(Path.Combine(fixture.DirectoryPath, "objects"), id.Format, cache);
+        using var cursor = new PackStore.Cursor(store, probeIndex: true);
+        using var obj = cursor.TryRead(id, default);
+        Assert.NotNull(obj);
+        Assert.Equal(entry.Data, ((MemoryStream)obj.Content).ToArray());
+        Assert.Null(cache.Find(Path.ChangeExtension(pack, ".idx")));
+        Assert.Null(cursor.TryReadCurrent(ObjectId.Parse(Name(257)), default));
+    }
+
+    [Theory]
+    [InlineData(false, 2050)]
+    [InlineData(false, 8192)]
+    [InlineData(true, 64)]
+    public void FallsBackForLongCommitsAndLargeOffsets(bool largeOffsets, int length)
+    {
+        using var fixture = new ReaderFixture(false, false);
+        string tip = fixture.Commit(fixture.TipTreeId, fixture.TipId, 1700000300, new string('x', length));
+        var rows = fixture.Objects.Where(x => x.Type == "commit").Reverse().ToArray();
+        PackFixture.Write(Packs(fixture), false, rows, largeOffsets: largeOffsets);
+        foreach (var (id, _, _) in rows)
+            File.Delete(Path.Combine(fixture.DirectoryPath, "objects", id[..2], id[2..]));
+        var repo = Repository.Open(fixture.DirectoryPath);
+        Assert.Equal([tip, fixture.TipId], repo.WalkRange(ObjectId.Parse(fixture.TaggedCommitId),
+            ObjectId.Parse(tip)).Select(c => c.Id.ToString()));
+    }
+
+    [Fact]
+    public void TrailingGarbageCannotMasqueradeAsTheNextEntry()
+    {
+        using var fixture = new ReaderFixture(false, false);
+        var rows = fixture.Objects.Where(x => x.Type == "commit").ToArray();
+        PackFixture.Write(Packs(fixture), false, rows, (file, i) =>
+        {
+            PackFixture.WriteEntry(file, 1, rows[i].Data);
+            if (i == 1) file.WriteByte(0);
+        });
+        foreach (var (id, _, _) in rows)
+            File.Delete(Path.Combine(fixture.DirectoryPath, "objects", id[..2], id[2..]));
+        var repo = Repository.Open(fixture.DirectoryPath);
+        Assert.Throws<InvalidDataException>(() => repo.WalkRange(
+            ObjectId.Parse(fixture.FirstCommitId), ObjectId.Parse(fixture.TipId)).First());
+    }
+
+    [Theory]
+    [InlineData(false, 2, false)]
+    [InlineData(true, 2, false)]
+    [InlineData(false, 2, true)]
+    [InlineData(true, 2, true)]
+    [InlineData(false, 32, false)]
+    [InlineData(true, 33, false)]
+    public void OffsetDeltasVerifyEveryBaseAndFallBackAtTheDepthLimit(bool sha256, int depth, bool corrupt)
+    {
+        using var fixture = new ReaderFixture(sha256, false, empty: true);
+        var rows = Enumerable.Range(0, depth + 1).Select(i =>
+        {
+            byte[] data = [1, 2, 3, (byte)i];
+            return (Id: fixture.WriteLoose("commit", data), Type: "commit", Data: data);
+        }).ToArray();
+        long previous = 0;
+        var pack = PackFixture.Write(Packs(fixture), sha256, rows, (file, i) =>
+        {
+            long start = file.Position;
+            if (i == 0) PackFixture.WriteEntry(file, 1, rows[i].Data);
+            else
+            {
+                // Copy three bytes. Even when the next delta overwrites
+                // the damaged fourth byte, the bad version must fail.
+                byte value = corrupt && i == 1 ? (byte)99 : (byte)i;
+                PackFixture.WriteEntry(file, 6, [4, 4, 0x90, 3, 1, value], [checked((byte)(start - previous))]);
+            }
+            previous = start;
+        });
+        var id = ObjectId.Parse(rows[^1].Id);
+        var cache = new PackIndexCache(1 << 20);
+        var store = new PackStore(Path.Combine(fixture.DirectoryPath, "objects"), id.Format, cache);
+        using var cursor = new PackStore.Cursor(store, probeIndex: true);
+        if (corrupt)
+        {
+            var error = Assert.Throws<InvalidDataException>(() => cursor.TryRead(id, default));
+            Assert.Contains("hash mismatch", error.Message);
+        }
+        else
+        {
+            using var obj = cursor.TryRead(id, default);
+            Assert.NotNull(obj);
+            Assert.Equal(rows[^1].Data, ((MemoryStream)obj.Content).ToArray());
+        }
+        Assert.Equal(depth > 32, cache.Find(Path.ChangeExtension(pack, ".idx")) != null);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AProbeKeepsItsOwnHandlesAndObservesCancellation(bool sha256)
+    {
+        using var fixture = new ReaderFixture(sha256, true);
+        var left = ObjectId.Parse(fixture.TaggedCommitId);
+        var right = ObjectId.Parse(fixture.TipId);
+        var store = new PackStore(Path.Combine(fixture.DirectoryPath, "objects"), left.Format);
+        using var cursor = new PackStore.Cursor(store, probeIndex: true);
+        using var first = cursor.TryRead(left, default);
+        Assert.NotNull(first);
+        foreach (string file in Directory.GetFiles(Packs(fixture))) File.Move(file, file + ".old");
+        Assert.Throws<OperationCanceledException>(() => cursor.TryReadCurrent(right, new CancellationToken(true)));
+        using var tip = cursor.TryReadCurrent(right, default);
+        Assert.NotNull(tip);
+        Assert.Equal(right, tip.Id);
+        Assert.Null(store.TryRead(right, default));
+    }
+
+    [Fact]
+    public void PackChecksumsAgreeWithBytewiseUpdatesAtEveryAlignment()
+    {
+        Assert.Equal(0xcbf43926u, Crc32.Append(0, "123456789"u8));
+        var input = new byte[1032];
+        new Random(5821).NextBytes(input);
+        for (int start = 0; start < 8; start++)
+        {
+            uint state = 0;
+            for (int length = 1; length <= 1024; length++)
+            {
+                state = Crc32.Append(state, input.AsSpan(start + length - 1, 1));
+                Assert.Equal(state, Crc32.Append(0, input.AsSpan(start, length)));
+            }
+        }
+    }
+
+    private static string Packs(ReaderFixture fixture) => Path.Combine(fixture.DirectoryPath, "objects", "pack");
+}

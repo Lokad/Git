@@ -4,10 +4,12 @@ namespace Lokad.Git;
 public sealed class RepositoryOptions
 {
     /// <summary>
-    /// Check the entire excluded ancestry on a fresh two-dot range and
-    /// compare every packed reference byte before reusing a parsed table.
-    /// By default a short range can stop at the excluded tip and a qualified
-    /// name lookup can check just the corresponding packed record.
+    /// Check the entire excluded ancestry on a fresh two-dot range,
+    /// validate whole pack indexes and compare every packed reference
+    /// byte before reusing a parsed table.
+    /// By default a short range can probe only the required index entries
+    /// and stop at the excluded tip. A qualified name lookup can check
+    /// just the corresponding packed record.
     /// </summary>
     public bool FullVerification { get; init; }
 

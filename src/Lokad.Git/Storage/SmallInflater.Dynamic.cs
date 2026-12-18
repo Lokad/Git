@@ -170,8 +170,9 @@ internal static partial class SmallInflater
         return true;
     }
 
-    private static bool TryDynamic(ReadOnlySpan<byte> data, Span<byte> output)
+    private static bool TryDynamic(ReadOnlySpan<byte> data, Span<byte> output, out int consumed)
     {
+        consumed = 0;
         // RFC 1951 section 3.2.7. Decode the code-length alphabet,
         // followed by the combined literal/length and distance lengths.
         int info = Peek(data, 19);
@@ -295,8 +296,7 @@ internal static partial class SmallInflater
                 continue;
             }
             if (symbol == 256)
-                return (bit + 7) / 8 == data.Length - 4 && written == output.Length &&
-                    Adler32(output) == BinaryPrimitives.ReadUInt32BigEndian(data[^4..]);
+                return written == output.Length && Finish(data, output, bit, out consumed);
             if (!CopyMatch(symbol, data, ref bit, end, output, ref written, distances)) return false;
         }
         return false;

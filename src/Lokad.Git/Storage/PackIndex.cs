@@ -11,7 +11,7 @@ namespace Lokad.Git;
 // mapping once for OFS_DELTA and for the exact compressed extent of each entry.
 internal sealed class PackIndex
 {
-    private const int NamesStart = 8 + 256 * 4;
+    internal const int NamesStart = 8 + 256 * 4;
     private readonly byte[] _data;
     private readonly byte[] _positions;
     private readonly int _hashSize;
@@ -38,8 +38,7 @@ internal sealed class PackIndex
         _hashSize = format.ByteLength();
         Span<byte> header = stackalloc byte[NamesStart];
         PackReader.ReadAt(file, header, 0);
-        if (BinaryPrimitives.ReadUInt32BigEndian(header) != 0xff744f63 || BinaryPrimitives.ReadUInt32BigEndian(header[4..]) != 2)
-            throw new InvalidDataException("Expected a version 2 pack index.");
+        ValidateHeader(header);
 
         long count = BinaryPrimitives.ReadUInt32BigEndian(header[^4..]);
         long length = RandomAccess.GetLength(file);
@@ -406,21 +405,30 @@ internal sealed class PackIndex
         return digest[.._hashSize].SequenceEqual(pack[^_hashSize..]);
     }
 
-    internal void ValidatePack(Stream pack)
+    internal static void ValidateHeader(ReadOnlySpan<byte> header)
+    {
+        if (BinaryPrimitives.ReadUInt32BigEndian(header) != 0xff744f63 || BinaryPrimitives.ReadUInt32BigEndian(header[4..]) != 2)
+            throw new InvalidDataException("Expected a version 2 pack index.");
+    }
+
+    internal void ValidatePack(Stream pack) =>
+        ValidatePack(pack, _count, _last, _positions.AsSpan(_positions.Length - 2 * _hashSize, _hashSize));
+
+    internal static void ValidatePack(Stream pack, int count, long last, ReadOnlySpan<byte> expected)
     {
         Span<byte> header = stackalloc byte[12];
         pack.ReadExactly(header);
-        long end = pack.Length - _hashSize;
+        long end = pack.Length - expected.Length;
         if (!header[..4].SequenceEqual("PACK"u8) ||
             BinaryPrimitives.ReadUInt32BigEndian(header[4..]) is not (2 or 3) ||
-            BinaryPrimitives.ReadUInt32BigEndian(header[8..]) != _count ||
-            (_count == 0 ? end != 12 : end <= _last))
+            BinaryPrimitives.ReadUInt32BigEndian(header[8..]) != count ||
+            (count == 0 ? end != 12 : end <= last))
             throw new InvalidDataException("Pack header or length disagrees with index.");
 
-        Span<byte> trailer = stackalloc byte[_hashSize];
+        Span<byte> trailer = stackalloc byte[expected.Length];
         pack.Position = end;
         pack.ReadExactly(trailer);
-        if (!trailer.SequenceEqual(_positions.AsSpan(_positions.Length - 2 * _hashSize, _hashSize)))
+        if (!trailer.SequenceEqual(expected))
             throw new InvalidDataException("Pack checksum disagrees with index.");
     }
 }

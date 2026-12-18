@@ -48,10 +48,21 @@ internal static partial class SmallInflater
         (0x7800 + data[1]) % 31 == 0 && ((data[2] & 6) == 2 ||
             (data.Length is >= 10 and <= 1024 && (data[2] & 7) == 5));
 
-    internal static bool TryDecode(ReadOnlySpan<byte> data, Span<byte> output)
+    internal static bool TryDecode(ReadOnlySpan<byte> data, Span<byte> output) =>
+        TryDecodePrefix(data, output, out int consumed) && consumed == data.Length;
+
+    private static bool Finish(ReadOnlySpan<byte> data, ReadOnlySpan<byte> output, int bit, out int consumed)
     {
+        int trailer = (bit + 7) / 8;
+        consumed = trailer + 4;
+        return consumed <= data.Length && Adler32(output) == BinaryPrimitives.ReadUInt32BigEndian(data[trailer..]);
+    }
+
+    internal static bool TryDecodePrefix(ReadOnlySpan<byte> data, Span<byte> output, out int consumed)
+    {
+        consumed = 0;
         if (!CanDecode(data) || data.Length > 65536) return false;
-        if ((data[2] & 7) == 5) return TryDynamic(data, output);
+        if ((data[2] & 7) == 5) return TryDynamic(data, output, out consumed);
         bool final = (data[2] & 1) != 0;
         int bit = 19; // zlib header, BFINAL, BTYPE
         int end = (data.Length - 4) * 8;
@@ -83,8 +94,7 @@ internal static partial class SmallInflater
             if (symbol == 256)
             {
                 if (final)
-                    return (bit + 7) / 8 == data.Length - 4 && written == output.Length &&
-                        Adler32(output) == BinaryPrimitives.ReadUInt32BigEndian(data[^4..]);
+                    return written == output.Length && Finish(data, output, bit, out consumed);
 
                 // Blocks share the output window, including matches that
                 // cross a block boundary. Only the final block is padded.
