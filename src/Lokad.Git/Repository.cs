@@ -14,7 +14,7 @@ public sealed partial class Repository
     private readonly MetadataCache<ObjectId, GitTag> _tags = new(1024 * 1024, ObjectId.DigestComparer.Instance);
     private readonly MetadataCache<ObjectId, TreeData> _trees = new(4 * 1024 * 1024, ObjectId.DigestComparer.Instance);
     private readonly MetadataCache<ObjectId, byte[]> _blobs = new(4 * 1024 * 1024, ObjectId.DigestComparer.Instance);
-    private sealed record CommitBytes(ObjectId Id, byte[] Data);
+    private sealed record CommitBytes(ObjectId Id, byte[] Data, ObjectId Source);
     private CommitBytes? _peeled;
 
     private Repository(RepositoryLayout layout)
@@ -250,10 +250,17 @@ public sealed partial class Repository
         return id;
     }
 
+    private static bool IsHex(string name)
+    {
+        foreach (char c in name)
+            if (!char.IsAsciiHexDigit(c)) return false;
+        return true;
+    }
+
     private ObjectId ResolveName(string name, GitReference? reference, CancellationToken token)
     {
         ObjectId? match = null;
-        if (name.Length >= 4 && name.Length <= Format.ByteLength() * 2 && name.All(char.IsAsciiHexDigit))
+        if (name.Length >= 4 && name.Length <= Format.ByteLength() * 2 && IsHex(name))
         {
             if (name.Length == Format.ByteLength() * 2)
                 match = ObjectId.Parse(name);
@@ -273,55 +280,73 @@ public sealed partial class Repository
 
     internal ObjectId Peel(ObjectId id, GitObjectKind? target, CancellationToken token)
     {
-        using var cursor = new PackStore.Cursor(_packs);
-        return PeelWithInfo(id, target, token, cursor).Id;
+        // Only a complete peel can reuse the original tag ID. An enclosing
+        // tag still needs its declared type and the full chain depth checked.
+        if (target == GitObjectKind.Commit && Volatile.Read(ref _peeled) is { } known &&
+            (known.Id == id || known.Source == id))
+        {
+            token.ThrowIfCancellationRequested();
+            return known.Id;
+        }
+        return PeelWithInfo(id, target, token, null).Id;
     }
 
     private (ObjectId Id, GitObjectKind Kind, GitTag? Tag) PeelWithInfo(
-        ObjectId id, GitObjectKind? target, CancellationToken token, PackStore.Cursor cursor)
+        ObjectId id, GitObjectKind? target, CancellationToken token, PackStore.Cursor? cursor)
     {
-        GitObjectKind? declared = null;
-        GitTag? outer = null;
-        for (int depth = 0; depth < 128; depth++)
+        bool shared = cursor is not null;
+        try
         {
-            token.ThrowIfCancellationRequested();
-            // The ref was resolved for this query. Only immutable objects
-            // addressed by their full IDs can be reused across queries.
-            if (target == GitObjectKind.Commit && Volatile.Read(ref _peeled)?.Id == id)
+            GitObjectKind? declared = null;
+            GitTag? outer = null;
+            var source = id;
+            for (int depth = 0; depth < 128; depth++)
             {
-                if (declared.HasValue && declared != GitObjectKind.Commit)
+                token.ThrowIfCancellationRequested();
+                // The ref was resolved for this query. Only immutable objects
+                // addressed by their full IDs can be reused across queries.
+                if (target == GitObjectKind.Commit && Volatile.Read(ref _peeled)?.Id == id)
+                {
+                    if (declared.HasValue && declared != GitObjectKind.Commit)
+                        throw new InvalidDataException("Object type disagrees with referring object.");
+                    return (id, GitObjectKind.Commit, outer);
+                }
+                var commit = _commits.Find(id);
+                var tag = commit is null ? _tags.Find(id) : null;
+                using var obj = commit is null && tag is null
+                    ? ReadObject(id, token, cursor ??= new PackStore.Cursor(_packs))
+                    : null;
+                var kind = obj?.Kind ?? (commit is null ? GitObjectKind.Tag : GitObjectKind.Commit);
+                if (declared.HasValue && kind != declared.Value)
                     throw new InvalidDataException("Object type disagrees with referring object.");
-                return (id, GitObjectKind.Commit, outer);
+                if (kind == target || (target == null && kind != GitObjectKind.Tag))
+                {
+                    if (obj is { Kind: GitObjectKind.Commit, Length: <= 65536, Content: MemoryStream memory })
+                        Volatile.Write(ref _peeled, new CommitBytes(id, memory.GetBuffer(), source));
+                    return (id, kind, outer);
+                }
+                if (kind == GitObjectKind.Tag)
+                {
+                    tag ??= ParseTag(obj!, token);
+                    outer ??= tag;
+                    id = tag.TargetId;
+                    declared = tag.TargetKind;
+                }
+                else if (kind == GitObjectKind.Commit && target == GitObjectKind.Tree)
+                {
+                    commit ??= new GitCommit(id, Metadata(obj!, GitObjectKind.Commit, token));
+                    id = commit.TreeId;
+                    declared = GitObjectKind.Tree;
+                }
+                else
+                    throw new InvalidOperationException("Revision cannot be peeled to the requested type.");
             }
-            var commit = _commits.Find(id);
-            var tag = commit is null ? _tags.Find(id) : null;
-            using var obj = commit is null && tag is null ? ReadObject(id, token, cursor) : null;
-            var kind = obj?.Kind ?? (commit is null ? GitObjectKind.Tag : GitObjectKind.Commit);
-            if (declared.HasValue && kind != declared.Value)
-                throw new InvalidDataException("Object type disagrees with referring object.");
-            if (kind == target || (target == null && kind != GitObjectKind.Tag))
-            {
-                if (obj is { Kind: GitObjectKind.Commit, Length: <= 65536, Content: MemoryStream memory })
-                    Volatile.Write(ref _peeled, new CommitBytes(id, memory.GetBuffer()));
-                return (id, kind, outer);
-            }
-            if (kind == GitObjectKind.Tag)
-            {
-                tag ??= ParseTag(obj!, token);
-                outer ??= tag;
-                id = tag.TargetId;
-                declared = tag.TargetKind;
-            }
-            else if (kind == GitObjectKind.Commit && target == GitObjectKind.Tree)
-            {
-                commit ??= new GitCommit(id, Metadata(obj!, GitObjectKind.Commit, token));
-                id = commit.TreeId;
-                declared = GitObjectKind.Tree;
-            }
-            else
-                throw new InvalidOperationException("Revision cannot be peeled to the requested type.");
+            throw new InvalidDataException("Tag chain too deep.");
         }
-        throw new InvalidDataException("Tag chain too deep.");
+        finally
+        {
+            if (!shared) cursor?.Dispose();
+        }
     }
 
     /// <summary>Yields at most limit commits starting at tip. Throws when a requested parent is hidden by a shallow boundary.</summary>

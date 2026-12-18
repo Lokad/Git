@@ -6,6 +6,52 @@ namespace Lokad.Git.Tests;
 public sealed class TagTests
 {
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void WarmCommitResolutionStillChecksHexNamesAndTagTypes(bool sha256)
+    {
+        using var fixture = new ReaderFixture(sha256, true);
+        var repo = Repository.Open(fixture.DirectoryPath);
+        var id = ObjectId.Parse(fixture.TaggedCommitId);
+        Assert.Equal(id, repo.ResolveCommit("refs/tags/v1"));
+        Assert.Equal(id, repo.ResolveCommit("v1^0"));
+        Assert.Throws<OperationCanceledException>(() => repo.ResolveCommit("v1", new CancellationToken(true)));
+
+        Tag(fixture, "wrong", Annotation(fixture, "wrong", fixture.TagId, 10, "commit"));
+        Tag(fixture, "tree", Annotation(fixture, "tree", fixture.TaggedCommitId, 11, "tree"));
+        Assert.Throws<InvalidDataException>(() => repo.ResolveCommit("wrong"));
+        Assert.Throws<InvalidDataException>(() => repo.ResolveCommit("tree"));
+        Assert.Equal(ObjectId.Parse(fixture.TagId), repo.Resolve("v1^{tag}"));
+
+        var hex = fixture.TaggedCommitId.ToUpperInvariant();
+        foreach (var name in new[] { hex[..12], hex })
+        {
+            Assert.Equal(id, repo.ResolveCommit(name));
+            Tag(fixture, name, fixture.TipId);
+            Assert.Throws<AmbiguousRevisionException>(() => repo.ResolveCommit(name));
+            Assert.Equal(fixture.TipId, repo.ResolveCommit("refs/tags/" + name).ToString());
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AVerifiedTagChainStillCountsTowardsTheDepthLimit(bool sha256)
+    {
+        using var fixture = new ReaderFixture(sha256, true);
+        var target = fixture.TagId;
+        for (int i = 2; i <= 127; i++)
+            target = Annotation(fixture, $"tag-{i}", target, i, "tag");
+        Tag(fixture, "limit", target);
+        Tag(fixture, "over", Annotation(fixture, "over", target, 128, "tag"));
+
+        var repo = Repository.Open(fixture.DirectoryPath);
+        Assert.Equal(fixture.TaggedCommitId, repo.ResolveCommit("limit").ToString());
+        Assert.Equal(fixture.TaggedCommitId, repo.ResolveCommit("limit").ToString());
+        Assert.Throws<InvalidDataException>(() => repo.ResolveCommit("over"));
+    }
+
+    [Theory]
     [InlineData(false, false)]
     [InlineData(false, true)]
     [InlineData(true, false)]
