@@ -8,11 +8,14 @@ namespace Lokad.Git;
 internal sealed class PackReader : Stream
 {
     internal const int SnapshotLimit = 64 * 1024;
+    private const int DefaultWindow = 16 * 1024;
+    private const int WalkWindow = 128 * 1024;
     private readonly SafeFileHandle? _file;
     private byte[] _buffer;
     private long _start;
     private int _count;
     private ushort _distantReads;
+    private byte _nearbyReads;
     private bool _returned;
 
     internal PackReader(byte[] snapshot) : this(snapshot, 0, snapshot.Length) { }
@@ -31,7 +34,7 @@ internal sealed class PackReader : Stream
     {
         _file = file;
         Length = length;
-        _buffer = ArrayPool<byte>.Shared.Rent(16384);
+        _buffer = ArrayPool<byte>.Shared.Rent(DefaultWindow);
     }
 
     internal ReadOnlySpan<byte> Peek(int count)
@@ -70,11 +73,22 @@ internal sealed class PackReader : Stream
     {
         if (_file is null || Nearby(position)) return this;
         if (alternate is null) return alternate = new PackReader(_file, Length);
-        return alternate.Nearby(position) ? alternate : this;
+        if (alternate.Nearby(position)) return alternate;
+        // A jump outside both regions breaks both runs of nearby reads.
+        // The primary window resets its own counter in Fill.
+        alternate._nearbyReads = 0;
+        return this;
     }
 
     private bool Nearby(long position) =>
         position >= _start - 4096 && position - _start <= _count + 4096;
+
+    // Valid only until the next refill. Leave the stream position alone.
+    internal ReadOnlySpan<byte> BufferedEntry(long start, long end)
+    {
+        if (start < _start || end <= start || end - _start > _count) return default;
+        return _buffer.AsSpan((int)(start - _start), (int)(end - start));
+    }
 
     // The ancestry walk knows the full extent of the entry. Fetch the
     // header and compressed bytes in one read when they fit the window.
@@ -93,33 +107,45 @@ internal sealed class PackReader : Stream
         // Header and trailer checks always precede a seek. Avoid pulling
         // in a full window at either edge just to validate the pack.
         exact |= Length > _buffer.Length && (Position == 0 || count == Length - Position);
-        int room = _buffer.Length - count;
-        int behind = room / 2;
-        if (ancestry)
+        int window = Math.Max(DefaultWindow, count);
+        int behind = (window - count) / 2;
+        if (ancestry && Nearby(Position))
         {
-            if (Nearby(Position))
+            // Read further ahead only after a sustained walk in this window.
+            // Leave up to 2 KiB on the other side for short branches.
+            _distantReads = 0;
+            if (_nearbyReads < 8) _nearbyReads++;
+            if (_nearbyReads == 8 && Length > WalkWindow) window = WalkWindow;
+            int room = window - count;
+            int margin = Math.Min(room / 8, 2048);
+            behind = Position < _start ? room - margin : margin;
+        }
+        else
+        {
+            _nearbyReads = 0;
+            // Scattered commits can cost one system call apiece. For a
+            // small pack, read the whole file after 32 distant refills
+            // plus one per 32 KiB of pack.
+            if (ancestry && Length <= 4 * 1024 * 1024 && ++_distantReads == 32 + Length / 32768)
             {
-                // Bias the window towards the next likely parent.
-                _distantReads = 0;
-                behind = Position < _start ? room - room / 8 : room / 8;
-            }
-            else if (Length <= 4 * 1024 * 1024 && ++_distantReads == 32 + Length / 32768)
-            {
-                // Scattered commits can cost one system call apiece. For a
-                // small pack, read the whole file into this cursor's window
-                // after 32 distant refills plus one per 32 KiB of pack.
-                var all = ArrayPool<byte>.Shared.Rent((int)Length);
-                ArrayPool<byte>.Shared.Return(_buffer);
-                _buffer = all;
+                window = (int)Length;
                 behind = (int)Position;
             }
-            else exact = true;
+            else if (ancestry) exact = true;
         }
+        if (window > _buffer.Length) Grow(window);
         _start = exact ? Position : Math.Max(0, Position - behind);
-        int size = exact ? count : (int)Math.Min(Length - _start, _buffer.Length);
+        int size = exact ? count : (int)Math.Min(Length - _start, window);
         _count = 0;
         ReadAt(_file, _buffer.AsSpan(0, size), _start);
         _count = size;
+    }
+
+    private void Grow(int length)
+    {
+        var next = ArrayPool<byte>.Shared.Rent(length);
+        ArrayPool<byte>.Shared.Return(_buffer);
+        _buffer = next;
     }
 
     internal static void ReadAt(SafeFileHandle file, Span<byte> bytes, long offset)

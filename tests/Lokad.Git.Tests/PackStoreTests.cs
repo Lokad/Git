@@ -490,6 +490,101 @@ public sealed class PackStoreTests : IDisposable
         Assert.True(primary.Peek(1000).SequenceEqual(bytes.AsSpan(99000)));
     }
 
+    [Theory]
+    [InlineData(-1, false)]
+    [InlineData(1, false)]
+    [InlineData(-1, true)]
+    [InlineData(1, true)]
+    public void SustainedAncestryReadsExtendTheWindowOnlyUntilTheNextJump(int direction, bool ordinaryRead)
+    {
+        var bytes = new byte[5 * 1024 * 1024];
+        new Random(582).NextBytes(bytes);
+        string path = Path.Combine(_objects.FullName, "walk.pack");
+        File.WriteAllBytes(path, bytes);
+        using var file = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+        using var reader = new PackReader(file, bytes.Length);
+        int start = bytes.Length / 2;
+        reader.SeekCommit(start, start + 300);
+        File.Move(path, path + ".old");
+        File.WriteAllBytes(path, "replacement"u8.ToArray());
+
+        for (int i = 1; i <= 8; i++)
+        {
+            start += direction * (i == 1 ? 300 : 16384);
+            reader.SeekCommit(start, start + 300);
+            Assert.True(reader.BufferedEntry(start, start + 300).SequenceEqual(bytes.AsSpan(start, 300)));
+            int ahead = start + direction * 65536;
+            var next = reader.BufferedEntry(ahead, ahead + 300);
+            if (i < 8) Assert.True(next.IsEmpty);
+            else Assert.True(next.SequenceEqual(bytes.AsSpan(ahead, 300)));
+            Assert.Equal(start, reader.Position);
+        }
+
+        if (ordinaryRead)
+        {
+            reader.Position = 50000;
+            Assert.True(reader.Peek(300).SequenceEqual(bytes.AsSpan(50000, 300)));
+        }
+        else reader.SeekCommit(50000, 50300);
+        Assert.True(reader.BufferedEntry(100000, 100300).IsEmpty);
+        int nextStart = ordinaryRead ? 59000 : 50300;
+        reader.SeekCommit(nextStart, nextStart + 300);
+        Assert.True(reader.BufferedEntry(nextStart, nextStart + 300).SequenceEqual(bytes.AsSpan(nextStart, 300)));
+        Assert.True(reader.BufferedEntry(100000, 100300).IsEmpty);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AlternateWindowGrowsOnlyWhileBothBranchesStayNearby(bool jump)
+    {
+        var bytes = new byte[1024 * 1024];
+        string path = Path.Combine(_objects.FullName, "branches.pack");
+        File.WriteAllBytes(path, bytes);
+        using var file = File.OpenHandle(path);
+        using var primary = new PackReader(file, bytes.Length);
+        PackReader? other = null;
+        int a = 50000, b = 600000;
+        primary.SeekCommit(a, a + 300);
+        using var second = primary.WindowFor(b, ref other);
+        second.SeekCommit(b, b + 300);
+        for (int i = 1; i <= 8; i++)
+        {
+            a = jump ? 50000 + 200000 * (i % 2) : a + 300;
+            b += i == 1 ? 300 : 16384;
+            Assert.Same(primary, primary.WindowFor(a, ref other));
+            primary.SeekCommit(a, a + 300);
+            Assert.Same(second, primary.WindowFor(b, ref other));
+            second.SeekCommit(b, b + 300);
+        }
+        Assert.Equal(jump, second.BufferedEntry(b + 65536, b + 65836).IsEmpty);
+    }
+
+    [Theory]
+    [InlineData(15)]
+    [InlineData(16)]
+    [InlineData(2047)]
+    [InlineData(2048)]
+    public void BufferedAncestryReservesAProbeByteAcrossHeaderSizes(int length)
+    {
+        var bytes = new byte[length];
+        new Random(142).NextBytes(bytes);
+        byte[] raw = [.. Encoding.ASCII.GetBytes(FormattableString.Invariant($"commit {length}\0")), .. bytes];
+        string name = Convert.ToHexStringLower(SHA1.HashData(raw));
+        var blob = PackFixture.Blob("another entry"u8.ToArray());
+        PackFixture.Write(Packs, false, [(name, "commit", bytes), blob]);
+        using var cursor = new PackStore.Cursor(new PackStore(_objects.FullName, GitObjectFormat.Sha1));
+        using var other = cursor.TryRead(ObjectId.Parse(blob.Id), default);
+        Assert.NotNull(other);
+        var id = ObjectId.Parse(name);
+        var scratch = new byte[length + 1];
+        Assert.False(cursor.TryReadAncestry(id, scratch.AsSpan(0, length), null, -1, -1, out int read));
+        Assert.Equal(0, read);
+        Assert.True(cursor.TryReadAncestry(id, scratch, null, -1, -1, out read));
+        Assert.Equal(length, read);
+        Assert.True(scratch.AsSpan(0, read).SequenceEqual(bytes));
+    }
+
     [Fact]
     public void ScatteredCommitReadsBufferOnlySmallPacksOnTheOriginalHandle()
     {

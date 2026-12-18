@@ -125,18 +125,33 @@ internal sealed class PackStore(string objectsDirectory, GitObjectFormat format,
                 long end = index == known && rank >= 0
                     ? index.EndAt(rank, pack.Length)
                     : index.GetEntry(offset, pack.Length).End;
-                pack = pack.WindowFor(offset, ref _alternate);
-                pack.SeekCommit(offset, end);
-                int first = ReadByte(pack);
-                if (((first >> 4) & 7) != (int)GitObjectKind.Commit) return false;
-                long length = ReadLength(pack, first);
-                if (length >= scratch.Length) return false;
-                long size = end - pack.Position;
-                if (size is <= 0 or > 16384) return false;
-                var bytes = scratch[..(int)length];
-                if (!SmallInflater.TryDecode(pack.Peek((int)size), bytes))
+                // Most whole commits have a two-byte size header. When the
+                // complete entry is buffered, decode it without a stream seek.
+                var entry = pack.BufferedEntry(offset, end);
+                long length;
+                ReadOnlySpan<byte> compressed;
+                if (entry.Length is >= 3 and <= 16384 && (entry[0] & 0xf0) == 0x90 && entry[1] < 128)
                 {
-                    using var source = new ZlibSource(pack, size);
+                    length = (entry[0] & 15) | (entry[1] << 4);
+                    compressed = entry[2..];
+                }
+                else
+                {
+                    pack = pack.WindowFor(offset, ref _alternate);
+                    pack.SeekCommit(offset, end);
+                    int first = ReadByte(pack);
+                    if (((first >> 4) & 7) != (int)GitObjectKind.Commit) return false;
+                    length = ReadLength(pack, first);
+                    long n = end - pack.Position;
+                    if (n is <= 0 or > 16384) return false;
+                    compressed = pack.Peek((int)n);
+                }
+                if (length >= scratch.Length) return false;
+                var bytes = scratch[..(int)length];
+                if (!SmallInflater.TryDecode(compressed, bytes))
+                {
+                    pack.Position = end - compressed.Length;
+                    using var source = new ZlibSource(pack, compressed.Length);
                     using var stream = new ZLibStream(source, CompressionMode.Decompress);
                     // Probe one byte past the declared length to check the
                     // complete stream, including its checksum and end.
