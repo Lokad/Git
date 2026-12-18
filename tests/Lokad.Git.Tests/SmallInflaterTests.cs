@@ -393,6 +393,26 @@ public sealed class SmallInflaterTests
     }
 
     [Fact]
+    public void AdlerCountsEachByteOnceForEveryInitialGroupSize()
+    {
+        var buffer = new byte[5552 + 160];
+        new Random(731204).NextBytes(buffer);
+        for (int prefix = 1; prefix <= 32; prefix++)
+        {
+            // End each span at the same byte. The final checksum chunk
+            // starts with an overlap of 32 - prefix bytes.
+            foreach (int length in new[] { 32 + prefix, 64 + prefix, 5552 + 64 + prefix })
+            {
+                var data = buffer.AsSpan(buffer.Length - length);
+                uint expected = Checksum(data);
+                Assert.Equal(expected, SmallInflater.Adler32(data));
+                uint seed = SmallInflater.Adler32(data[..prefix]);
+                Assert.Equal(expected, SmallInflater.Adler32(data[prefix..], seed));
+            }
+        }
+    }
+
+    [Fact]
     public void AdlerHandlesMaximumSumsPartialGroupsAndIncrementalUpdates()
     {
         byte[] bytes = new byte[3 * 5552 + 31];

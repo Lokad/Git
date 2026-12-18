@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.Numerics;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
 using System.Runtime.Intrinsics.X86;
 
@@ -243,7 +244,36 @@ internal static partial class SmallInflater
             // At most 5552 bytes can be accumulated without overflowing b.
             int count = Math.Min(bytes.Length, 5552);
             var chunk = bytes[..count];
-            if (Ssse3.IsSupported && count >= 32)
+            if (Avx2.IsSupported && count >= 32)
+            {
+                // Put the partial group first so all remaining loads are
+                // full vectors. Count only the first 1..32 bytes of this
+                // load, with weights descending to one for the last byte.
+                int prefix = (count - 1) % 32 + 1;
+                var firstWeights = Vector256.Create((sbyte)prefix) - Vector256<sbyte>.Indices;
+                var mask = Vector256.GreaterThan(firstWeights, Vector256<sbyte>.Zero);
+                var first = Vector256.Create(chunk) & mask.AsByte();
+                var sums = Avx2.SumAbsoluteDifferences(first, Vector256<byte>.Zero).AsUInt32();
+                var pairs = Avx2.MultiplyAddAdjacent(first, firstWeights);
+                var weighted = Avx2.MultiplyAddAdjacent(pairs, Vector256<short>.One).AsUInt32();
+
+                // Each later group adds 32 times the sum of all earlier
+                // bytes to b. Even the largest weighted pair fits in a
+                // signed short, since (32 + 31) * 255 = 16,065.
+                var weights = Vector256.Create((sbyte)32) - Vector256<sbyte>.Indices;
+                var prior = Vector256<uint>.Zero;
+                foreach (var block in MemoryMarshal.Cast<byte, Vector256<byte>>(chunk[prefix..]))
+                {
+                    prior += sums;
+                    sums += Avx2.SumAbsoluteDifferences(block, Vector256<byte>.Zero).AsUInt32();
+                    pairs = Avx2.MultiplyAddAdjacent(block, weights);
+                    weighted += Avx2.MultiplyAddAdjacent(pairs, Vector256<short>.One).AsUInt32();
+                }
+                b += (uint)count * a + Vector256.Sum(weighted + (prior << 5));
+                a += Vector256.Sum(sums);
+                chunk = [];
+            }
+            else if (Ssse3.IsSupported && count >= 32)
             {
                 // In each 16-byte group, the first byte contributes 16
                 // times to b and the last contributes once. Prior groups
