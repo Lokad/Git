@@ -533,12 +533,12 @@ internal sealed partial class RefStore
             if (cached.Bytes.Length <= 4096) return null;
             var format = layout.Format;
             var table = cached.Bytes.AsSpan();
-            // Only a hit for an individual name is conclusive on an
-            // unsorted table. Short names need every spelling checked
-            // for ambiguity, and both endpoints must use one handle.
+            // On an unsorted table only exact hits are conclusive.
+            // Both qualified endpoints can hit on the same handle.
+            // Short names still need proof that other spellings are absent.
             int records = cached.SortedStart;
             if (first.Length == 1 && second.IsEmpty) records = 0;
-            else if (records == 0) return null;
+            else if (records == 0 && (first.Length != 1 || second.Length != 1)) return null;
             Span<(int Start, int End)> ranges = stackalloc (int, int)[1 + first.Length + second.Length];
             int count = 0;
             if (records != 0) ranges[count++] = (0, records);
