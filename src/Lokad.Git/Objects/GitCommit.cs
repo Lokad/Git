@@ -1,4 +1,5 @@
 using System.Buffers.Text;
+using System.Runtime.CompilerServices;
 using System.Text;
 
 namespace Lokad.Git;
@@ -19,7 +20,8 @@ public sealed record GitIdentity(string Name, string Email, DateTimeOffset When)
 
     internal static GitIdentity Parse(ReadOnlySpan<byte> value)
     {
-        long seconds = ReadFields(value, out int open, out int close, out int offset);
+        var time = ReadTime(value, out int open, out int close);
+        long seconds = ParseTime(time, out int offset);
         var when = Timestamp(seconds, offset);
         return new GitIdentity(Encoding.UTF8.GetString(value[..open].TrimEnd((byte)' ')),
             Encoding.UTF8.GetString(value[(open + 1)..close]), when);
@@ -30,21 +32,35 @@ public sealed record GitIdentity(string Name, string Email, DateTimeOffset When)
 
     internal static void Validate(ReadOnlySpan<byte> value)
     {
-        long seconds = ReadFields(value, out _, out _, out int offset);
+        var time = ReadTime(value, out _, out _);
+        // Ten unsigned digits of Unix time always fit in DateTimeOffset.
+        // Check common whole-hour offsets directly and parse the rest below.
+        if (time.Length == 16 && time[10] == ' ' && time[11] is (byte)'+' or (byte)'-' &&
+            time[12] == '0' && time[13] is >= (byte)'0' and <= (byte)'9' &&
+            time[14..].SequenceEqual("00"u8) &&
+            !time[..10].ContainsAnyExceptInRange((byte)'0', (byte)'9'))
+            return;
+
+        long seconds = ParseTime(time, out int offset);
         // Only times near the limits can overflow with a valid offset.
         // Use the full conversion there to check both UTC and local time.
         if (seconds < FirstSecond + 14 * 3600 || seconds > LastSecond - 14 * 3600)
             Timestamp(seconds, offset);
     }
 
-    private static long ReadFields(ReadOnlySpan<byte> value, out int open, out int close, out int offset)
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static ReadOnlySpan<byte> ReadTime(ReadOnlySpan<byte> value, out int open, out int close)
     {
         open = value.IndexOf((byte)'<');
         close = value.IndexOf((byte)'>');
         if (open < 0 || close <= open || !value[(close + 1)..].StartsWith(" "u8))
             throw new InvalidDataException("Malformed Git identity.");
 
-        var time = value[(close + 2)..];
+        return value[(close + 2)..];
+    }
+
+    private static long ParseTime(ReadOnlySpan<byte> time, out int offset)
+    {
         if (!Utf8Parser.TryParse(time, out long seconds, out int end) ||
             time.Length - end != 6 || time[end] != ' ' || time[end + 1] is not ((byte)'+' or (byte)'-') ||
             time[(end + 2)..].IndexOfAnyExceptInRange((byte)'0', (byte)'9') >= 0)
@@ -138,7 +154,7 @@ public sealed class GitCommit
         Id = id;
         CacheCost = 512 + 3 * bytes.Length;
         var header = new GitHeaders(bytes);
-        TreeId = ObjectId.FromHeader(header.Require("tree "u8), id.Format);
+        TreeId = ObjectId.FromHeader(header.TakeId("tree "u8, id.Format.ByteLength() * 2), id.Format);
         _parents = ReadParents(ref header, id.Format);
         Parents = Array.AsReadOnly(_parents);
         var author = header.Require("author "u8);
@@ -151,14 +167,21 @@ public sealed class GitCommit
 
     private static ObjectId[] ReadParents(ref GitHeaders header, GitObjectFormat format)
     {
-        if (!header.Take("parent "u8, out var parent)) return [];
+        int width = format.ByteLength() * 2;
+        var parent = header.TakeId("parent "u8, width);
+        if (parent.IsEmpty) return [];
         var first = ObjectId.FromHeader(parent, format);
-        if (!header.Take("parent "u8, out parent)) return [first];
+        parent = header.TakeId("parent "u8, width);
+        if (parent.IsEmpty) return [first];
         var second = ObjectId.FromHeader(parent, format);
-        if (!header.Take("parent "u8, out parent)) return [first, second];
+        parent = header.TakeId("parent "u8, width);
+        if (parent.IsEmpty) return [first, second];
         var parents = new List<ObjectId> { first, second };
-        do parents.Add(ObjectId.FromHeader(parent, format));
-        while (header.Take("parent "u8, out parent));
+        do
+        {
+            parents.Add(ObjectId.FromHeader(parent, format));
+            parent = header.TakeId("parent "u8, width);
+        } while (!parent.IsEmpty);
         return parents.ToArray();
     }
 
@@ -167,8 +190,9 @@ public sealed class GitCommit
     internal static void ReadAncestry(ReadOnlySpan<byte> bytes, GitObjectFormat format, Stack<ObjectId> pending)
     {
         var header = new GitHeaders(bytes);
-        ObjectId.ValidateHeader(header.Require("tree "u8), format);
-        while (header.Take("parent "u8, out var parent))
+        int width = format.ByteLength() * 2;
+        ObjectId.ValidateHeader(header.TakeId("tree "u8, width), format);
+        while (header.TakeId("parent "u8, width) is { IsEmpty: false } parent)
             pending.Push(ObjectId.FromHeader(parent, format));
         var author = header.Require("author "u8);
         var committer = header.Require("committer "u8);
@@ -233,6 +257,20 @@ internal ref struct GitHeaders(ReadOnlySpan<byte> bytes)
     internal readonly bool AtMessage => Remaining.StartsWith("\n"u8);
     internal readonly int MessageOffset => _offset + 1;
 
+    // ID headers have a fixed width. The caller checks every hex
+    // digit, which also rejects embedded NULs and line breaks.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal ReadOnlySpan<byte> TakeId(ReadOnlySpan<byte> prefix, int width)
+    {
+        var line = Remaining;
+        if (!line.StartsWith(prefix)) return default;
+        int end = prefix.Length + width;
+        if (line.Length <= end || line[end] != (byte)'\n')
+            throw new InvalidDataException("Invalid object ID header.");
+        _offset += end + 1;
+        return line[prefix.Length..end];
+    }
+
     internal ReadOnlySpan<byte> Require(ReadOnlySpan<byte> prefix) =>
         Take(prefix, out var value) ? value : throw new InvalidDataException("Missing required Git header.");
 
@@ -260,6 +298,7 @@ internal ref struct GitHeaders(ReadOnlySpan<byte> bytes)
         while (Remaining.StartsWith(" "u8)) Line();
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private ReadOnlySpan<byte> Line()
     {
         var rest = Remaining;

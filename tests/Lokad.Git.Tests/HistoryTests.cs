@@ -431,7 +431,12 @@ public sealed class HistoryTests
             header.Replace(fixture.TipTreeId, "bad"),
             header.Replace(fixture.TipTreeId, new string('0', fixture.TipTreeId.Length)),
             header.Replace(fixture.TipTreeId, fixture.TipTreeId[..^1] + "g"),
+            header.Replace(fixture.TipTreeId, fixture.TipTreeId[..^1] + "\0"),
+            header.Replace(fixture.TipTreeId + "\n", fixture.TipTreeId + " "),
             header.Replace(fixture.FirstCommitId, "bad"),
+            header.Replace(fixture.FirstCommitId, "\n" + fixture.FirstCommitId[1..]),
+            header.Replace(fixture.FirstCommitId, fixture.FirstCommitId[..^1] + "\0"),
+            header.Replace(fixture.FirstCommitId + "\n", fixture.FirstCommitId + " "),
             header.Replace("A <", "A\0<"),
             header.Replace("100 +0000", "abc +0000"),
             header.Replace("200 +0100", "200 +0160"),
@@ -458,6 +463,36 @@ public sealed class HistoryTests
 
         ObjectId Write(string headers) =>
             ObjectId.Parse(fixture.WriteLoose("commit", Encoding.UTF8.GetBytes(headers + "\nmessage\n")));
+    }
+
+    [Theory]
+    [InlineData("0000000000 +0000", 0L, 0)]
+    [InlineData("9999999999 -0900", 9999999999L, -540)]
+    [InlineData("1700000000 +0930", 1700000000L, 570)]
+    [InlineData("1700000000 +1400", 1700000000L, 840)]
+    [InlineData("-999999999 -1400", -999999999L, -840)]
+    [InlineData("10000000000 +0000", 10000000000L, 0)]
+    public void ExcludedIdentitiesAcceptTheSameTimestampsAsFullReads(string time, long seconds, int minutes)
+    {
+        var value = Encoding.ASCII.GetBytes("A <a@example.org> " + time);
+        GitIdentity.Validate(value);
+        var parsed = GitIdentity.Parse(value);
+        Assert.Equal(seconds, parsed.When.ToUnixTimeSeconds());
+        Assert.Equal(TimeSpan.FromMinutes(minutes), parsed.When.Offset);
+    }
+
+    [Fact]
+    public void ExcludedIdentitiesCheckEveryTimestampByte()
+    {
+        const string prefix = "A <a@example.org> ";
+        var valid = Encoding.ASCII.GetBytes(prefix + "1700000000 +0000");
+        for (int i = prefix.Length; i < valid.Length; i++)
+        {
+            var value = valid.ToArray();
+            value[i] = (byte)'x';
+            Assert.Throws<InvalidDataException>(() => GitIdentity.Validate(value));
+            Assert.Throws<InvalidDataException>(() => GitIdentity.Parse(value));
+        }
     }
 
     [GitTheory]
