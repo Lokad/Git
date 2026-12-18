@@ -50,7 +50,36 @@ def summarize(manifest, samples):
                median("lokad_git_B"), ratios[5], ratios[1], ratios[9]]
 
 
+def gaps(manifest, first, second):
+    def medians(path):
+        rows = summarize(manifest, path)
+        column = next(rows).index("median_ratio")
+        return {row[0]: row[column] for row in rows}
+
+    a, b = medians(first), medians(second)
+    ranked = []
+    splits = 0
+    for case in a:
+        x, y = a[case], b[case]
+        if max(x, y) <= 1.10:
+            continue
+        split = min(x, y) <= 1.10
+        splits += split
+        ranked.append((math.sqrt(x * y), case, split))
+
+    print(f"# within={len(a) - len(ranked)}/{len(a)} over={len(ranked) - splits} split={splits}")
+    writer = csv.writer(sys.stdout, lineterminator="\n")
+    writer.writerow(["case", "run_1", "run_2", "decision"])
+    for rank, (_, case, split) in enumerate(sorted(ranked, reverse=True)):
+        if rank < 5 or split:
+            writer.writerow([case, a[case], b[case], "split" if split else "over"])
+
+
 if __name__ == "__main__":
-    if len(sys.argv) != 3:
-        raise SystemExit("Usage: summarize.py selected.txt pairs.csv")
-    csv.writer(sys.stdout, lineterminator="\n").writerows(summarize(*sys.argv[1:]))
+    if len(sys.argv) == 5 and sys.argv[1] == "--gaps":
+        gaps(*sys.argv[2:])
+    elif len(sys.argv) == 3 and sys.argv[1] != "--gaps":
+        csv.writer(sys.stdout, lineterminator="\n").writerows(summarize(*sys.argv[1:]))
+    else:
+        raise SystemExit("Usage: summarize.py selected.txt pairs.csv\n"
+                         "       summarize.py --gaps selected.txt first.csv second.csv")

@@ -116,8 +116,7 @@ compare --suite all --list > "$work/selected.txt"
 compare --suite all --smoke
 compare --suite all > "$work/all.csv"
 compare --suite all --reverse > "$work/repeat.csv"
-python3 benchmarks/libgit2/summarize.py "$work/selected.txt" "$work/all.csv"
-python3 benchmarks/libgit2/summarize.py "$work/selected.txt" "$work/repeat.csv"
+python3 benchmarks/libgit2/summarize.py --gaps "$work/selected.txt" "$work/all.csv" "$work/repeat.csv"
 ```
 
 Choose an empty export directory. Without `LOKAD_GIT_BENCH_PACKS`, repacking
@@ -126,6 +125,17 @@ takes place during setup. Use `--filter 'git-*,history-Walk-fresh'` with
 patterns to `--list` and the timed run. Listing needs neither Git nor the
 adapter. The summary rejects missing, duplicate, unexpected, unverified
 or incomplete cases. It reports medians and the middle nine paired ratios.
+
+For all rows in a single run, use
+
+```sh
+python3 benchmarks/libgit2/summarize.py "$work/selected.txt" "$work/all.csv" > "$work/all-summary.csv"
+```
+
+The `--gaps` report validates both files, counts cases within
+1.10 in both runs and shows the five largest remaining ratios plus
+every split decision. The geometric mean orders the rows. Each run
+must meet the limit independently. Keep the full CSVs for review.
 
 ## Scaling cases
 

@@ -13,6 +13,9 @@ is present, consult it for the intended scope and implementation order.
   independent of local repositories, credentials and network services.
 - Validate benchmark results before measuring. Record time and managed allocations
   for representative inputs. Keep generated reports and traces local.
+- For long benchmark loops, save full output locally. Use `summarize.py --gaps`
+  for paired runs and show only the leading gaps, split decisions and failures.
+  Monitor local logs between phases to avoid disturbing the quiet machine.
 - Document current performance and comparisons with other readers. Replace
   stale measurements in place and omit historical comparisons between builds.
 - Only the library packs. Use the Release configuration and verify both archives.
