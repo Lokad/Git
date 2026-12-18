@@ -75,6 +75,50 @@ public sealed class TagTests
         Assert.DoesNotContain("v1", Names(repo.EnumerateTags(mergedInto: ObjectId.Parse(fixture.TaggedCommitId))));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void SymbolicTagsFollowLooseAndPackedBranches(bool sha256)
+    {
+        using var fixture = new ReaderFixture(sha256, true);
+        Tag(fixture, "alias", "ref: refs/heads/main");
+        Tag(fixture, "nested", "ref: refs/tags/alias");
+        var repo = Repository.Open(fixture.DirectoryPath);
+        var branch = Path.Combine(fixture.DirectoryPath, "refs", "heads", "main");
+        foreach (var id in new[] { fixture.TipId, fixture.FirstCommitId, fixture.TipId })
+        {
+            if (id == fixture.TipId) File.Delete(branch);
+            else File.WriteAllText(branch, id + "\n");
+            var aliases = repo.EnumerateTags(["alias", "nested"]).ToArray();
+            Assert.Equal(["alias", "nested"], Names(aliases));
+            Assert.All(aliases, tag => Assert.Equal(ObjectId.Parse(id), tag.Id));
+        }
+    }
+
+    [Fact]
+    public void FullVerificationChecksUnrelatedLooseBranchesDuringTagDiscovery()
+    {
+        using var fixture = new ReaderFixture(false, true);
+        File.WriteAllText(Path.Combine(fixture.DirectoryPath, "refs", "heads", "broken"), "invalid\n");
+        var repo = Repository.Open(fixture.DirectoryPath);
+        var full = Repository.Open(fixture.DirectoryPath, new RepositoryOptions { FullVerification = true });
+        Assert.Equal(["light", "v1"], Names(repo.EnumerateTags()));
+        Assert.Throws<InvalidDataException>(() => full.EnumerateTags().ToList());
+        Assert.Throws<InvalidDataException>(() => repo.EnumerateReferences().ToList());
+    }
+
+    [Fact]
+    public void TagDiscoveryRejectsLinkedTagDirectories()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        using var fixture = new ReaderFixture(false, true);
+        var tags = Path.Combine(fixture.DirectoryPath, "refs", "tags");
+        Directory.Move(tags, tags + "-moved");
+        Directory.CreateSymbolicLink(tags, tags + "-moved");
+        var repo = Repository.Open(fixture.DirectoryPath);
+        Assert.Throws<NotSupportedException>(() => repo.EnumerateTags().ToList());
+    }
+
     [Fact]
     public void ExternalRenameCannotBeExpressedAsAShortDescription()
     {

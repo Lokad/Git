@@ -67,10 +67,7 @@ internal sealed partial class RefStore
         var files = new Files(this);
         Files.Candidates candidates = default;
         var matches = files.ReadCandidates(name, candidates);
-        if (matches.Length == 1 && matches[0] is { Loose: null, FirstTarget: null } &&
-            !_layout.FullVerification &&
-            _table.CheckRecord(_packedPath, matches[0].Target.Value, _layout.Format) is { } hit)
-            return hit;
+        files.CheckPacked(matches);
         return files.Match(name, matches);
     }
 
@@ -91,33 +88,42 @@ internal sealed partial class RefStore
         var left = files.ReadCandidates(from, first);
         if (from == to)
         {
+            files.CheckPacked(left);
             var match = files.Match(from, left);
             return (match, match);
         }
         var right = files.ReadCandidates(to, second);
+        files.CheckPacked(left, right);
         return (files.Match(from, left), files.Match(to, right));
     }
 
-    internal IEnumerable<GitReference> Enumerate(CancellationToken cancellationToken = default)
+    internal IEnumerable<GitReference> Enumerate(CancellationToken cancellationToken = default, bool tagsOnly = false)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        tagsOnly &= !_layout.FullVerification && _common == null;
         var files = new Files(this, cancellationToken);
         var names = new SortedSet<string>(Comparer<string>.Create(CompareNames));
         if (_common == null)
         {
             bool linked = _layout.GitDirectory != _layout.CommonDirectory;
-            files.AddLooseNames(names, _layout.CommonDirectory, linked ? false : null);
-            if (linked)
+            files.AddLooseNames(names, _layout.CommonDirectory, linked ? false : null, tagsOnly);
+            if (linked && !tagsOnly)
                 files.AddLooseNames(names, _layout.GitDirectory, true);
             // Once pack-refs replaces the packed table it can prune all loose names it
             // covered. Retain the loose values before opening that table, including
             // symbolic targets that may be resolved after the first yield.
-            files.SnapshotLoose(names);
+            bool symbolic = files.SnapshotLoose(names);
+            if (tagsOnly && symbolic)
+            {
+                // A symbolic tag may point to a branch or private ref.
+                foreach (var reference in Enumerate(cancellationToken)) yield return reference;
+                yield break;
+            }
         }
         foreach (var name in files.Packed.Keys)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (name.StartsWith("refs/", StringComparison.Ordinal)) names.Add(name);
+            if (name.StartsWith(tagsOnly ? "refs/tags/" : "refs/", StringComparison.Ordinal)) names.Add(name);
         }
         foreach (var name in names)
         {
@@ -196,6 +202,14 @@ internal sealed partial class RefStore
             return firstTarget is null ? packed : new GitReference(name.Value, packed.Id, firstTarget, packed.PeeledId);
         }
 
+        internal void CheckPacked(ReadOnlySpan<Candidate> first, ReadOnlySpan<Candidate> second = default)
+        {
+            if (store._layout.FullVerification || store._common != null || first.IsEmpty) return;
+            if (first.Length == 1 && first[0].Loose != null && second.IsEmpty) return;
+            token.ThrowIfCancellationRequested();
+            _packed = store._table.CheckCandidates(store._packedPath, store._layout.Format, first, second);
+        }
+
         internal GitReference? Match(string name, ReadOnlySpan<Candidate> candidates)
         {
             GitReference? match = null;
@@ -225,16 +239,21 @@ internal sealed partial class RefStore
             return new Candidate(name, current, firstTarget, loose);
         }
 
-        internal void SnapshotLoose(IEnumerable<string> names)
+        internal bool SnapshotLoose(IEnumerable<string> names)
         {
+            bool symbolic = false;
             var values = new Dictionary<string, string>(StringComparer.Ordinal);
             foreach (var name in names)
             {
                 token.ThrowIfCancellationRequested();
                 if (ReadLoose(new RefName(name)) is { } value)
+                {
+                    symbolic |= value.StartsWith("ref:", StringComparison.Ordinal);
                     values.Add(name, value);
+                }
             }
             _loose = values;
+            return symbolic;
         }
 
         // A concurrent pack-refs publishes the table before deleting loose
@@ -376,11 +395,16 @@ internal sealed partial class RefStore
                 throw new NotSupportedException("Filesystem links within the reference store are unsupported.");
         }
 
-        internal void AddLooseNames(SortedSet<string> names, string root, bool? perWorktree)
+        internal void AddLooseNames(SortedSet<string> names, string root, bool? perWorktree, bool tagsOnly = false)
         {
             var refs = Path.Combine(root, "refs");
             if (Attributes(refs) is null)
                 return;
+            if (tagsOnly)
+            {
+                refs = Path.Combine(refs, "tags");
+                if ((Attributes(refs) & FileAttributes.Directory) != FileAttributes.Directory) return;
+            }
             var pending = new Stack<string>();
             pending.Push(refs);
             while (pending.TryPop(out var dir))
@@ -440,31 +464,60 @@ internal sealed partial class RefStore
 
     private sealed class PackedTable
     {
-        private sealed record Snapshot(byte[] Bytes, Dictionary<string, GitReference> References);
+        private sealed record Snapshot(byte[] Bytes, Dictionary<string, GitReference> References, int SortedStart);
         private volatile Snapshot? _last;
         internal bool HasSnapshot => _last is not null;
 
-        // Only a single fully qualified name can be answered from one
-        // record. Short names need ambiguity checks and both endpoints
-        // of a pair must see the same version of the entire table.
-        internal GitReference? CheckRecord(string path, string name, GitObjectFormat format)
+        internal Dictionary<string, GitReference>? CheckCandidates(string path, GitObjectFormat format,
+            ReadOnlySpan<Files.Candidate> first, ReadOnlySpan<Files.Candidate> second)
         {
             var cached = _last;
-            if (cached == null || cached.Bytes.Length <= 4096 ||
-                !cached.References.TryGetValue(name, out var reference))
-                return null;
-
+            if (cached == null || cached.Bytes.Length <= 4096) return null;
             var table = cached.Bytes.AsSpan();
-            var record = FindRecord(table, name, 2 * format.ByteLength(), out int offset);
-            if (record.IsEmpty || record.Length > 1024 || !Files.HasTable(path, cached: true)) return null;
+            // Only a hit for an individual name is conclusive on an
+            // unsorted table. Short names need every spelling checked
+            // for ambiguity, and both endpoints must use one handle.
+            int records = cached.SortedStart;
+            if (first.Length == 1 && second.IsEmpty) records = 0;
+            else if (records == 0) return null;
+            Span<(int Start, int End)> ranges = stackalloc (int, int)[1 + first.Length + second.Length];
+            int count = 0;
+            if (records != 0) ranges[count++] = (0, records);
+            for (int i = 0; i < first.Length + second.Length; i++)
+            {
+                var candidate = i < first.Length ? first[i] : second[i - first.Length];
+                if (candidate.Loose != null || candidate.Target.IsPrivate) continue;
+                string name = candidate.Target.Value;
+                var record = FindRecord(table, name, 2 * format.ByteLength(), records, out int offset, out bool hit);
+                if (record.IsEmpty || record.Length > 1024 || (!hit && cached.References.ContainsKey(name)))
+                    return null;
+                int end = offset + record.Length;
+                // Adjacent candidates often occupy the very same records.
+                int j = 0;
+                for (; j < count; j++)
+                {
+                    var r = ranges[j];
+                    if (end < r.Start || offset > r.End) continue;
+                    ranges[j] = (Math.Min(offset, r.Start), Math.Max(end, r.End));
+                    break;
+                }
+                if (j == count) ranges[count++] = (offset, end);
+            }
+            if (count == 0 || !Files.HasTable(path, cached: true)) return null;
             try
             {
                 using var file = File.OpenHandle(path, FileMode.Open, FileAccess.Read,
                     FileShare.ReadWrite | FileShare.Delete);
                 if (RandomAccess.GetLength(file) != table.Length) return null;
-                Span<byte> bytes = stackalloc byte[record.Length];
-                MetadataFile.ReadExactly(file, bytes, offset);
-                return bytes.SequenceEqual(record) ? reference : null;
+                Span<byte> bytes = stackalloc byte[2048];
+                foreach (var (start, end) in ranges[..count])
+                {
+                    if (end - start > bytes.Length) return null;
+                    var actual = bytes[..(end - start)];
+                    MetadataFile.ReadExactly(file, actual, start);
+                    if (!actual.SequenceEqual(table[start..end])) return null;
+                }
+                return cached.References;
             }
             catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
             {
@@ -472,15 +525,16 @@ internal sealed partial class RefStore
             }
         }
 
-        private static ReadOnlySpan<byte> FindRecord(ReadOnlySpan<byte> table, string name, int width, out int offset)
+        private static ReadOnlySpan<byte> FindRecord(ReadOnlySpan<byte> table, string name, int width,
+            int records, out int offset, out bool hit)
         {
-            // Search the validated snapshot in Git's byte order. If an
-            // unsorted table causes a miss, fall back to the full table.
+            // Search the validated snapshot in Git's byte order.
+            hit = false;
             offset = 0;
             Span<byte> key = stackalloc byte[512];
             if (!System.Text.Encoding.UTF8.TryGetBytes(name, key, out int size)) return default;
             key = key[..size];
-            int low = 0, high = table.Length;
+            int low = records, high = table.Length;
             while (low < high)
             {
                 int middle = (low + high) / 2;
@@ -506,10 +560,32 @@ internal sealed partial class RefStore
                     if (start > 0) start--;
                     if (end < table.Length) end++;
                     offset = start;
+                    hit = true;
                     return table[start..end];
                 }
             }
-            return default;
+            // In a sorted table a missing name belongs between two
+            // adjacent records, or before the first or after the last.
+            // Check the previous record (including its peeled ID)
+            // and the next name. The latter's peeled ID is irrelevant.
+            if (records == 0 || low != high) return default;
+            int from = low, to = low;
+            if (low > records)
+            {
+                from = table[..(low - 1)].LastIndexOf((byte)'\n') + 1;
+                if (table[from] == '^' && from > records)
+                    from = table[..(from - 1)].LastIndexOf((byte)'\n') + 1;
+                if (from < records || table[from] == '#') return default;
+                from--;
+            }
+            if (low < table.Length)
+            {
+                int newline = table[low..].IndexOf((byte)'\n');
+                if (newline <= width || table[low] == '#') return default;
+                to = low + newline + 1;
+            }
+            offset = from;
+            return table[from..to];
         }
 
         internal Dictionary<string, GitReference> Read(string path, GitObjectFormat format, CancellationToken token)
@@ -527,10 +603,12 @@ internal sealed partial class RefStore
             if (cached != null && bytes.Length == cached.Bytes.Length &&
                 TryUpdateIds(cached, bytes, format, token) is { } updated)
             {
-                _last = new Snapshot(bytes, updated);
+                _last = new Snapshot(bytes, updated, cached.SortedStart);
                 return updated;
             }
             var result = new Dictionary<string, GitReference>(StringComparer.Ordinal);
+            int records = SortedStart(bytes);
+            string? last = null;
             GitReference? previous = null;
             var text = MetadataFile.Decode(bytes).AsSpan();
             foreach (var range in text.Split('\n'))
@@ -555,13 +633,23 @@ internal sealed partial class RefStore
                     throw new InvalidDataException("Malformed packed reference.");
                 var id = ParseId(line[..space], format);
                 var name = RefName.FromStorage(line[(space + 1)..].ToString());
+                if (records != 0 && last != null && CompareNames(last, name.Value) >= 0) records = 0;
+                last = name.Value;
                 previous = new GitReference(name.Value, id);
                 if (name.IsPrivate || !result.TryAdd(name.Value, previous))
                     throw new InvalidDataException("Private or duplicate packed reference.");
             }
             // Bound both the UTF-8 data and the number of decoded entries.
-            _last = CacheableTable(format, bytes.Length, result.Count) ? new Snapshot(bytes, result) : null;
+            _last = CacheableTable(format, bytes.Length, result.Count) ? new Snapshot(bytes, result, records) : null;
             return result;
+        }
+
+        private static int SortedStart(ReadOnlySpan<byte> bytes)
+        {
+            int end = bytes.IndexOf((byte)'\n');
+            if (end < 0 || !bytes.StartsWith("# pack-refs with:"u8)) return 0;
+            var header = bytes[..end].TrimEnd((byte)'\r');
+            return header.IndexOf(" sorted "u8) >= 0 || header.EndsWith(" sorted"u8) ? end + 1 : 0;
         }
 
         // Only reuse names when every difference is inside an existing direct ID.

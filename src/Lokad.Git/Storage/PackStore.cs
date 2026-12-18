@@ -271,6 +271,7 @@ internal sealed partial class PackStore(string objectsDirectory, GitObjectFormat
                 yield break;
             }
             bool missing = false;
+            if (retainSnapshot && attempt >= 0 && id.HasValue) paths = PreferSmallPack(paths);
             foreach (string path in paths)
             {
                 token.ThrowIfCancellationRequested();
@@ -314,6 +315,28 @@ internal sealed partial class PackStore(string objectsDirectory, GitObjectFormat
             }
             if (attempt >= 0 && !missing) yield break;
         }
+    }
+
+    // A small newly published pack often contains both tips. Before
+    // building a cold index, look ahead by just one candidate. Prefer
+    // the cheaper index and keep the original candidate for a miss.
+    private static IEnumerable<string> PreferSmallPack(IEnumerable<string> paths)
+    {
+        using var e = paths.GetEnumerator();
+        if (!e.MoveNext()) yield break;
+        string first = e.Current;
+        if (!e.MoveNext())
+        {
+            yield return first;
+            yield break;
+        }
+        string second = e.Current;
+        var a = new FileInfo(first);
+        var b = new FileInfo(second);
+        if (a.Exists && b.Exists && a.Length > b.Length) (first, second) = (second, first);
+        yield return first;
+        yield return second;
+        while (e.MoveNext()) yield return e.Current;
     }
 
     // Enumerate the live directory even on a repeated miss. An unchanged

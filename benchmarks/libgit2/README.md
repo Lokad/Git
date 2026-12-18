@@ -42,8 +42,9 @@ filesystem under test. Leave the OS page cache warm. Run alone on the host.
 
 Use `--full-verification` to measure Lokad.Git with
 `RepositoryOptions.FullVerification` enabled. This checks older excluded
-ancestors during fresh ranges and the entire packed reference table
-on qualified lookups. The native call stays the same. Keep these results
+ancestors during fresh ranges, validates whole pack indexes and compares
+the entire packed reference table before reuse, including short names
+and pairs. The native call stays the same. Keep these results
 separate from the default runs.
 
 - **Fresh** opens a repository for every operation, including native cleanup.

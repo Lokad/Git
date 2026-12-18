@@ -28,7 +28,7 @@ public sealed partial class Repository
         var candidates = new List<(GitReference Tag, ObjectId Commit)>();
         var missing = new HashSet<ObjectId>();
         using var cursor = mergedInto.HasValue ? new PackStore.Cursor(_packs) : null;
-        foreach (var tag in _refs.Enumerate(cancellationToken))
+        foreach (var tag in _refs.Enumerate(cancellationToken, tagsOnly: true))
         {
             if (tag.Id is not { } id || !tag.Name.StartsWith(TagPrefix, StringComparison.Ordinal))
                 continue;

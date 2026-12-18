@@ -44,12 +44,14 @@ Network transfers use asynchronous I/O.
 By default, a short two-dot range in time order can stop at the excluded
 commit when every path from the included tip reaches it. The reader
 can look up just the required pack index entries and check the encoded
-data against their CRCs. A lookup by full reference name can check
-just the requested packed record, including its peeled ID. Damage
-in older excluded commits, unused index data or unrelated packed
-records can go unnoticed. To validate complete pack
-indexes, check the entire excluded ancestry on a fresh walk and compare
-every packed-ref byte before reusing a table, open with
+data against their CRCs. Reference lookups can check just the packed
+records for the requested names, including peeled IDs and neighbors
+that establish a missing name. Tag discovery can skip unrelated loose
+refs. Damage outside the checked data can go unnoticed.
+
+To validate complete pack indexes, check the entire excluded ancestry
+on a fresh walk and compare every packed-ref byte before reusing a
+table, open with
 `Repository.Open(path, new RepositoryOptions { FullVerification = true })`.
 Both modes verify the objects they read.
 
@@ -74,7 +76,8 @@ one peeled commit up to 64 KiB awaiting decoding and one checksummed
 pack up to 64 KiB with its index up to 256 KiB. It can retain the parsed
 packed refs for one table of up to 131,072 entries. The table limit is
 8 MiB plus 24 bytes per entry for SHA-256 IDs (11 MiB maximum). Short
-names, pairs and enumeration always check the whole packed table.
+names and pairs can use targeted checks on tables marked and verified
+as sorted. Enumeration always checks the whole packed table.
 Reftable readers use the same retention limits per stack and check
 `tables.list` on each lookup. They reuse the unchanged prefix of an
 immutable stack after an append. The reader also keeps one fully

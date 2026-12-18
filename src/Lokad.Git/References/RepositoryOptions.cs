@@ -8,8 +8,9 @@ public sealed class RepositoryOptions
     /// validate whole pack indexes and compare every packed reference
     /// byte before reusing a parsed table.
     /// By default a short range can probe only the required index entries
-    /// and stop at the excluded tip. A qualified name lookup can check
-    /// just the corresponding packed record.
+    /// and stop at the excluded tip. Lookups can check just the packed
+    /// records for the requested names and their neighbors. Tag discovery
+    /// can skip loose references outside refs/tags/.
     /// </summary>
     public bool FullVerification { get; init; }
 

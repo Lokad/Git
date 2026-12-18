@@ -225,5 +225,28 @@ public sealed class RangeIndexTests
         }
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ColdCursorCanSkipAnUnrelatedIndexButStillFindsBothPacks(bool sha256)
+    {
+        using var fixture = new ReaderFixture(sha256, false);
+        var rows = fixture.Objects.ToArray();
+        var last = rows[^1];
+        string large = PackFixture.Write(Packs(fixture), sha256, rows[..^1]);
+        string small = PackFixture.Write(Packs(fixture), sha256, [last]);
+        var cache = new PackIndexCache(1 << 20);
+        var id = ObjectId.Parse(last.Id);
+        var store = new PackStore(Path.Combine(fixture.DirectoryPath, "objects"), id.Format, cache);
+        using var cursor = new PackStore.Cursor(store);
+        using var tip = cursor.TryRead(id, default);
+        Assert.NotNull(tip);
+        Assert.NotNull(cache.Find(Path.ChangeExtension(small, ".idx")));
+        Assert.Null(cache.Find(Path.ChangeExtension(large, ".idx")));
+        using var other = cursor.TryRead(ObjectId.Parse(fixture.FirstCommitId), default);
+        Assert.NotNull(other);
+        Assert.NotNull(cache.Find(Path.ChangeExtension(large, ".idx")));
+    }
+
     private static string Packs(ReaderFixture fixture) => Path.Combine(fixture.DirectoryPath, "objects", "pack");
 }

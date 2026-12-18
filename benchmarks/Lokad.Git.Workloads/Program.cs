@@ -862,17 +862,20 @@ foreach (int count in new[] { 10, 10000 })
     Measure(label + "-changed", Read, Check, Publish);
 }
 
-if (Include("refs-endpoints"))
+foreach (bool sorted in new[] { false, true })
 {
+    string scenario = sorted ? "refs-endpoints-sorted" : "refs-endpoints";
+    if (!Include(scenario)) continue;
     using var fixture = new ReaderFixture(sha256, true);
-    int count = smoke ? 10 : 10_000;
+    int count = smoke ? 100 : 10_000;
     string path = Path.Combine(fixture.DirectoryPath, "packed-refs");
     DateTime stamp = File.GetLastWriteTimeUtc(path);
     var versions = new[] { fixture.FirstCommitId, fixture.TipId }.Select(ObjectId.Parse).ToArray();
     var from = ObjectId.Parse(fixture.TaggedCommitId);
     string suffix = " refs/heads/main\n" + string.Concat(Enumerable.Range(1, count - 2)
         .Select(i => $"{fixture.TipId} refs/remotes/origin/feature{i:D6}\n")) + $"{fixture.TagId} refs/tags/v1\n";
-    var tables = versions.Select(id => System.Text.Encoding.ASCII.GetBytes(id + suffix)).ToArray();
+    string header = sorted ? "# pack-refs with: sorted \n" : "";
+    var tables = versions.Select(id => System.Text.Encoding.ASCII.GetBytes(header + id + suffix)).ToArray();
     void Publish(int i)
     {
         File.WriteAllBytes(path + ".lock", tables[i % 2]);
@@ -884,7 +887,7 @@ if (Include("refs-endpoints"))
     foreach (bool pair in new[] { false, true })
     {
         string tag = full ? "refs/tags/v1" : "v1", branch = full ? "refs/heads/main" : "main";
-        string label = $"refs-endpoints-{(full ? "full" : "short")}-{(pair ? "pair" : "independent")}";
+        string label = $"{scenario}-{(full ? "full" : "short")}-{(pair ? "pair" : "independent")}";
         Publish(0);
         var reader = Repository.Open(fixture.DirectoryPath);
         (GitCommit From, GitCommit To) Read() => pair
