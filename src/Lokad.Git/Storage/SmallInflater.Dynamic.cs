@@ -19,46 +19,78 @@ internal static partial class SmallInflater
         return table;
     }
 
+    // DEFLATE sends codes most significant bit first. For reversed
+    // codes, each extra bit doubles the table without changing the
+    // lower bits. Copy the shorter codes to the upper half in fixed
+    // sizes so the JIT can inline even the smallest copies. Called
+    // only after assigning a shorter code, so bits is at least two.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void Expand(Span<ushort> table, int bits)
+    {
+        switch (bits)
+        {
+            case 2: table[..2].CopyTo(table[2..]); break;
+            case 3: table[..4].CopyTo(table[4..]); break;
+            case 4: table[..8].CopyTo(table[8..]); break;
+            case 5: table[..16].CopyTo(table[16..]); break;
+            default:
+                int half = 1 << (bits - 1);
+                for (int i = 0; i < half; i += 32)
+                    table.Slice(i, 32).CopyTo(table[(i + half)..]);
+                break;
+        }
+    }
+
     // RFC 1951 section 3.2.2. Assign canonical codes in increasing
     // length, breaking ties by symbol number. Leave unsupported trees
-    // and single-code alphabets to zlib.
-    private static bool Build(ReadOnlySpan<byte> lengths, Span<ushort> table)
+    // and single-code alphabets to zlib. Return the literal table
+    // width in bits, or zero on failure. Optimize both builders on
+    // first use. A single walk can rebuild the tables thousands of
+    // times before the runtime promotes these methods.
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static int BuildLiterals(ReadOnlySpan<byte> lengths, Span<ushort> table)
     {
-        if (!Vector128.IsHardwareAccelerated) return BuildScalar(lengths, table);
-        int max = BitOperations.Log2((uint)table.Length);
-        if (lengths.ContainsAnyExceptInRange((byte)0, (byte)max)) return false;
+        // Five vectors cover the 257 to 286 lengths and zero padding.
+        // Reuse them for the width check and for every code length.
+        var block0 = Vector512.Create(lengths);
+        var block1 = Vector512.Create(lengths[64..]);
+        var block2 = Vector512.Create(lengths[128..]);
+        var block3 = Vector512.Create(lengths[192..]);
+        var block4 = Vector512.Create(lengths[256..]);
+        var high = Vector512.Max(block4, Vector512.Max(
+            Vector512.Max(block0, block1), Vector512.Max(block2, block3)));
+        if (lengths[256] == 0 || Vector512.GreaterThanAny(high, Vector512.Create((byte)MaxBits))) return 0;
+        int max = !Vector512.GreaterThanAny(high, Vector512.Create((byte)8)) ? 8 :
+            !Vector512.GreaterThanAny(high, Vector512.Create((byte)9)) ? 9 : MaxBits;
+        table = table[..(1 << max)];
+        if (!Vector128.IsHardwareAccelerated) return BuildScalar(lengths, table) ? max : 0;
 
-        // At most 286 symbols. Zero padding cannot match a code length.
-        Span<byte> padded = stackalloc byte[320];
-        int end = (lengths.Length + 63) & ~63;
-        padded[(end - 64)..end].Clear();
-        lengths.CopyTo(padded);
-
-        table.Clear();
         int next = 0;
         for (int bits = 1; bits <= max; bits++)
         {
-            // DEFLATE sends codes most significant bit first. After
-            // reversing them for lookup, the extra bit is the high bit.
-            // Copy shorter codes once to cover both values of that bit.
-            int size = 1 << bits;
             next <<= 1;
-            if (next != 0) table[..(size / 2)].CopyTo(table[(size / 2)..]);
+            if (next != 0) Expand(table, bits);
             var target = Vector512.Create((byte)bits);
-            for (int i = 0; i < end; i += 64)
-            {
-                var chunk = Vector512.Create(padded[i..]);
-                ulong matches = Vector512.Equals(chunk, target).ExtractMostSignificantBits();
-                if (!Assign(table, bits, i, matches, ref next)) return false;
-            }
+            ulong mask0 = Vector512.Equals(block0, target).ExtractMostSignificantBits();
+            ulong mask1 = Vector512.Equals(block1, target).ExtractMostSignificantBits();
+            ulong mask2 = Vector512.Equals(block2, target).ExtractMostSignificantBits();
+            ulong mask3 = Vector512.Equals(block3, target).ExtractMostSignificantBits();
+            ulong mask4 = Vector512.Equals(block4, target).ExtractMostSignificantBits();
+            // Preserve symbol order across vector boundaries.
+            if (!Assign(table, bits, 0, mask0, ref next)) return 0;
+            if (!Assign(table, bits, 64, mask1, ref next)) return 0;
+            if (!Assign(table, bits, 128, mask2, ref next)) return 0;
+            if (!Assign(table, bits, 192, mask3, ref next)) return 0;
+            if (!Assign(table, bits, 256, mask4, ref next)) return 0;
         }
         // Reject incomplete trees before decoding any symbol.
-        return next == table.Length;
+        return next == table.Length ? max : 0;
     }
 
     // The code-length and distance alphabets have at most 19 and 30
     // symbols. The caller pads each alphabet to one 32-byte vector.
     // Return the size of the populated lookup table, or zero on failure.
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static int BuildSmall(ReadOnlySpan<byte> lengths, Span<ushort> table, int narrowBits)
     {
         int max = BitOperations.Log2((uint)table.Length);
@@ -74,9 +106,8 @@ internal static partial class SmallInflater
         int next = 0;
         for (int bits = 1; bits <= max; bits++)
         {
-            int size = 1 << bits;
             next <<= 1;
-            if (next != 0) table[..(size / 2)].CopyTo(table[(size / 2)..]);
+            if (next != 0) Expand(table, bits);
             uint matches = Vector256.Equals(values, Vector256.Create((byte)bits)).ExtractMostSignificantBits();
             if (!Assign(table, bits, 0, matches, ref next)) return 0;
         }
@@ -150,11 +181,11 @@ internal static partial class SmallInflater
         int bit = 33;
         int end = (data.Length - 4) * 8;
         if (literalCount > 286 || distanceCount > 30 || bit + 3 * codeCount >= end) return false;
-        // Zero the unused lanes of both small alphabets. The distance
-        // alphabet starts immediately after the literal lengths.
+        // The last 64 lanes hold the end marker, match lengths and
+        // at most 30 distances. Zero the unused lanes for both tables.
         Span<byte> lengths = stackalloc byte[320];
         lengths[..32].Clear();
-        lengths.Slice(literalCount, 32).Clear();
+        lengths[256..].Clear();
 
         // The 4 to 19 three-bit fields start one bit into byte four.
         // On very short inputs, the end check above limits the fields
@@ -218,17 +249,19 @@ internal static partial class SmallInflater
         // Keep the tables small for common eight-bit literals and
         // four-bit distances. Wider trees need more replicated entries.
         Span<ushort> allSymbols = stackalloc ushort[1 << MaxBits];
+        allSymbols.Clear();
         Span<ushort> allDistances = stackalloc ushort[64];
         allDistances.Clear();
         int distanceSize = BuildSmall(lengths.Slice(literalCount, 32), allDistances, 4);
         if (distanceSize == 0) return false;
         var distances = allDistances[..distanceSize];
-        var litLengths = lengths[..literalCount];
-        int literalBits = !litLengths.ContainsAnyExceptInRange((byte)0, (byte)8) ? 8 :
-            !litLengths.ContainsAnyExceptInRange((byte)0, (byte)9) ? 9 : MaxBits;
+
+        // Distance lengths are no longer needed. Clear their vector
+        // so none can be mistaken for an extra literal or match code.
+        lengths.Slice(literalCount, 32).Clear();
+        int literalBits = BuildLiterals(lengths, allSymbols);
+        if (literalBits == 0) return false;
         var symbols = allSymbols[..(1 << literalBits)];
-        if (lengths[256] == 0 || !Build(litLengths, symbols))
-            return false;
 
         int runLimit = 56 / literalBits;
         int written = 0;

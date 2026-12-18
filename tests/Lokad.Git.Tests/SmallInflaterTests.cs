@@ -178,12 +178,17 @@ public sealed class SmallInflaterTests
     }
 
     [Theory]
-    [InlineData(8, 4, true)]
-    [InlineData(9, 5, true)]
-    [InlineData(10, 6, true)]
-    [InlineData(11, 6, false)]
-    [InlineData(10, 7, false)]
-    public void DynamicBlocksUseTheLongestLiteralAndDistanceCodes(int width, int depth, bool supported)
+    [InlineData(8, 4, 257, true)]
+    [InlineData(9, 5, 257, true)]
+    [InlineData(10, 6, 257, true)]
+    [InlineData(11, 6, 257, false)]
+    [InlineData(10, 7, 257, false)]
+    [InlineData(8, 4, 285, true)]
+    [InlineData(9, 5, 285, true)]
+    [InlineData(10, 6, 285, true)]
+    [InlineData(11, 6, 285, false)]
+    [InlineData(10, 7, 285, false)]
+    public void DynamicBlocksUseTheLongestLiteralAndDistanceCodes(int width, int depth, int match, bool supported)
     {
         var data = new byte[1024];
         data[0] = 0x78;
@@ -195,10 +200,11 @@ public sealed class SmallInflaterTests
                 data[bit >> 3] |= (byte)(((n >> i) & 1) << (bit & 7));
         }
 
-        // 258 literal/length codes. The alphabet for lengths 0..14
+        // The last literal/length symbol is either 257 (length 3)
+        // or 285 (length 258). The alphabet for lengths 0..14
         // and repeat symbol 18 consists of sixteen four-bit codes.
         Bits(5, 3);
-        Bits(1, 5);
+        Bits(match - 256, 5);
         Bits(depth, 5);
         Bits(14, 4);
         int[] order = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1];
@@ -219,11 +225,18 @@ public sealed class SmallInflaterTests
             Bits(count - 11, 7);
         }
         Length(width); // end
-        Length(width); // match of length 3
+        if (match == 285)
+        {
+            Bits(15, 4); // 27 unused codes, 257..283
+            Bits(27 - 11, 7);
+            unused = bit;
+            Length(0); // 284
+        }
+        Length(width); // match
         for (int i = 1; i <= depth; i++) Length(i);
         Length(depth);
 
-        var expected = new byte[1003];
+        var expected = new byte[1000 + (match == 285 ? 258 : 3)];
         for (int i = 0; i < 1000; i++)
         {
             int value = i % (width - 1);
@@ -234,7 +247,7 @@ public sealed class SmallInflaterTests
         Bits((1 << depth) - 1, depth);
         Bits(0, depth / 2 - 1);
         int distance = depth switch { 4 => 5, 5 => 7, 6 => 9, _ => 13 };
-        expected.AsSpan(1000 - distance, 3).CopyTo(expected.AsSpan(1000));
+        for (int i = 1000; i < expected.Length; i++) expected[i] = expected[i - distance];
         Bits((1 << (width - 1)) - 1, width);
         int size = (bit + 7) / 8;
         System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(data.AsSpan(size), Checksum(expected));
