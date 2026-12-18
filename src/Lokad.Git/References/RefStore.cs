@@ -17,6 +17,7 @@ internal sealed partial class RefStore
     private abstract class LookupPaths(string name)
     {
         internal readonly string Name = name;
+        internal string? Recent;
     }
 
     private sealed class Qualified(string name, string root, string parent, FileInfo leaf) : LookupPaths(name)
@@ -363,7 +364,7 @@ internal sealed partial class RefStore
                 string? value = null;
                 if (full.IsPrivate) value = ReadLoose(full);
                 else if ((active & (1 << i)) != 0)
-                    value = paths != null ? ReadLeaf(paths.Loose[i], out remote) : ReadUnder(roots[i], name, out remote);
+                    value = paths != null ? ReadLeaf(paths, paths.Loose[i], out remote) : ReadUnder(roots[i], name, out remote);
                 candidates[i] = Follow(full, value);
             }
             var head = paths?.Candidates[^1] ?? new RefName(candidates[^2].Name.Value + "/HEAD");
@@ -425,12 +426,12 @@ internal sealed partial class RefStore
             }
             CheckKnownDirectory(paths.Root);
             CheckKnownDirectory(paths.Parent);
-            string? value = ReadLeaf(paths.Leaf, out _);
+            string? value = ReadLeaf(paths, paths.Leaf, out _);
             store.ReturnPaths(paths);
             return value;
         }
 
-        private static string? ReadLeaf(FileInfo file, out string? directory)
+        private static string? ReadLeaf(LookupPaths paths, FileInfo file, out string? directory)
         {
             directory = null;
             file.Refresh();
@@ -440,7 +441,7 @@ internal sealed partial class RefStore
                 directory = file.FullName;
                 return null;
             }
-            return MetadataFile.Read(file.FullName)?.TrimEnd('\r', '\n', ' ', '\t');
+            return MetadataFile.ReadLoose(file, ref paths.Recent);
         }
 
         internal string? ReadLoose(RefName name)

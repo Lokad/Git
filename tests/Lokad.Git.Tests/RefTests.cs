@@ -5,6 +5,50 @@ namespace Lokad.Git.Tests;
 public sealed class RefTests
 {
     [Theory]
+    [InlineData(false, "main")]
+    [InlineData(true, "refs/heads/main")]
+    public void LooseRefReadsCheckEveryByteAfterWarmup(bool sha256, string name)
+    {
+        using var repo = new ReaderFixture(sha256, true);
+        var reader = Repository.Open(repo.DirectoryPath);
+        string heads = Directory.CreateDirectory(Path.Combine(repo.DirectoryPath, "refs", "heads")).FullName;
+        string path = Path.Combine(heads, "main");
+        var stamp = DateTime.UtcNow.AddMinutes(-2);
+        foreach (var id in new[] { repo.TipId, repo.FirstCommitId, repo.TipId })
+        {
+            File.WriteAllText(path, id + " \t\r\n");
+            File.SetLastWriteTimeUtc(path, stamp);
+            Assert.Equal(id, reader.FindReference(name)!.Id.ToString());
+            Assert.Equal(id, reader.FindReference(name)!.Id.ToString());
+        }
+
+        foreach (int length in new[] { 127, 128, 129, 16384 })
+        {
+            File.WriteAllText(path, repo.TipId.PadRight(length));
+            Assert.Equal(repo.TipId, reader.FindReference(name)!.Id.ToString());
+            File.AppendAllText(path, "x");
+            Assert.Throws<InvalidDataException>(() => reader.FindReference(name));
+        }
+        File.WriteAllText(path, repo.TipId.PadRight(16385));
+        Assert.Throws<InvalidDataException>(() => reader.FindReference(name));
+        foreach (byte invalid in new byte[] { 0, 0xff })
+        {
+            File.WriteAllText(path, repo.TipId + "\n");
+            Assert.Equal(repo.TipId, reader.FindReference(name)!.Id.ToString());
+            File.WriteAllBytes(path, [.. System.Text.Encoding.UTF8.GetBytes(repo.TipId), invalid]);
+            Assert.Throws<InvalidDataException>(() => reader.FindReference(name));
+        }
+
+        foreach (string target in new[] { "début", new string('a', 130) })
+        {
+            File.WriteAllText(Path.Combine(heads, target), repo.FirstCommitId + "\n");
+            File.WriteAllText(path, $"ref: refs/heads/{target}\n");
+            Assert.Equal(repo.FirstCommitId, reader.FindReference(name)!.Id.ToString());
+            Assert.Equal("refs/heads/" + target, reader.FindReference(name)!.SymbolicTarget);
+        }
+    }
+
+    [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public void RepeatedNamesRecheckOverridesAndAmbiguityAcrossReaders(bool sha256)

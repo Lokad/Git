@@ -9,19 +9,52 @@ namespace Lokad.Git;
 internal static class MetadataFile
 {
     private static readonly UTF8Encoding Utf8 = new(false, true);
+    private const int DefaultLimit = 16 * 1024;
 
     // Keep an open handle across the length check and read. Git replaces these files by rename.
-    internal static string? Read(string path, int maxBytes = 16 * 1024)
+    internal static string? Read(string path, int maxBytes = DefaultLimit)
     {
         try
         {
             using var file = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-            long length = RandomAccess.GetLength(file);
-            if (length > maxBytes)
-                throw new InvalidDataException("Repository metadata file exceeds the supported size.");
-            Span<byte> bytes = length <= 1024 ? stackalloc byte[(int)length] : new byte[(int)length];
-            ReadExactly(file, bytes, 0);
-            return Decode(bytes);
+            return Read(file, maxBytes);
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return null;
+        }
+    }
+
+    private static string Read(SafeFileHandle file, int maxBytes)
+    {
+        long length = RandomAccess.GetLength(file);
+        if (length > maxBytes)
+            throw new InvalidDataException("Repository metadata file exceeds the supported size.");
+        Span<byte> bytes = length <= 1024 ? stackalloc byte[(int)length] : new byte[(int)length];
+        ReadExactly(file, bytes, 0);
+        return Decode(bytes);
+    }
+
+    // A loose ID normally fits in one short read. Confirm EOF on the
+    // same handle before comparing bytes, even after a short read.
+    internal static string? ReadLoose(FileInfo source, ref string? recent)
+    {
+        const int bufferSize = 128;
+        // The earlier link check supplied a size hint. The file opened
+        // here can already be a replacement of a different size.
+        if (source.Length >= bufferSize)
+            return Read(source.FullName)?.TrimEnd('\r', '\n', ' ', '\t');
+        try
+        {
+            using var file = File.OpenHandle(source.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            Span<byte> bytes = stackalloc byte[bufferSize];
+            int n = RandomAccess.Read(file, bytes, 0);
+            if (n == bytes.Length || RandomAccess.Read(file, bytes[n..], n) != 0)
+                return Read(file, DefaultLimit).TrimEnd('\r', '\n', ' ', '\t');
+
+            var value = bytes[..n].TrimEnd("\r\n \t"u8);
+            if (recent != null && Ascii.Equals(value, recent)) return recent;
+            return recent = Decode(value);
         }
         catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
         {
