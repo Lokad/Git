@@ -18,36 +18,57 @@ internal static partial class SmallInflater
         return table;
     }
 
-    // RFC 1951 section 3.2.2. Assign canonical codes in symbol order,
-    // then reverse for wire order and replicate over unused high bits.
-    // Let zlib handle trees beyond our limits and single-code alphabets.
+    // RFC 1951 section 3.2.2. Assign canonical codes in increasing
+    // length, breaking ties by symbol number. Leave unsupported trees
+    // and single-code alphabets to zlib.
     private static bool Build(ReadOnlySpan<byte> lengths, Span<ushort> table)
+    {
+        if (!Vector128.IsHardwareAccelerated) return BuildScalar(lengths, table);
+        int max = BitOperations.Log2((uint)table.Length);
+        if (lengths.ContainsAnyExceptInRange((byte)0, (byte)max)) return false;
+
+        // At most 286 symbols. Zero padding cannot match a code length.
+        Span<byte> padded = stackalloc byte[320];
+        int end = (lengths.Length + 63) & ~63;
+        padded[(end - 64)..end].Clear();
+        lengths.CopyTo(padded);
+
+        table.Clear();
+        int next = 0;
+        for (int bits = 1; bits <= max; bits++)
+        {
+            // DEFLATE sends codes most significant bit first. After
+            // reversing them for lookup, the extra bit is the high bit.
+            // Copy shorter codes once to cover both values of that bit.
+            int size = 1 << bits;
+            next <<= 1;
+            if (next != 0) table[..(size / 2)].CopyTo(table[(size / 2)..]);
+            var target = Vector512.Create((byte)bits);
+            for (int i = 0; i < end; i += 64)
+            {
+                var chunk = Vector512.Create(padded[i..]);
+                ulong matches = Vector512.Equals(chunk, target).ExtractMostSignificantBits();
+                if (next + BitOperations.PopCount(matches) > size) return false;
+                while (matches != 0)
+                {
+                    int slot = Reversed[next++] >> (MaxBits - bits);
+                    int symbol = i + BitOperations.TrailingZeroCount(matches);
+                    table[slot] = (ushort)((bits << 9) | symbol);
+                    matches &= matches - 1;
+                }
+            }
+        }
+        // Reject incomplete trees before decoding any symbol.
+        return next == table.Length;
+    }
+
+    private static bool BuildScalar(ReadOnlySpan<byte> lengths, Span<ushort> table)
     {
         Span<int> codes = stackalloc int[MaxBits + 1];
         codes.Clear();
         Span<ushort> symbols = stackalloc ushort[286];
         int used = 0, max = BitOperations.Log2((uint)table.Length);
-        // Most literal symbols are absent. Enumerate the nonzero
-        // lengths in increasing symbol order, 32 positions at a time.
-        int p = 0;
-        if (Vector256.IsHardwareAccelerated)
-        {
-            for (; p <= lengths.Length - 32; p += 32)
-            {
-                var chunk = Vector256.Create(lengths[p..]);
-                uint pending = ~Vector256.Equals(chunk, Vector256<byte>.Zero).ExtractMostSignificantBits();
-                while (pending != 0)
-                {
-                    int i = p + BitOperations.TrailingZeroCount(pending);
-                    int length = lengths[i];
-                    if (length > max) return false;
-                    codes[length]++;
-                    symbols[used++] = (ushort)((length << 9) | i);
-                    pending &= pending - 1;
-                }
-            }
-        }
-        for (int i = p; i < lengths.Length; i++)
+        for (int i = 0; i < lengths.Length; i++)
         {
             int length = lengths[i];
             if (length == 0) continue;

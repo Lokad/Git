@@ -39,9 +39,11 @@ public sealed class SmallInflaterTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void LiteralLengthsUseNarrowAndFullWidthCodeTables(bool wide)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void LiteralLengthsUseNarrowAndFullWidthCodeTables(bool wide, bool sparse)
     {
         // A final dynamic block with 257 literal/length codes, two
         // distance codes and 18 code lengths in RFC 1951 order.
@@ -64,20 +66,31 @@ public sealed class SmallInflaterTests
         foreach (int i in order)
             Bits(i < widths.Length ? widths[i] : i == 18 ? (wide ? 7 : 2) : 0, 3);
 
-        // 0..30 and the end marker have five-bit codes. In wire
-        // order, the symbol for length 5 is 10 or 1111110.
+        // Give 31 literals and the end marker five-bit codes. The sparse
+        // alphabet puts ties on both sides of every 64-symbol boundary.
+        byte[] expected = sparse
+            ? [0, 1, 2, 3, 4, 5, 6, 63, 64, 65, 66, 67, 68, 69, 70, 127,
+               128, 129, 130, 131, 132, 133, 134, 191, 192, 193, 194, 195, 196, 197, 255]
+            : Enumerable.Range(0, 31).Select(i => (byte)i).ToArray();
+        // In wire order, the symbol for length 5 is 10 or 1111110.
         void Five() => Bits(wide ? 63 : 1, wide ? 7 : 2);
-        for (int i = 0; i < 31; i++) Five();
-        foreach (int count in new[] { 138, 87 })
+        int next = 0;
+        foreach (int symbol in expected.Select(b => (int)b).Append(256))
         {
-            Bits(wide ? 127 : 3, wide ? 7 : 2);
-            Bits(count - 11, 7);
+            while (next < symbol)
+            {
+                int count = Math.Min(symbol - next, 138);
+                Assert.InRange(count, 11, 138);
+                Bits(wide ? 127 : 3, wide ? 7 : 2);
+                Bits(count - 11, 7);
+                next += count;
+            }
+            Five();
+            next++;
         }
-        Five();
         Bits(wide ? 1 : 2, 2);
         Bits(wide ? 1 : 2, 2);
 
-        byte[] expected = Enumerable.Range(0, 31).Select(i => (byte)i).ToArray();
         for (int value = 0; value <= 31; value++)
             for (int i = 4; i >= 0; i--) Bits(value >> i, 1);
         int size = (bit + 7) / 8;
@@ -130,7 +143,9 @@ public sealed class SmallInflaterTests
         // Each tree has one code at each shorter length and two
         // codes at its maximum length, ending in 0 and 1 respectively.
         for (int i = 1; i < width; i++) Length(i);
-        foreach (int count in new[] { 138, 257 - width - 138 })
+        int unused = bit;
+        Length(0);
+        foreach (int count in new[] { 138, 256 - width - 138 })
         {
             Bits(15, 4);
             Bits(count - 11, 7);
@@ -167,6 +182,15 @@ public sealed class SmallInflaterTests
         if (supported) Assert.Equal(expected, actual);
         Assert.False(SmallInflater.TryDecode([.. input, 0], actual));
         Assert.False(SmallInflater.TryDecode(input.AsSpan(0, input.Length - 1), actual));
+        // Adding a code to a complete tree overfills it, even when its
+        // length exceeds the lookup width and the stream never uses it.
+        foreach (int extra in new[] { 1, width, 14 })
+        {
+            data = input.ToArray();
+            bit = unused;
+            Length(extra);
+            Assert.False(SmallInflater.TryDecode(data, actual));
+        }
         input[^1] ^= 1;
         Assert.False(SmallInflater.TryDecode(input, actual));
     }
