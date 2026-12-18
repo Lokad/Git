@@ -1358,6 +1358,96 @@ public sealed class PackStoreTests : IDisposable
         Assert.Throws<InvalidDataException>(() => store.TryRead(ObjectId.Parse(id), default));
     }
 
+    [Theory]
+    [InlineData(4141, 12, 0, false)]
+    [InlineData(4141, 16, 0, false)]
+    [InlineData(4142, 33, 0, false)]
+    [InlineData(4142, 33, 1, false)]
+    [InlineData(4141, 31, 17, false)]
+    [InlineData(4141, 33, 33, false)]
+    [InlineData(8173, 33, 0, false)]
+    [InlineData(8174, 17, 0, false)]
+    [InlineData(4142, 17, 16, true)]
+    [InlineData(4141, 17, 0, true)]
+    public void ChecksEverySmallBlobDespiteSubsequentOverwrites(int size, int depth, int corrupt, bool sha256)
+    {
+        // Canonical messages with 4,141 and 4,142 payload bytes end at
+        // positions 55 and 56 of a hash block. Every delta overwrites
+        // byte zero, so a bad intermediate can lead to a correct tip.
+        var rows = Enumerable.Range(0, depth + 1).Select(i =>
+        {
+            var bytes = new byte[size];
+            bytes[0] = (byte)i;
+            bytes[^1] = 123;
+            return PackFixture.Blob(bytes, sha256);
+        }).ToArray();
+        PackFixture.Write(Packs, sha256, rows, (file, i) =>
+        {
+            if (i == 0) PackFixture.WriteEntry(file, 3, rows[0].Data);
+            else
+            {
+                byte lo = (byte)(128 | (size & 127)), hi = (byte)(size >> 7);
+                int copy = size - 1;
+                byte first = i == corrupt ? (byte)99 : (byte)i;
+                PackFixture.WriteEntry(file, 7,
+                    [lo, hi, lo, hi, 1, first, 0xb1, 1, (byte)copy, (byte)(copy >> 8)],
+                    Convert.FromHexString(rows[i - 1].Id));
+            }
+        });
+        var store = new PackStore(_objects.FullName, sha256 ? GitObjectFormat.Sha256 : GitObjectFormat.Sha1);
+        var tip = ObjectId.Parse(rows[^1].Id);
+        if (corrupt != 0)
+        {
+            Assert.Throws<InvalidDataException>(() => store.TryRead(tip, default));
+            return;
+        }
+
+        using var result = store.TryRead(tip, default)!;
+        var stream = Assert.IsType<MemoryStream>(result.Content);
+        Assert.Equal(size, stream.GetBuffer().Length);
+        stream.GetBuffer()[0] = 99;
+        Verify(store, tip, rows[^1].Data);
+        Assert.Equal(99, stream.ReadByte());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void LargeInstructionAfterSmallChangesChecksThePartialBatch(bool corrupt)
+    {
+        var rows = Enumerable.Range(0, 19).Select(i =>
+        {
+            var bytes = new byte[4096];
+            bytes[0] = (byte)i;
+            return PackFixture.Blob(bytes);
+        }).ToArray();
+        PackFixture.Write(Packs, false, rows, (file, i) =>
+        {
+            if (i == 0) PackFixture.WriteEntry(file, 3, rows[0].Data);
+            else
+            {
+                // Step 15 exceeds the buffered instruction limit. It
+                // overwrites a possible corruption from step 14.
+                int inserted = i == 15 ? 512 : 1;
+                var program = new List<byte> { 128, 32, 128, 32 };
+                for (int j = 0; j < inserted; j += 64)
+                {
+                    int count = Math.Min(64, inserted - j);
+                    program.Add((byte)count);
+                    program.AddRange(rows[i].Data.AsSpan(j, count).ToArray());
+                }
+                if (corrupt && i == 14) program[5] = 99;
+                int copy = 4096 - inserted;
+                program.AddRange([0xb3, (byte)inserted, (byte)(inserted >> 8), (byte)copy, (byte)(copy >> 8)]);
+                PackFixture.WriteEntry(file, 7, program.ToArray(), Convert.FromHexString(rows[i - 1].Id));
+            }
+        });
+        var store = new PackStore(_objects.FullName, GitObjectFormat.Sha1);
+        var tip = ObjectId.Parse(rows[^1].Id);
+        if (corrupt) Assert.Throws<InvalidDataException>(() => store.TryRead(tip, default));
+        else Verify(store, tip, rows[^1].Data);
+    }
+
     private static void Verify(PackStore store, ObjectId id, byte[] data)
     {
         using var result = store.TryRead(id, default);

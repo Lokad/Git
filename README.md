@@ -98,6 +98,9 @@ bytes. One verified delta chain can retain up to 1 MiB of pack data and
 1 MiB of payload. For a spill up to 8 MiB, the payload must fit that
 budget after compression. Each reuse compares all current encoded bytes
 and returns a private copy. Spills are also hashed again.
+On AVX2 processors, a chain of at least 12 small SHA-1 blob deltas can
+use a 128 KiB pooled buffer to verify up to 16 versions at a time
+on the calling thread.
 
 Misses still scan for new packs. For up to one second on Linux, a scan
 can skip index metadata checks for known misses if the pack name matches

@@ -1,6 +1,7 @@
 using System.Buffers;
 using System.IO.Compression;
 using System.IO.Enumeration;
+using System.Runtime.Intrinsics.X86;
 using Microsoft.Win32.SafeHandles;
 
 namespace Lokad.Git;
@@ -592,7 +593,19 @@ internal sealed partial class PackStore(string objectsDirectory, GitObjectFormat
             (deltas ??= new Stack<Entry>()).Push(new Entry(id, pack.Position, end, length));
         }
 
-        // Only two scratch buffers are required, regardless of chain depth.
+        // A chain of small blobs can fill one or more SHA-1 batches.
+        // Only use a batch when at least three quarters of its lanes
+        // could be filled. Larger versions resume on the streaming path.
+        if (deltas.Count >= 12 && current.Kind == GitObjectKind.Blob &&
+            current.Length <= Sha1Batch.BlobLimit && format == GitObjectFormat.Sha1 &&
+            Avx2.IsSupported && Ssse3.IsSupported && current.Content is MemoryStream content &&
+            ReadSmallBlobs(pack, deltas, content, token) is { } blob)
+        {
+            current.Dispose();
+            current = blob;
+        }
+
+        // Streaming reconstruction alternates two scratch buffers.
         using var verifier = deltas.Count > 1 ? new GitObject.DeltaVerifier(current.Kind, format) : null;
         while (deltas.TryPop(out var entry))
         {
@@ -604,6 +617,49 @@ internal sealed partial class PackStore(string objectsDirectory, GitObjectFormat
         if (standalone && current.Length <= MaxSpillToCache && limit - start <= Scratch.MemoryLimit)
             _delta = new DeltaRange(current.Id, new(index), pack.Length, start, (int)(limit - start), current.Kind);
         return current;
+    }
+
+    private static GitObject? ReadSmallBlobs(PackReader pack, Stack<Entry> deltas, MemoryStream basis,
+        CancellationToken token)
+    {
+        var hashes = new Sha1Batch();
+        byte[] program = GC.AllocateUninitializedArray<byte>(512);
+        using var instructions = new MemoryStream(program);
+        byte[] buffer = ArrayPool<byte>.Shared.Rent(Sha1Batch.BlobBufferBytes);
+        try
+        {
+            MemoryStream input = basis;
+            ArraySegment<byte> payload = default;
+            ObjectId id = default;
+            // Consume only the small deltas. A partial batch must also
+            // pass verification before streaming can use the last version.
+            while (deltas.TryPeek(out var entry))
+            {
+                token.ThrowIfCancellationRequested();
+                long size = entry.End - entry.Start;
+                if (size <= 0 || size > 1024 || entry.Length > program.Length) break;
+                pack.Position = entry.Start;
+                var encoded = pack.Peek((int)size);
+                if (!SmallInflater.CanDecode(encoded)) break;
+                instructions.Position = 0;
+                instructions.SetLength(entry.Length);
+                if (!SmallInflater.TryDecode(encoded, program.AsSpan(0, (int)entry.Length))) break;
+                using var delta = new PackDeltaStream(input, instructions, entry.Length, token);
+                if (delta.Length > Sha1Batch.BlobLimit) break;
+                id = entry.Id;
+                payload = hashes.AddBlob(id, delta, buffer);
+                deltas.Pop();
+                if (deltas.Count == 0) break;
+                input = new MemoryStream(buffer, payload.Offset, payload.Count, writable: false);
+            }
+            if (payload.Array is null) return null;
+            hashes.Flush(buffer.AsSpan(0, Sha1Batch.BlobBufferBytes));
+            return GitObject.CopyVerified(id, GitObjectKind.Blob, payload.AsSpan());
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
     }
 
     private static GitObject Extract(PackReader pack, Entry entry, GitObjectKind kind, Stream? basis,
