@@ -96,13 +96,71 @@ internal ref struct CommitBatch
             if (_count == Width) Flush(buffer);
         }
 
+        private static Vector128<byte> ReverseBytes =>
+            Vector128.Create((byte)3, 2, 1, 0, 7, 6, 5, 4, 11, 10, 9, 8, 15, 14, 13, 12);
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static void Transpose512(ReadOnlySpan<Words> blocks, int block, Span<Words> words)
+        {
+            int stride = blocks.Length / Width;
+            var swap = ReverseBytes;
+            var mask = Vector512.Create(Vector256.Create(swap, swap), Vector256.Create(swap, swap));
+
+            // Each 128-bit lane now holds four consecutive words of a
+            // message. Transpose the four messages within each lane.
+            TransposeFour(blocks, block, stride, out var w0, out var w1, out var w2, out var w3);
+            TransposeFour(blocks, block + 4 * stride, stride, out var w4, out var w5, out var w6, out var w7);
+            TransposeFour(blocks, block + 8 * stride, stride, out var w8, out var w9, out var w10, out var w11);
+            TransposeFour(blocks, block + 12 * stride, stride, out var w12, out var w13, out var w14, out var w15);
+
+            // Combine the same word from each group of four messages.
+            StoreFour(words, 0, w0, w4, w8, w12, mask);
+            StoreFour(words, 1, w1, w5, w9, w13, mask);
+            StoreFour(words, 2, w2, w6, w10, w14, mask);
+            StoreFour(words, 3, w3, w7, w11, w15, mask);
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            static void TransposeFour(ReadOnlySpan<Words> blocks, int i, int stride,
+                out Words q0, out Words q1, out Words q2, out Words q3)
+            {
+                var a = blocks[i];
+                var b = blocks[i + stride];
+                var c = blocks[i + 2 * stride];
+                var d = blocks[i + 3 * stride];
+                var abLow = Avx512F.UnpackLow(a, b).AsUInt64();
+                var cdLow = Avx512F.UnpackLow(c, d).AsUInt64();
+                var abHigh = Avx512F.UnpackHigh(a, b).AsUInt64();
+                var cdHigh = Avx512F.UnpackHigh(c, d).AsUInt64();
+                q0 = Avx512F.UnpackLow(abLow, cdLow).AsUInt32();
+                q1 = Avx512F.UnpackHigh(abLow, cdLow).AsUInt32();
+                q2 = Avx512F.UnpackLow(abHigh, cdHigh).AsUInt32();
+                q3 = Avx512F.UnpackHigh(abHigh, cdHigh).AsUInt32();
+            }
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            static void StoreFour(Span<Words> words, int i, Words a, Words b, Words c, Words d, Vector512<byte> mask)
+            {
+                // Select lanes 0 and 2 or 1 and 3 from each input, then
+                // repeat to isolate a single word across all 16 messages.
+                const byte even = 0x88, odd = 0xdd;
+                var abEven = Avx512F.Shuffle4x128(a, b, even);
+                var cdEven = Avx512F.Shuffle4x128(c, d, even);
+                var abOdd = Avx512F.Shuffle4x128(a, b, odd);
+                var cdOdd = Avx512F.Shuffle4x128(c, d, odd);
+                words[i] = Avx512BW.Shuffle(Avx512F.Shuffle4x128(abEven, cdEven, even).AsByte(), mask).AsUInt32();
+                words[i + 4] = Avx512BW.Shuffle(Avx512F.Shuffle4x128(abOdd, cdOdd, even).AsByte(), mask).AsUInt32();
+                words[i + 8] = Avx512BW.Shuffle(Avx512F.Shuffle4x128(abEven, cdEven, odd).AsByte(), mask).AsUInt32();
+                words[i + 12] = Avx512BW.Shuffle(Avx512F.Shuffle4x128(abOdd, cdOdd, odd).AsByte(), mask).AsUInt32();
+            }
+        }
+
         private static void Transpose(ReadOnlySpan<Vector128<uint>> input, int offset, Span<Words> words)
         {
             // Transpose a four-by-four tile at a time. Interleave pairs
             // of 32-bit words, then pairs of 64-bit halves to collect
             // one big-endian word from each of four messages.
             int step = input.Length / Width;
-            var swap = Vector128.Create((byte)3, 2, 1, 0, 7, 6, 5, 4, 11, 10, 9, 8, 15, 14, 13, 12);
+            var swap = ReverseBytes;
             var rows = MemoryMarshal.Cast<Words, Vector128<uint>>(words);
             for (int group = 0; group < 4; group++)
             for (int i = 0; i < 4; i++)
@@ -136,7 +194,10 @@ internal ref struct CommitBatch
             var input = MemoryMarshal.Cast<byte, Vector128<uint>>(buffer);
             for (int offset = 0; offset < _max; offset += 64)
             {
-                Transpose(input, offset, words);
+                if (Avx512BW.IsSupported)
+                    Transpose512(MemoryMarshal.Cast<byte, Words>(buffer), offset / 64, words);
+                else
+                    Transpose(input, offset, words);
 
                 Words a = h0, b = h1, c = h2, d = h3, e = h4;
                 for (int i = 0; i < 16; i++) Round(words[i], (b & c) | (~b & d), 0x5a827999);
@@ -150,7 +211,7 @@ internal ref struct CommitBatch
                 [MethodImpl(MethodImplOptions.AggressiveInlining)]
                 static Words Expand(Span<Words> values, int i)
                 {
-                    var x = values[(i - 3) & 15] ^ values[(i - 8) & 15] ^ values[(i - 14) & 15] ^ values[i & 15];
+                    var x = (values[(i - 3) & 15] ^ values[(i - 8) & 15]) ^ (values[(i - 14) & 15] ^ values[i & 15]);
                     Words next = Avx512F.IsSupported ? Avx512F.RotateLeft(x, 1) : (x << 1) | (x >> 31);
                     values[i & 15] = next;
                     return next;
@@ -174,7 +235,8 @@ internal ref struct CommitBatch
                 void Round(Words word, Words f, uint k)
                 {
                     Words rotated = Avx512F.IsSupported ? Avx512F.RotateLeft(a, 5) : (a << 5) | (a >> 27);
-                    Words next = rotated + f + (e + word + Vector512.Create(k));
+                    // Add the previous round's result last to shorten the dependency chain.
+                    Words next = rotated + (f + (e + (word + Vector512.Create(k))));
                     e = d;
                     d = c;
                     c = Avx512F.IsSupported ? Avx512F.RotateLeft(b, 30) : (b << 30) | (b >> 2);

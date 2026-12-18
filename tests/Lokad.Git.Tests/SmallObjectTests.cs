@@ -83,6 +83,39 @@ public sealed class SmallObjectTests
     }
 
     [Fact]
+    public void CommitBatchDetectsCorruptionInEveryWordOfEachLane()
+    {
+        var random = new Random(7531);
+        var messages = new byte[16][];
+        var ids = new ObjectId[16];
+        for (int i = 0; i < messages.Length; i++)
+        {
+            messages[i] = new byte[200];
+            random.NextBytes(messages[i]);
+            ids[i] = CommitId(messages[i]);
+        }
+
+        // The second 64-byte block is entirely payload in every lane.
+        int start = 64 - "commit 200\0"u8.Length;
+        for (int lane = 0; lane < messages.Length; lane++)
+        for (int word = 0; word < 16; word++)
+        {
+            int offset = start + word * 4 + lane % 4;
+            messages[lane][offset] ^= 1;
+            Assert.Throws<InvalidDataException>(Check);
+            messages[lane][offset] ^= 1;
+        }
+        Check();
+
+        void Check()
+        {
+            using var batch = new CommitBatch();
+            for (int i = 0; i < messages.Length; i++) batch.Add(ids[i], messages[i]);
+            batch.Flush();
+        }
+    }
+
+    [Fact]
     public void PartialCommitBatchesIgnoreUnusedLanesFromEarlierCommits()
     {
         using var batch = new CommitBatch();
