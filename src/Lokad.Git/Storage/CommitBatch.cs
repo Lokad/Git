@@ -44,15 +44,18 @@ internal ref struct CommitBatch
         else if (payload.Length <= TinyStride - 20)
             _tiny.Add(id, payload, _buffer);
         else
-        {
-            _large ??= ArrayPool<byte>.Shared.Rent(Width * (ShortStride + MediumStride + LongStride));
-            if (payload.Length <= ShortStride - 20)
-                _short.Add(id, payload, ShortBuffer);
-            else if (payload.Length <= MediumStride - 21)
-                _medium.Add(id, payload, MediumBuffer);
-            else
-                _long.Add(id, payload, LongBuffer);
-        }
+            AddLarge(id, payload);
+    }
+
+    private void AddLarge(ObjectId id, scoped ReadOnlySpan<byte> payload)
+    {
+        _large ??= ArrayPool<byte>.Shared.Rent(Width * (ShortStride + MediumStride + LongStride));
+        if (payload.Length <= ShortStride - 20)
+            _short.Add(id, payload, ShortBuffer);
+        else if (payload.Length <= MediumStride - 21)
+            _medium.Add(id, payload, MediumBuffer);
+        else
+            _long.Add(id, payload, LongBuffer);
     }
 
     internal void Flush()
@@ -79,17 +82,37 @@ internal ref struct CommitBatch
         private Column _a, _b, _c, _d, _e, _ends;
         private int _count, _max;
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal void Add(ObjectId id, ReadOnlySpan<byte> payload, Span<byte> buffer)
         {
             int stride = buffer.Length / Width;
             Span<byte> bytes = buffer.Slice(_count * stride, stride);
-            int start = GitObject.WriteHeader(bytes, GitObjectKind.Commit, payload.Length);
+            // Most batched commits have a three-digit payload length.
+            // Their canonical header always occupies eleven bytes.
+            int start;
+            if (payload.Length is >= 100 and < 1000)
+            {
+                "commit "u8.CopyTo(bytes);
+                uint n = (uint)payload.Length;
+                bytes[7] = (byte)('0' + n / 100);
+                bytes[8] = (byte)('0' + n / 10 % 10);
+                bytes[9] = (byte)('0' + n % 10);
+                bytes[10] = 0;
+                start = 11;
+            }
+            else start = GitObject.WriteHeader(bytes, GitObjectKind.Commit, payload.Length);
             int length = start + payload.Length;
             int end = (length + 9 + 63) & ~63;
+
+            // At most 63 zero bytes separate the marker from the bit
+            // length. Clear a fixed block before copying the payload
+            // over the start of it. A one-block message shares that
+            // space with the header, so clear only its padding.
+            if (end == 64) bytes[(length + 1)..56].Clear();
+            else bytes.Slice(end - 72, 64).Clear();
             payload.CopyTo(bytes[start..]);
             bytes[length] = 0x80;
-            bytes[(length + 1)..(end - 4)].Clear();
-            BinaryPrimitives.WriteUInt32BigEndian(bytes[(end - 4)..], (uint)length * 8);
+            BinaryPrimitives.WriteUInt64BigEndian(bytes[(end - 8)..], (ulong)length * 8);
             id.GetSha1Words(out _a[_count], out _b[_count], out _c[_count], out _d[_count], out _e[_count]);
             _ends[_count++] = (uint)end;
             _max = Math.Max(end, _max);

@@ -116,6 +116,29 @@ public sealed class SmallObjectTests
     }
 
     [Fact]
+    public void ReusedCommitLanesClearTheLongestPadding()
+    {
+        using var batch = new CommitBatch();
+        // Fill each group to capacity, then put the padding marker
+        // at byte 55 or 56 of a block in each reused lane. At 56 the
+        // length field needs another block, so stale bytes can change
+        // the digest even beyond the block containing the payload.
+        foreach (var (capacity, start) in new[] { (300, 45), (492, 364), (1003, 556), (2283, 1067) })
+        {
+            var dirty = new byte[capacity];
+            Array.Fill(dirty, (byte)0xff);
+            var id = CommitId(dirty);
+            for (int i = 0; i < 16; i++) batch.Add(id, dirty);
+            for (int i = 0; i < 16; i++)
+            {
+                var message = new byte[start + i % 2];
+                batch.Add(CommitId(message), message);
+            }
+        }
+        batch.Flush();
+    }
+
+    [Fact]
     public void PartialCommitBatchesIgnoreUnusedLanesFromEarlierCommits()
     {
         using var batch = new CommitBatch();
