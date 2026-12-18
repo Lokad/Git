@@ -29,6 +29,53 @@ public sealed class LooseObjectTests : IDisposable
     }
 
     [Theory]
+    [InlineData(GitObjectFormat.Sha1)]
+    [InlineData(GitObjectFormat.Sha256)]
+    public void HeaderIdsRequireAFullNonzeroHexDigest(GitObjectFormat format)
+    {
+        void Reject(byte[] data)
+        {
+            Assert.Throws<InvalidDataException>(() => ObjectId.ValidateHeader(data, format));
+            Assert.Throws<InvalidDataException>(() => ObjectId.FromHeader(data, format));
+        }
+
+        void Accept(byte[] data)
+        {
+            ObjectId.ValidateHeader(data, format);
+            Assert.Equal(new ObjectId(Convert.FromHexString(data)), ObjectId.FromHeader(data, format));
+        }
+
+        int width = 2 * format.ByteLength();
+        var text = Encoding.ASCII.GetBytes(new string('0', width));
+        Reject(text);
+        for (int i = 0; i < width; i++)
+        {
+            text[i] = (byte)(i % 2 == 0 ? 'F' : 'b');
+            Accept(text);
+            text[i] = (byte)'0';
+        }
+
+        // Include valid digits outside the bad byte to exercise the
+        // invalid-digit check independently of the all-zero check.
+        for (int i = 0; i < width; i++)
+            text[i] = "0123456789AbCdEf"u8[i % 16];
+        Accept(text);
+        Reject(text[..^1]);
+        Reject([.. text, (byte)'7']);
+        for (int x = 0; x <= byte.MaxValue; x++)
+        {
+            int i = x % width;
+            byte saved = text[i];
+            text[i] = (byte)x;
+            if (char.IsAsciiHexDigit((char)x))
+                Accept(text);
+            else
+                Reject(text);
+            text[i] = saved;
+        }
+    }
+
+    [Theory]
     [InlineData("blob 01\0x")]
     [InlineData("blob +1\0x")]
     [InlineData("blob -1\0x")]

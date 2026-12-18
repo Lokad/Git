@@ -1,5 +1,8 @@
 using System.Buffers;
 using System.Buffers.Binary;
+using System.Runtime.CompilerServices;
+using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.X86;
 using System.Security.Cryptography;
 
 namespace Lokad.Git;
@@ -97,6 +100,12 @@ public readonly struct ObjectId : IEquatable<ObjectId>
 
     internal static void ValidateHeader(ReadOnlySpan<byte> text, GitObjectFormat format)
     {
+        if (Avx2.IsSupported)
+        {
+            ReadHeaderDigits(text, format, out _, out _);
+            return;
+        }
+
         if (text.Length != format.ByteLength() * 2 || text.ContainsAnyExcept(HexDigits) ||
             !text.ContainsAnyExcept((byte)'0'))
             throw new InvalidDataException("Invalid object ID in Git header.");
@@ -104,12 +113,71 @@ public readonly struct ObjectId : IEquatable<ObjectId>
 
     internal static ObjectId FromHeader(ReadOnlySpan<byte> text, GitObjectFormat format)
     {
+        if (Avx2.IsSupported)
+        {
+            ReadHeaderDigits(text, format, out var first, out var last);
+            return new ObjectId(format, HeaderWords(first), HeaderWords(last));
+        }
+
         Span<byte> bytes = stackalloc byte[32];
         if (text.Length != format.ByteLength() * 2 ||
             Convert.FromHexString(text, bytes, out _, out int written) != OperationStatus.Done ||
             !bytes[..written].ContainsAnyExcept((byte)0))
             throw new InvalidDataException("Invalid object ID in Git header.");
         return new ObjectId(bytes[..written]);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void ReadHeaderDigits(ReadOnlySpan<byte> text, GitObjectFormat format,
+        out Vector256<byte> first, out Vector256<byte> last)
+    {
+        if (text.Length != format.ByteLength() * 2)
+            throw new InvalidDataException("Invalid object ID in Git header.");
+
+        // Two 32-byte loads cover either width. SHA-1 overlaps by 24
+        // digits. The overlap affects neither validity nor the zero check.
+        first = HexDigitsOrInvalid(Vector256.Create(text));
+        last = HexDigitsOrInvalid(Vector256.Create(text[^32..]));
+        var high = Vector256.Max(first, last);
+        if (Vector256.GreaterThanAny(high, Vector256.Create((byte)15)) || high == Vector256<byte>.Zero)
+            throw new InvalidDataException("Invalid object ID in Git header.");
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector256<byte> HexDigitsOrInvalid(Vector256<byte> input)
+    {
+        // Map non-digits to 255 so ':' through '?' cannot pass as 10..15.
+        // Case-folded letters map to 10..15. Saturation keeps values
+        // below 'a' from wrapping back into the valid range.
+        var digit = input - Vector256.Create((byte)'0');
+        digit |= Vector256.GreaterThan(digit, Vector256.Create((byte)9));
+        var letter = (input | Vector256.Create((byte)0x20)) - Vector256.Create((byte)'a');
+        return Vector256.Min(digit, Avx2.AddSaturate(letter, Vector256.Create((byte)10)));
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector256<ulong> HeaderWords(Vector256<byte> digits)
+    {
+        // Each pair becomes 16 * high + low in a short. Reverse the eight
+        // low bytes in each 128-bit lane to get big-endian words at
+        // indices 0 and 2. The other two words are unused.
+        var pairs = Avx2.MultiplyAddAdjacent(digits, Vector256.Create((short)0x0110).AsSByte());
+        var reverse = Vector128.Create((byte)14, 12, 10, 8, 6, 4, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+        return Avx2.Shuffle(pairs.AsByte(), Vector256.Create(reverse, reverse)).AsUInt64();
+    }
+
+    private ObjectId(GitObjectFormat format, Vector256<ulong> first, Vector256<ulong> last)
+    {
+        Format = format;
+        _a = first[0];
+        _b = first[2];
+        if (format == GitObjectFormat.Sha1)
+            _c = (uint)last[2]; // Only the final four bytes follow the overlap.
+        else
+        {
+            _c = last[0];
+            _d = last[2];
+        }
     }
 
     /// <summary>The full lowercase hexadecimal name.</summary>
