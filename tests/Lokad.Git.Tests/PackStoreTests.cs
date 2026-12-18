@@ -31,15 +31,18 @@ public sealed class PackStoreTests : IDisposable
         cache.Remember("large", large);
         cache.RememberLocation(ids[0], "large");
         cache.Remember("small", small);
-        Assert.Null(cache.Candidate(ids[0], default)); // No hints before pressure.
+        Assert.Null(cache.Candidate(ids[0], default).Path); // No hints before pressure.
 
         cache.Remember("large", large);
         foreach (var id in ids) cache.RememberLocation(id, "large");
         cache.Remember("small", small);
-        Assert.InRange(ids.Count(id => cache.Candidate(id, default) != null), 1, 64);
-        Assert.Equal("large", cache.Candidate(ids[^1], default));
+        Assert.InRange(ids.Count(id => cache.Candidate(id, default).Path != null), 1, 64);
+        var hint = cache.Candidate(ids[^1], default);
+        Assert.Equal("large", hint.Path);
+        Assert.Null(hint.Index);
+        Assert.Equal(-1, hint.Offset);
         cache.Forget("large");
-        Assert.All(ids, id => Assert.Null(cache.Candidate(id, default)));
+        Assert.All(ids, id => Assert.Null(cache.Candidate(id, default).Path));
     }
 
     [Fact]
@@ -63,7 +66,7 @@ public sealed class PackStoreTests : IDisposable
         cache.Remember("b", b);
         cache.Remember("c", c);
         var first = ObjectId.Parse(PackFixture.Blob(BitConverter.GetBytes(0)).Id);
-        Assert.Equal("a", cache.Candidate(first, default));
+        Assert.Equal(("a", a, a.FindOffset(first)), cache.Candidate(first, default));
         Assert.Same(b, cache.Find("b"));
         cache.Remember("d", d);
         Assert.Null(cache.Find("b"));
@@ -87,7 +90,7 @@ public sealed class PackStoreTests : IDisposable
         Assert.Null(cache.Find("b"));
         Assert.Same(d, cache.Find("scan-9"));
         cache.Forget("a");
-        Assert.Null(cache.Candidate(first, default));
+        Assert.Null(cache.Candidate(first, default).Path);
     }
 
     [Theory]
@@ -1055,7 +1058,7 @@ public sealed class PackStoreTests : IDisposable
         Verify(store, hot, second.Data);
         Verify(store, cold, first.Data);
         Assert.Null(cache.Find(index));
-        Assert.Equal(index, cache.Candidate(hot, default));
+        Assert.Equal(index, cache.Candidate(hot, default).Path);
         Assert.Throws<OperationCanceledException>(() => store.TryRead(hot, new CancellationToken(true)));
         Verify(store, hot, second.Data);
         Verify(store, cold, first.Data);
@@ -1086,15 +1089,51 @@ public sealed class PackStoreTests : IDisposable
     }
 
     [Theory]
-    [InlineData(false, 2048)]
-    [InlineData(true, 8192)]
-    public void RepeatedWholeBlobReadsCheckTheEntryAndReturnPrivateCopies(bool sha256, int length)
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ConcurrentRawReadsRefreshIndexPathsAfterARepack(bool sha256)
+    {
+        var row = PackFixture.Blob("contents"u8.ToArray(), sha256);
+        var other = PackFixture.Blob("second"u8.ToArray(), sha256);
+        var id = ObjectId.Parse(row.Id);
+        var format = sha256 ? GitObjectFormat.Sha256 : GitObjectFormat.Sha1;
+        var store = new PackStore(_objects.FullName, format, fullVerification: false);
+        var path = PackFixture.Write(Packs, sha256, [row]);
+        var index = Path.ChangeExtension(path, ".idx");
+        Verify(store, id, row.Data);
+        Parallel.For(0, 64, _ => Verify(store, id, row.Data));
+
+        // Reuse the path with a different layout. A previous offset
+        // belongs only to the index from which it was obtained.
+        var replacement = PackFixture.Write(Packs, sha256, [other, row]);
+        File.Move(replacement, path, true);
+        File.Move(Path.ChangeExtension(replacement, ".idx"), index, true);
+        Parallel.For(0, 64, i =>
+        {
+            if ((i & 1) == 0) Verify(store, id, row.Data);
+            else Verify(store, ObjectId.Parse(other.Id), other.Data);
+        });
+
+        byte[] bytes = File.ReadAllBytes(index);
+        bytes[^1] ^= 1;
+        File.WriteAllBytes(index, bytes);
+        File.SetLastWriteTimeUtc(index, DateTime.UtcNow.AddMinutes(-2));
+        Assert.Throws<InvalidDataException>(() => store.TryRead(id, default));
+    }
+
+    [Theory]
+    [InlineData(false, 2048, false)]
+    [InlineData(false, 2048, true)]
+    [InlineData(true, 8192, false)]
+    [InlineData(true, 8192, true)]
+    public void RepeatedWholeBlobReadsCheckTheEntryAndReturnPrivateCopies(bool sha256, int length, bool strict)
     {
         var bytes = new byte[length];
         new Random(217).NextBytes(bytes);
         var row = PackFixture.Blob(bytes, sha256);
         string pack = PackFixture.Write(Packs, sha256, [row]);
-        var store = new PackStore(_objects.FullName, sha256 ? GitObjectFormat.Sha256 : GitObjectFormat.Sha1);
+        var store = new PackStore(_objects.FullName, sha256 ? GitObjectFormat.Sha256 : GitObjectFormat.Sha1,
+            fullVerification: strict);
         var id = ObjectId.Parse(row.Id);
         for (int i = 0; i < 4; i++)
         {
@@ -1123,13 +1162,19 @@ public sealed class PackStoreTests : IDisposable
     }
 
     [Theory]
-    [InlineData(false, false, false)]
-    [InlineData(false, true, false)]
-    [InlineData(true, false, false)]
-    [InlineData(true, true, false)]
-    [InlineData(false, false, true)]
-    [InlineData(true, true, true)]
-    public void RepeatedDeltaReadsRequireEveryCurrentByteAndOwnTheirBuffers(bool sha256, bool forward, bool spill)
+    [InlineData(false, false, false, false)]
+    [InlineData(false, false, false, true)]
+    [InlineData(false, true, false, false)]
+    [InlineData(false, true, false, true)]
+    [InlineData(true, false, false, false)]
+    [InlineData(true, false, false, true)]
+    [InlineData(true, true, false, false)]
+    [InlineData(true, true, false, true)]
+    [InlineData(false, false, true, false)]
+    [InlineData(false, false, true, true)]
+    [InlineData(true, true, true, false)]
+    [InlineData(true, true, true, true)]
+    public void RepeatedDeltaReadsRequireEveryCurrentByteAndOwnTheirBuffers(bool sha256, bool forward, bool spill, bool strict)
     {
         // Keep the encoded range below 1 MiB even when the result spills.
         var source = new byte[spill ? Scratch.MemoryLimit + 1 : 65536];
@@ -1151,7 +1196,8 @@ public sealed class PackStoreTests : IDisposable
                 [128, 128, 4, 128, 128, 4, 0xb0, 255, 255, 1, rows[i].Data[^1]],
                 Convert.FromHexString(rows[i - 1].Id));
         });
-        var store = new PackStore(_objects.FullName, sha256 ? GitObjectFormat.Sha256 : GitObjectFormat.Sha1);
+        var store = new PackStore(_objects.FullName, sha256 ? GitObjectFormat.Sha256 : GitObjectFormat.Sha1,
+            fullVerification: strict);
         var id = ObjectId.Parse(rows[^1].Id);
         for (int i = 0; i < 4; i++)
         {
@@ -1238,15 +1284,19 @@ public sealed class PackStoreTests : IDisposable
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void WarmIndexHitReopensStorageAndFallsBackAfterRepacking(bool sha256)
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void WarmIndexHitReopensStorageAndFallsBackAfterRepacking(bool sha256, bool strict)
     {
         var row = PackFixture.Blob("contents"u8.ToArray(), sha256);
         var other = PackFixture.Blob("second"u8.ToArray(), sha256);
         var id = ObjectId.Parse(row.Id);
-        var store = new PackStore(_objects.FullName, sha256 ? GitObjectFormat.Sha256 : GitObjectFormat.Sha1);
+        var store = new PackStore(_objects.FullName, sha256 ? GitObjectFormat.Sha256 : GitObjectFormat.Sha1,
+            fullVerification: strict);
         string first = PackFixture.Write(Packs, sha256, [row]);
+        Verify(store, id, row.Data);
         Verify(store, id, row.Data);
         string replacement = PackFixture.Write(Packs, sha256, [other, row]);
         File.Delete(first);

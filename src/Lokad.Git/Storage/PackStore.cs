@@ -67,33 +67,47 @@ internal sealed partial class PackStore(string objectsDirectory, GitObjectFormat
         }
         // Prefer a known packed copy. A stale hint must not hide an
         // object that has since been unpacked or moved to another pack.
-        var candidate = _indexes.Candidate(id, cancellationToken);
+        var (candidate, known, offset) = _indexes.Candidate(id, cancellationToken);
         if (candidate == null && loose?.TryRead(id, cancellationToken) is { } value) return value;
-        foreach (var (index, pack, offset) in OpenPacks(id, cancellationToken, candidate))
+        try
         {
-            try
+            if (!fullVerification && known != null)
             {
-                if (_delta is { } range && range.Id == id && range.Length == pack.Length &&
-                    range.Index.TryGetTarget(out var prior) && prior == index)
+                cancellationToken.ThrowIfCancellationRequested();
+                using var file = OpenCurrent(candidate!, known);
+                if (file != null)
                 {
-                    if (range.Encoded is null)
-                        return Capture(range, index, pack, offset, cancellationToken);
-                    if (pack.Matches(range.Start, range.Encoded, cancellationToken))
-                    {
-                        if (range.SpillLength == 0) return GitObject.CopyVerified(id, range.Kind, range.Payload!);
-                        using var data = new MemoryStream(range.Payload!, writable: false);
-                        using var decoded = new BrotliStream(data, CompressionMode.Decompress);
-                        return GitObject.ReadVerified(id, range.Kind, range.SpillLength, decoded, cancellationToken);
-                    }
+                    using var pack = new PackReader(file, RandomAccess.GetLength(file));
+                    known.ValidatePack(pack);
+                    return ReadRaw(known, pack, offset, id, cancellationToken);
                 }
-                return Read(index, pack, offset, cancellationToken, standalone: true);
             }
-            catch (EndOfStreamException error)
-            {
-                throw new InvalidDataException("Truncated pack entry.", error);
-            }
+            foreach (var found in OpenPacks(id, cancellationToken, candidate))
+                return ReadRaw(found.Index, found.Pack, found.Offset, id, cancellationToken);
+        }
+        catch (EndOfStreamException error)
+        {
+            throw new InvalidDataException("Truncated pack entry.", error);
         }
         return candidate == null ? null : loose?.TryRead(id, cancellationToken);
+    }
+
+    private GitObject ReadRaw(PackIndex index, PackReader pack, long offset, ObjectId id, CancellationToken token)
+    {
+        if (_delta is { } range && range.Id == id && range.Length == pack.Length &&
+            range.Index.TryGetTarget(out var prior) && prior == index)
+        {
+            if (range.Encoded is null)
+                return Capture(range, index, pack, offset, token);
+            if (pack.Matches(range.Start, range.Encoded, token))
+            {
+                if (range.SpillLength == 0) return GitObject.CopyVerified(id, range.Kind, range.Payload!);
+                using var data = new MemoryStream(range.Payload!, writable: false);
+                using var decoded = new BrotliStream(data, CompressionMode.Decompress);
+                return GitObject.ReadVerified(id, range.Kind, range.SpillLength, decoded, token);
+            }
+        }
+        return Read(index, pack, offset, token, standalone: true);
     }
 
     // On the second raw read, verify the entire chain from the exact bytes
@@ -298,7 +312,7 @@ internal sealed partial class PackStore(string objectsDirectory, GitObjectFormat
                 if (_probe?.TryRead(id, this, token) is { } commit) return commit;
                 ClosePack();
             }
-            _active = store.OpenPacks(id, token, store._indexes.Candidate(id, token), retainSnapshot).GetEnumerator();
+            _active = store.OpenPacks(id, token, store._indexes.Candidate(id, token).Path, retainSnapshot).GetEnumerator();
             if (_active.MoveNext()) return Read(_active.Current.Offset, token);
             ClosePack();
             return null;
@@ -496,14 +510,37 @@ internal sealed partial class PackStore(string objectsDirectory, GitObjectFormat
         catch (DirectoryNotFoundException) { return null; }
     }
 
+    private static bool Current(FileInfo file, PackIndex index) =>
+        file.Exists && (file.Attributes & FileAttributes.ReparsePoint) == 0 &&
+        index.IndexLength == file.Length && index.LastWriteTimeUtc == file.LastWriteTimeUtc;
+
     private PackIndex? CurrentIndex(string path)
     {
         var cached = _indexes.Find(path);
-        if (cached == null) return null;
-        var file = new FileInfo(path);
-        return file.Exists && (file.Attributes & FileAttributes.ReparsePoint) == 0 &&
-            cached.IndexLength == file.Length && cached.LastWriteTimeUtc == file.LastWriteTimeUtc
-            ? cached : null;
+        return cached != null && Current(new FileInfo(path), cached) ? cached : null;
+    }
+
+    // Only retain paths. Never hold an index past eviction or share
+    // mutable FileInfo state between simultaneous reads.
+    private sealed class PackPaths(string path)
+    {
+        internal readonly string Name = path;
+        internal readonly FileInfo Index = new(path);
+        internal readonly string Pack = Path.ChangeExtension(path, ".pack");
+    }
+
+    private PackPaths?[]? _paths;
+
+    private SafeFileHandle? OpenCurrent(string path, PackIndex index)
+    {
+        var entries = _paths ??= new PackPaths?[64];
+        ref var slot = ref entries[index.GetHashCode() & 63];
+        var paths = Interlocked.Exchange(ref slot, null);
+        if (paths == null || paths.Name != path) paths = new PackPaths(path);
+        paths.Index.Refresh();
+        bool current = Current(paths.Index, index);
+        Volatile.Write(ref slot, paths);
+        return current ? TryOpen(paths.Pack) : null;
     }
 
     private PackIndex? GetIndex(string path, CancellationToken token)

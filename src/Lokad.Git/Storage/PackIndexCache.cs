@@ -25,19 +25,22 @@ internal sealed class PackIndexCache(long capacity)
             return _entries.TryGetValue(path, out var node) ? node.Value.Index : null;
     }
 
-    // Only suggest a path. The caller must check the index and reopen the pack.
-    internal string? Candidate(ObjectId id, CancellationToken token)
+    // A hit supplies the offset in the exact index that matched. The
+    // caller must still check the index and reopen the pack. An eviction
+    // hint supplies just the path.
+    internal (string? Path, PackIndex? Index, long Offset) Candidate(ObjectId id, CancellationToken token)
     {
+        long offset = -1;
         lock (_gate)
         {
             var node = Match(_reused) ?? Match(_scanned);
             if (node == null)
             {
                 if (_locations != null && _locations.TryGetValue(id, out string? path) && !_entries.ContainsKey(path))
-                    return path;
-                return null;
+                    return (path, null, -1);
+                return (null, null, -1);
             }
-            if (node == _reused.First) return node.Value.Path;
+            if (node == _reused.First) return (node.Value.Path, node.Value.Index, offset);
             if (node.List == _scanned) _protected += node.Value.Index.Size;
             node.List!.Remove(node);
             _reused.AddFirst(node);
@@ -50,7 +53,7 @@ internal sealed class PackIndexCache(long capacity)
                 _reused.RemoveLast();
                 _scanned.AddFirst(old);
             }
-            return node.Value.Path;
+            return (node.Value.Path, node.Value.Index, offset);
         }
 
         LinkedListNode<(string Path, PackIndex Index)>? Match(LinkedList<(string Path, PackIndex Index)> entries)
@@ -58,7 +61,8 @@ internal sealed class PackIndexCache(long capacity)
             for (var node = entries.First; node != null; node = node.Next)
             {
                 token.ThrowIfCancellationRequested();
-                if (node.Value.Index.FindOffset(id) >= 0) return node;
+                offset = node.Value.Index.FindOffset(id);
+                if (offset >= 0) return node;
             }
             return null;
         }
