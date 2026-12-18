@@ -109,6 +109,74 @@ public sealed class SmallInflaterTests
             Assert.False(SmallInflater.TryDecode(input.AsSpan(0, n), actual));
     }
 
+    [Fact]
+    public void DynamicLengthRepeatCrossesFromLiteralsToDistances()
+    {
+        // The first nonzero literal length immediately follows the last
+        // advertised header field. Its bits must not extend the alphabet.
+        int[] order = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15];
+        for (int fields = 12; fields <= 19; fields++)
+        foreach (int distances in new[] { 16, 30 })
+        {
+            byte[] data = new byte[64];
+            data[0] = 0x78;
+            data[1] = 1;
+            int bit = 16;
+            void Bits(int value, int count)
+            {
+                for (int i = 0; i < count; i++, bit++)
+                    data[bit >> 3] |= (byte)(((value >> i) & 1) << (bit & 7));
+            }
+
+            Bits(5, 3);
+            Bits(1, 5); // 258 literal and length symbols
+            Bits(distances - 1, 5);
+            Bits(fields - 4, 4);
+            for (int i = 0; i < fields; i++)
+                Bits(order[i] is 0 or 4 or 16 or 18 ? 2 : 0, 3);
+
+            // Four-bit codes for literals 0..11 and 254..257. Repeat
+            // the length of 254 six times, covering distances 0..2.
+            void Four() => Bits(2, 2);
+            void RepeatSix() { Bits(1, 2); Bits(3, 2); }
+            void Zeros(int count) { Bits(3, 2); Bits(count - 11, 7); }
+            for (int i = 0; i < 12; i++) Four();
+            Zeros(138);
+            Zeros(104);
+            Four();
+            RepeatSix();
+            if (distances == 30) Zeros(14);
+            Four();
+            RepeatSix();
+            RepeatSix();
+
+            // Three literals, a length-three match at distance one and end.
+            foreach (int code in new[] { 0, 8, 4, 15, 0, 7 }) Bits(code, 4);
+            byte[] expected = [0, 1, 2, 2, 2, 2];
+            int end = (bit + 7) / 8;
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(data.AsSpan(end), Checksum(expected));
+            var input = data[..(end + 4)];
+            using var zlib = new ZLibStream(new MemoryStream(input), CompressionMode.Decompress);
+            byte[] actual = new byte[expected.Length];
+            zlib.ReadExactly(actual);
+            Assert.Equal(-1, zlib.ReadByte());
+            Assert.Equal(expected, actual);
+            Array.Fill(actual, (byte)0xee);
+            Assert.True(SmallInflater.TryDecode(input, actual));
+            Assert.Equal(expected, actual);
+            for (int n = 0; n < input.Length; n++)
+                Assert.False(SmallInflater.TryDecode(input.AsSpan(0, n), actual));
+
+            // An extra code in the last field overfills the tree.
+            if (fields == 19)
+            {
+                int last = 33 + 3 * (fields - 1);
+                input[last / 8] |= (byte)(1 << (last % 8));
+                Assert.False(SmallInflater.TryDecode(input, actual));
+            }
+        }
+    }
+
     [Theory]
     [InlineData(8, 4, true)]
     [InlineData(9, 5, true)]

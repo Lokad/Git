@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Numerics;
+using System.Runtime.CompilerServices;
 using System.Runtime.Intrinsics;
 
 namespace Lokad.Git;
@@ -48,18 +49,52 @@ internal static partial class SmallInflater
             {
                 var chunk = Vector512.Create(padded[i..]);
                 ulong matches = Vector512.Equals(chunk, target).ExtractMostSignificantBits();
-                if (next + BitOperations.PopCount(matches) > size) return false;
-                while (matches != 0)
-                {
-                    int slot = Reversed[next++] >> (MaxBits - bits);
-                    int symbol = i + BitOperations.TrailingZeroCount(matches);
-                    table[slot] = (ushort)((bits << 9) | symbol);
-                    matches &= matches - 1;
-                }
+                if (!Assign(table, bits, i, matches, ref next)) return false;
             }
         }
         // Reject incomplete trees before decoding any symbol.
         return next == table.Length;
+    }
+
+    // The code-length and distance alphabets have at most 19 and 30
+    // symbols. The caller pads each alphabet to one 32-byte vector.
+    // Return the size of the populated lookup table, or zero on failure.
+    private static int BuildSmall(ReadOnlySpan<byte> lengths, Span<ushort> table, int narrowBits)
+    {
+        int max = BitOperations.Log2((uint)table.Length);
+        var values = Vector256.Create(lengths);
+        if (Vector256.GreaterThanAny(values, Vector256.Create((byte)max))) return 0;
+        if (!Vector256.GreaterThanAny(values, Vector256.Create((byte)narrowBits)))
+        {
+            max = narrowBits;
+            table = table[..(1 << narrowBits)];
+        }
+        if (!Vector128.IsHardwareAccelerated) return BuildScalar(lengths, table) ? table.Length : 0;
+
+        int next = 0;
+        for (int bits = 1; bits <= max; bits++)
+        {
+            int size = 1 << bits;
+            next <<= 1;
+            if (next != 0) table[..(size / 2)].CopyTo(table[(size / 2)..]);
+            uint matches = Vector256.Equals(values, Vector256.Create((byte)bits)).ExtractMostSignificantBits();
+            if (!Assign(table, bits, 0, matches, ref next)) return 0;
+        }
+        return next == table.Length ? table.Length : 0;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool Assign(Span<ushort> table, int bits, int first, ulong matches, ref int next)
+    {
+        if (next + BitOperations.PopCount(matches) > (1 << bits)) return false;
+        while (matches != 0)
+        {
+            int slot = Reversed[next++] >> (MaxBits - bits);
+            int symbol = first + BitOperations.TrailingZeroCount(matches);
+            table[slot] = (ushort)((bits << 9) | symbol);
+            matches &= matches - 1;
+        }
+        return true;
     }
 
     private static bool BuildScalar(ReadOnlySpan<byte> lengths, Span<ushort> table)
@@ -115,15 +150,33 @@ internal static partial class SmallInflater
         int bit = 33;
         int end = (data.Length - 4) * 8;
         if (literalCount > 286 || distanceCount > 30 || bit + 3 * codeCount >= end) return false;
-        Span<byte> lengths = stackalloc byte[316];
-        lengths[..19].Clear();
-        for (int i = 0; i < codeCount; i++, bit += 3)
-            lengths[Order[i]] = (byte)(Peek(data, bit) & 7);
+        // Zero the unused lanes of both small alphabets. The distance
+        // alphabet starts immediately after the literal lengths.
+        Span<byte> lengths = stackalloc byte[320];
+        lengths[..32].Clear();
+        lengths.Slice(literalCount, 32).Clear();
+
+        // The 4 to 19 three-bit fields start one bit into byte four.
+        // On very short inputs, the end check above limits the fields
+        // to 32 bits. Mask unused entries in the 19-symbol alphabet.
+        ulong fields = data.Length >= 12
+            ? BinaryPrimitives.ReadUInt64LittleEndian(data[4..])
+            : BinaryPrimitives.ReadUInt32LittleEndian(data[4..]);
+        fields = (fields >> 1) & ((1UL << (3 * codeCount)) - 1);
+        bit += 3 * codeCount;
+        for (int i = 0; i < 19; i++)
+        {
+            lengths[Order[i]] = (byte)(fields & 7);
+            fields >>= 3;
+        }
+
         // A five-bit lookup suffices for many small alphabets. Keep
         // the seven-bit table available for the full DEFLATE range.
         Span<ushort> storage = stackalloc ushort[128];
-        var codeTable = lengths[..19].ContainsAnyExceptInRange((byte)0, (byte)5) ? storage : storage[..32];
-        if (!Build(lengths[..19], codeTable)) return false;
+        storage.Clear();
+        int codeSize = BuildSmall(lengths[..32], storage, 5);
+        if (codeSize == 0) return false;
+        var codeTable = storage[..codeSize];
         int size = literalCount + distanceCount;
         for (int pos = 0; pos < size;)
         {
@@ -166,14 +219,15 @@ internal static partial class SmallInflater
         // four-bit distances. Wider trees need more replicated entries.
         Span<ushort> allSymbols = stackalloc ushort[1 << MaxBits];
         Span<ushort> allDistances = stackalloc ushort[64];
-        var distLengths = lengths.Slice(literalCount, distanceCount);
-        var distances = distLengths.ContainsAnyExceptInRange((byte)0, (byte)4) ? allDistances : allDistances[..16];
+        allDistances.Clear();
+        int distanceSize = BuildSmall(lengths.Slice(literalCount, 32), allDistances, 4);
+        if (distanceSize == 0) return false;
+        var distances = allDistances[..distanceSize];
         var litLengths = lengths[..literalCount];
         int literalBits = !litLengths.ContainsAnyExceptInRange((byte)0, (byte)8) ? 8 :
             !litLengths.ContainsAnyExceptInRange((byte)0, (byte)9) ? 9 : MaxBits;
         var symbols = allSymbols[..(1 << literalBits)];
-        if (lengths[256] == 0 || !Build(litLengths, symbols) ||
-            !Build(distLengths, distances))
+        if (lengths[256] == 0 || !Build(litLengths, symbols))
             return false;
 
         int runLimit = 56 / literalBits;
