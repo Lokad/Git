@@ -30,6 +30,7 @@ internal sealed partial class RefStore
     {
         internal readonly RefName[] Candidates = new RefName[5];
         internal readonly FileInfo[] Loose = new FileInfo[4];
+        internal readonly FileInfo Remotes;
 
         internal ShortNames(string name, string[] roots) : base(name)
         {
@@ -38,6 +39,7 @@ internal sealed partial class RefStore
                 Candidates[i] = new RefName(Files.Prefixes[i] + name);
                 Loose[i] = new FileInfo(Path.Join(roots[i], name));
             }
+            Remotes = new FileInfo(roots[^1]);
             Candidates[^1] = new RefName(Candidates[^2].Value + "/HEAD");
         }
     }
@@ -222,7 +224,9 @@ internal sealed partial class RefStore
 
     // A pair must resolve both endpoints from the same packed-refs snapshot.
     // Loose references are probed before opening the table.
-    private sealed class Files(RefStore store, CancellationToken token = default)
+    // Keep this mutable state local to one operation. Copying it would
+    // let the two endpoints load different tables.
+    private struct Files(RefStore store, CancellationToken token = default)
     {
         private Dictionary<string, GitReference>? _packed;
         private Dictionary<string, string>? _loose;
@@ -347,11 +351,11 @@ internal sealed partial class RefStore
 
             // Probe each directory even on a hit to catch symlink replacements.
             var roots = store._directories ??= Directories();
-            int active = _activeRoots ??= CheckRoots(roots);
-            string? remote = null;
             var paths = OperatingSystem.IsLinux() && !name.Contains('/')
                 ? store.TakePaths(name) as ShortNames ?? new ShortNames(name, roots)
                 : null;
+            int active = _activeRoots ??= CheckRoots(roots, paths?.Remotes);
+            string? remote = null;
             for (int i = 0; i < roots.Length; i++)
             {
                 var full = paths?.Candidates[i] ?? new RefName(Prefixes[i] + name);
@@ -378,7 +382,7 @@ internal sealed partial class RefStore
             return paths;
         }
 
-        private int CheckRoots(string[] paths)
+        private int CheckRoots(string[] paths, FileInfo? remotes)
         {
             int active = 0;
             for (int i = 0; i < paths.Length; i++)
@@ -390,6 +394,11 @@ internal sealed partial class RefStore
                 if (OperatingSystem.IsLinux() && Prefixes[i] != "refs/remotes/")
                 {
                     CheckKnownDirectory(path);
+                }
+                else if (remotes is not null)
+                {
+                    remotes.Refresh();
+                    if (Attributes(remotes) is null) continue;
                 }
                 else if (Attributes(path) is null) continue;
                 active |= 1 << i;
@@ -578,9 +587,15 @@ internal sealed partial class RefStore
         private sealed record Snapshot(byte[] Bytes, Dictionary<string, GitReference> References, int SortedStart)
         {
             internal volatile Stamp? Stamp;
-            internal FileInfo? File;
+            internal SnapshotPaths? Paths;
             internal long Retry = Environment.TickCount64 + StampLifetime;
             internal int Lookups;
+        }
+
+        private sealed class SnapshotPaths(string path, string directory)
+        {
+            internal readonly FileInfo Table = new(path);
+            internal readonly DirectoryInfo Parent = new(directory);
         }
 
         private const int StampLifetime = 1000;
@@ -606,15 +621,18 @@ internal sealed partial class RefStore
                 cached.Stamp = null;
                 return false;
             }
-            // Refresh an exclusively borrowed FileInfo before testing stamps.
-            var file = Interlocked.Exchange(ref cached.File, null) ?? new FileInfo(path);
+            // Refresh both entries while we have exclusive use of them.
+            var paths = Interlocked.Exchange(ref cached.Paths, null) ?? new SnapshotPaths(path, directory);
+            var file = paths.Table;
             file.Refresh();
             if (!file.Exists || (file.Attributes & FileAttributes.ReparsePoint) != 0 ||
                 file.Length != cached.Bytes.Length) return false;
             var written = file.LastWriteTimeUtc;
             var created = file.CreationTimeUtc;
-            Volatile.Write(ref cached.File, file);
-            var parent = Directory.GetLastWriteTimeUtc(directory);
+            paths.Parent.Refresh();
+            if ((paths.Parent.Attributes & FileAttributes.ReparsePoint) != 0) return false;
+            var parent = paths.Parent.LastWriteTimeUtc;
+            Volatile.Write(ref cached.Paths, paths);
             if (stamp != null && stamp.Written == written && stamp.Created == created &&
                 stamp.DirectoryTime == parent) return true;
 

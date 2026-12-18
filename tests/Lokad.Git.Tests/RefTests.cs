@@ -429,15 +429,23 @@ public sealed class RefTests
     public void ResolvesRemoteSymbolicTargetsAndDetectsCycles()
     {
         using var repo = new ReaderFixture(false, true);
+        var refs = new RefStore(RepositoryLayout.Open(repo.DirectoryPath));
+        Assert.Null(refs.Resolve("origin"));
         var remote = Directory.CreateDirectory(Path.Combine(repo.DirectoryPath, "refs", "remotes", "origin")).FullName;
         File.WriteAllText(Path.Combine(remote, "HEAD"), "ref: refs/remotes/origin/main\n");
         File.WriteAllText(Path.Combine(remote, "main"), "ref: refs/heads/main\n");
-        var refs = new RefStore(RepositoryLayout.Open(repo.DirectoryPath));
         Assert.Equal(new GitReference("refs/remotes/origin/HEAD", ObjectId.Parse(repo.TipId),
             "refs/remotes/origin/main"), refs.Resolve("origin"));
         Assert.Equal(ObjectId.Parse(repo.TipId), refs.Resolve("origin/main")?.Id);
         File.WriteAllText(Path.Combine(remote, "main"), "ref: refs/remotes/origin/HEAD\n");
         Assert.Throws<InvalidDataException>(() => refs.Resolve("origin"));
+
+        var remotes = Path.GetDirectoryName(remote)!;
+        Directory.Move(remotes, remotes + "-old");
+        Assert.Null(refs.Resolve("origin"));
+        if (OperatingSystem.IsWindows()) return;
+        Directory.CreateSymbolicLink(remotes, remotes + "-old");
+        Assert.Throws<NotSupportedException>(() => refs.Resolve("origin"));
     }
 
     [Fact]
