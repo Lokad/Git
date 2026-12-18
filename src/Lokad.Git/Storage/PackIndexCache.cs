@@ -25,7 +25,7 @@ internal sealed class PackIndexCache(long capacity)
             return _entries.TryGetValue(path, out var node) ? node.Value.Index : null;
     }
 
-    // Only suggest a path. The caller must reopen both files before extraction.
+    // Only suggest a path. The caller must check the index and reopen the pack.
     internal string? Candidate(ObjectId id, CancellationToken token)
     {
         lock (_gate)

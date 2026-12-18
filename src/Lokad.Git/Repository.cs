@@ -26,7 +26,7 @@ public sealed partial class Repository
         if (File.Exists(Path.Combine(objects, "info", "alternates")))
             throw new NotSupportedException("Alternate object directories are unsupported.");
         _loose = new LooseStore(objects, Format);
-        _packs = new PackStore(objects, Format);
+        _packs = new PackStore(objects, Format, fullVerification: layout.FullVerification);
     }
 
     /// <summary>Discovers a repository from a directory or gitfile.</summary>
@@ -73,11 +73,10 @@ public sealed partial class Repository
     private GitObject ReadObject(ObjectId id, CancellationToken token, PackStore.Cursor? cursor)
     {
         CheckFormat(id);
-        // An active, verified pack can answer by exact ID without another
-        // filesystem probe. Independent raw reads always start with loose data.
-        return cursor?.TryReadCurrent(id, token) ?? _loose.TryRead(id, token) ??
-            (cursor is null ? _packs.TryRead(id, token) : cursor.TryRead(id, token)) ??
-            throw new GitObjectNotFoundException(id);
+        if (cursor == null)
+            return _packs.TryRead(id, token, _loose) ?? throw new GitObjectNotFoundException(id);
+        return cursor.TryReadCurrent(id, token) ?? _loose.TryRead(id, token) ??
+            cursor.TryRead(id, token) ?? throw new GitObjectNotFoundException(id);
     }
 
     /// <summary>Decodes a commit by its exact ID.</summary>

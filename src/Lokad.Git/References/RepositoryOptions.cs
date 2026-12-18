@@ -13,7 +13,9 @@ public sealed class RepositoryOptions
     /// can skip loose references outside refs/tags/. On Linux, frequent
     /// lookups may reuse a sorted table for up to one second if the file
     /// and directory metadata match. Full verification detects
-    /// in-place edits with preserved timestamps on the next lookup.
+    /// in-place edits to refs with preserved timestamps on the next lookup.
+    /// It also checks loose objects first and checks index metadata on
+    /// every pack scan, including known misses in unchanged directories.
     /// </summary>
     public bool FullVerification { get; init; }
 

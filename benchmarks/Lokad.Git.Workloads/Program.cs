@@ -1080,6 +1080,52 @@ if ((large || smoke) && Include("subtree-access"))
     }
 }
 
+if ((large || smoke) && Include("raw-passes"))
+{
+    foreach (int total in smoke ? new[] { 16 } : new[] { 64, 1024 })
+    {
+        using var fixture = Empty();
+        var rows = Generate(fixture).StorageSeries(8, total * 8);
+        var expected = rows.SelectMany(r => r.Payload).ToArray();
+        var bytes = new byte[expected.Length];
+        var reader = Repository.Open(fixture.DirectoryPath);
+        byte[] Read()
+        {
+            for (int i = 0; i < rows.Length; i++)
+            {
+                using var obj = reader.ReadObject(rows[i].Id);
+                if (obj.Kind != GitObjectKind.Blob || obj.Length != rows[i].Payload.Length)
+                    throw new InvalidDataException("Incorrect packed blob.");
+                obj.Content.ReadExactly(bytes.AsSpan(i * 2048, 2048));
+            }
+            return bytes;
+        }
+        bool Valid(byte[] data) => data.AsSpan().SequenceEqual(expected);
+        string label = $"raw-passes-{total}";
+        foreach (bool second in new[] { false, true })
+        {
+            void Check(int _, byte[] data)
+            {
+                if (!Valid(data)) throw new InvalidDataException("Incorrect packed bytes.");
+            }
+            void Prepare(int i)
+            {
+                reader = Repository.Open(fixture.DirectoryPath);
+                if (second) Check(i, Read());
+            }
+            for (int i = 0; i < 3; i++)
+            {
+                Prepare(i);
+                Check(i, Read());
+            }
+            string name = label + (second ? "-second" : "-first");
+            Console.WriteLine($"# verified {name}");
+            Measure(name, Read, Check, Prepare);
+        }
+        Run(label + "-repeated", Read, Valid);
+    }
+}
+
 if (git && Include("multi-pack-index"))
 {
     using var fixture = Empty();

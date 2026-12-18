@@ -1,32 +1,74 @@
+using System.Buffers;
 using System.IO.Compression;
 using System.IO.Enumeration;
 using Microsoft.Win32.SafeHandles;
 
 namespace Lokad.Git;
 
-internal sealed partial class PackStore(string objectsDirectory, GitObjectFormat format, PackIndexCache? cache = null)
+internal sealed partial class PackStore(string objectsDirectory, GitObjectFormat format, PackIndexCache? cache = null,
+    bool fullVerification = true)
 {
     private const long CacheLimit = 256L * 1024 * 1024;
     private const int MaxChainLength = 4096;
+    private const int MaxSpillToCache = 8 * Scratch.MemoryLimit;
     private readonly string _directory = Path.Combine(objectsDirectory, "pack");
     private readonly PackIndexCache _indexes = cache ?? new(CacheLimit);
     private readonly Lock _loadIndex = new();
     private sealed record Snapshot(PackIndex Index, byte[] Contents);
     private volatile Snapshot? _snapshot;
     private sealed record DeltaRange(ObjectId Id, WeakReference<PackIndex> Index, long Length,
-        long Start, int Size, GitObjectKind Kind, byte[]? Encoded = null, byte[]? Payload = null);
+        long Start, int Size, GitObjectKind Kind, byte[]? Encoded = null, byte[]? Payload = null, long SpillLength = 0);
     private volatile DeltaRange? _delta;
+    private RawBlobs? _raw;
+    private sealed record PackScan(DateTime Modified, long Expires);
+    private volatile PackScan? _scan;
+
+    // Avoid copying every object on a one-way scan. A fingerprint is only
+    // an admission hint. A hit requires both the full ID and the exact
+    // bytes of the freshly read pack entry, including its type and size.
+    private sealed class RawBlobs
+    {
+        private sealed record Copy(byte[] Encoded, byte[] Payload);
+        private readonly MetadataCache<ObjectId, Copy> _verified = new(1024 * 1024, ObjectId.DigestComparer.Instance);
+        private readonly int[] _recent = new int[512];
+
+        internal GitObject Read(PackReader pack, Entry entry, ReadOnlySpan<byte> encoded, CancellationToken token)
+        {
+            if (_verified.Find(entry.Id) is { } copy && encoded.SequenceEqual(copy.Encoded))
+                return GitObject.CopyVerified(entry.Id, GitObjectKind.Blob, copy.Payload);
+
+            var result = Extract(pack, entry, GitObjectKind.Blob, null, token);
+            int hash = ObjectId.DigestComparer.Instance.GetHashCode(entry.Id);
+            if (Interlocked.Exchange(ref _recent[hash & (_recent.Length - 1)], hash) == hash &&
+                result.Content is MemoryStream content)
+                _verified.Remember(entry.Id, new Copy(encoded.ToArray(), content.ToArray()),
+                    encoded.Length + (int)result.Length + 192);
+            return result;
+        }
+    }
 
     internal void ForgetPack(string indexPath)
     {
         _indexes.Forget(indexPath);
         _snapshot = null;
         _delta = null;
+        _raw = null;
+        _scan = null;
     }
 
-    internal GitObject? TryRead(ObjectId id, CancellationToken cancellationToken)
+    internal GitObject? TryRead(ObjectId id, CancellationToken cancellationToken, LooseStore? loose = null)
     {
-        foreach (var (index, pack, offset) in OpenPacks(id, cancellationToken))
+        cancellationToken.ThrowIfCancellationRequested();
+        if (fullVerification && loose != null)
+        {
+            if (loose.TryRead(id, cancellationToken) is { } current) return current;
+            loose = null;
+        }
+        // Prefer a known packed copy. A stale hint must not hide an
+        // object that has since been unpacked or moved to another pack.
+        var candidate = _indexes.Candidate(id, cancellationToken);
+        if (candidate == null && loose?.TryRead(id, cancellationToken) is { } value) return value;
+        foreach (var (index, pack, offset) in OpenPacks(id, cancellationToken, candidate))
         {
             try
             {
@@ -36,7 +78,12 @@ internal sealed partial class PackStore(string objectsDirectory, GitObjectFormat
                     if (range.Encoded is null)
                         return Capture(range, index, pack, offset, cancellationToken);
                     if (pack.Matches(range.Start, range.Encoded, cancellationToken))
-                        return GitObject.CopyVerified(id, range.Kind, range.Payload!);
+                    {
+                        if (range.SpillLength == 0) return GitObject.CopyVerified(id, range.Kind, range.Payload!);
+                        using var data = new MemoryStream(range.Payload!, writable: false);
+                        using var decoded = new BrotliStream(data, CompressionMode.Decompress);
+                        return GitObject.ReadVerified(id, range.Kind, range.SpillLength, decoded, cancellationToken);
+                    }
                 }
                 return Read(index, pack, offset, cancellationToken, standalone: true);
             }
@@ -45,7 +92,7 @@ internal sealed partial class PackStore(string objectsDirectory, GitObjectFormat
                 throw new InvalidDataException("Truncated pack entry.", error);
             }
         }
-        return null;
+        return candidate == null ? null : loose?.TryRead(id, cancellationToken);
     }
 
     // On the second raw read, verify the entire chain from the exact bytes
@@ -64,9 +111,55 @@ internal sealed partial class PackStore(string objectsDirectory, GitObjectFormat
             // A changed delta can refer to an object outside the old range.
             return Read(index, pack, offset, token, standalone: true);
         }
-        if (result.Content is MemoryStream stream && result.Kind == range.Kind)
-            _delta = range with { Encoded = bytes, Payload = stream.ToArray() };
-        return result;
+        try
+        {
+            if (result.Kind == range.Kind)
+            {
+                if (result.Content is MemoryStream stream)
+                    _delta = range with { Encoded = bytes, Payload = stream.ToArray() };
+                else if (result.Length <= MaxSpillToCache && Compress(result.Content, token) is { } compressed)
+                    _delta = range with { Encoded = bytes, Payload = compressed, SpillLength = result.Length };
+                else
+                    _delta = null;
+            }
+            return result;
+        }
+        catch
+        {
+            result.Dispose();
+            throw;
+        }
+    }
+
+    // Large results still need a private file per caller. Cache a compact
+    // copy only if it fits the same budget as a small decoded result.
+    private static byte[]? Compress(Stream input, CancellationToken token)
+    {
+        byte[] source = ArrayPool<byte>.Shared.Rent(65536);
+        byte[] output = ArrayPool<byte>.Shared.Rent(Scratch.MemoryLimit);
+        try
+        {
+            using var encoder = new BrotliEncoder(quality: 0, window: 18);
+            int size = 0;
+            do
+            {
+                token.ThrowIfCancellationRequested();
+                int read = input.Read(source);
+                if (read == 0) return null;
+                bool final = input.Position == input.Length;
+                var status = encoder.Compress(source.AsSpan(0, read), output.AsSpan(size, Scratch.MemoryLimit - size),
+                    out int consumed, out int written, final);
+                if (status != OperationStatus.Done || consumed != read) return null;
+                size += written;
+            } while (input.Position != input.Length);
+            return output[..size];
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(source);
+            ArrayPool<byte>.Shared.Return(output);
+            input.Position = 0;
+        }
     }
 
     // One operation owns the enumerator, and thus the open pack, until it
@@ -204,7 +297,7 @@ internal sealed partial class PackStore(string objectsDirectory, GitObjectFormat
                 if (_probe?.TryRead(id, this, token) is { } commit) return commit;
                 ClosePack();
             }
-            _active = store.OpenPacks(id, token, retainSnapshot).GetEnumerator();
+            _active = store.OpenPacks(id, token, store._indexes.Candidate(id, token), retainSnapshot).GetEnumerator();
             if (_active.MoveNext()) return Read(_active.Current.Offset, token);
             ClosePack();
             return null;
@@ -245,7 +338,7 @@ internal sealed partial class PackStore(string objectsDirectory, GitObjectFormat
 
     internal IEnumerable<ObjectId> Find(string lowercaseHexPrefix, CancellationToken cancellationToken)
     {
-        foreach (var (index, _, _) in OpenPacks(null, cancellationToken))
+        foreach (var (index, _, _) in OpenPacks(null, cancellationToken, null))
             foreach (var id in index.Find(lowercaseHexPrefix, cancellationToken))
                 yield return id;
     }
@@ -253,17 +346,30 @@ internal sealed partial class PackStore(string objectsDirectory, GitObjectFormat
     // Always enumerate on a miss, including a stale suggestion. Retry a
     // race with an unlink once and retain the handle through extraction.
     private IEnumerable<(PackIndex Index, PackReader Pack, long Offset)> OpenPacks(
-        ObjectId? id, CancellationToken token, bool retainSnapshot = false)
+        ObjectId? id, CancellationToken token, string? candidate, bool retainSnapshot = false)
     {
         token.ThrowIfCancellationRequested();
-        string? candidate = id.HasValue ? _indexes.Candidate(id.Value, token) : null;
         for (int attempt = candidate is null ? 0 : -1; attempt < 2; attempt++)
         {
             IEnumerable<string> paths;
+            PackScan? refresh = null;
+            bool reuse = false;
+            if (attempt >= 0 && !fullVerification && !retainSnapshot && id.HasValue && OperatingSystem.IsLinux())
+            {
+                long now = Environment.TickCount64;
+                DateTime modified = Directory.GetLastWriteTimeUtc(_directory);
+                // Age the directory past coarse timestamp boundaries before
+                // trusting a complete negative scan for up to one second.
+                if (modified.Ticks % TimeSpan.TicksPerSecond != 0 && modified < DateTime.UtcNow.AddSeconds(-1))
+                {
+                    if (_scan is { } scan && scan.Modified == modified && now < scan.Expires) reuse = true;
+                    else refresh = new PackScan(modified, now + 1000);
+                }
+            }
             try
             {
                 paths = attempt < 0 ? [candidate!] :
-                    OperatingSystem.IsLinux() && id.HasValue ? SearchPaths(id.Value, token) :
+                    OperatingSystem.IsLinux() && id.HasValue ? SearchPaths(id.Value, token, reuse) :
                     Directory.EnumerateFiles(_directory, "pack-*.idx");
             }
             catch (DirectoryNotFoundException)
@@ -277,7 +383,8 @@ internal sealed partial class PackStore(string objectsDirectory, GitObjectFormat
                 token.ThrowIfCancellationRequested();
                 if (!OperatingSystem.IsLinux() && attempt >= 0 && id.HasValue && KnownMiss(path, id.Value))
                     continue;
-                var index = GetIndex(path, token);
+                var index = attempt < 0 && !fullVerification && !retainSnapshot ? CurrentIndex(path) : null;
+                index ??= GetIndex(path, token);
                 if (index == null)
                 {
                     _indexes.Forget(path);
@@ -313,7 +420,11 @@ internal sealed partial class PackStore(string objectsDirectory, GitObjectFormat
                     _snapshot = new Snapshot(index, snapshot);
                 yield return (index, pack, offset);
             }
-            if (attempt >= 0 && !missing) yield break;
+            if (attempt >= 0 && !missing)
+            {
+                if (refresh != null) _scan = refresh;
+                yield break;
+            }
         }
     }
 
@@ -341,8 +452,8 @@ internal sealed partial class PackStore(string objectsDirectory, GitObjectFormat
 
     // Enumerate the live directory even on a repeated miss. An unchanged
     // validated index can exclude a pack using the same metadata checks as
-    // GetIndex. A possible hit still reopens both files through that path.
-    private IEnumerable<string> SearchPaths(ObjectId id, CancellationToken token)
+    // GetIndex. A possible hit in the scan still opens the index.
+    private IEnumerable<string> SearchPaths(ObjectId id, CancellationToken token, bool reuse)
     {
         // Linux uses case-sensitive names. Check the directory entry
         // directly, without allocating a path and FileInfo for each miss.
@@ -357,8 +468,11 @@ internal sealed partial class PackStore(string objectsDirectory, GitObjectFormat
                 Span<char> path = stackalloc char[512];
                 if (!Path.TryJoin(entry.Directory, name, path, out int length)) return true;
                 var cached = _indexes.Find(path[..length]);
-                return cached == null || cached.FindOffset(id) >= 0 || entry.Length != cached.IndexLength ||
-                    entry.LastWriteTimeUtc.UtcDateTime != cached.LastWriteTimeUtc;
+                if (cached == null || cached.FindOffset(id) >= 0) return true;
+                // Always enumerate, including when many publications share a timestamp.
+                // Only skip stat on a negative hit in a known content-addressed pack.
+                if (reuse && cached.MatchesName(name)) return false;
+                return entry.Length != cached.IndexLength || entry.LastWriteTimeUtc.UtcDateTime != cached.LastWriteTimeUtc;
             }
         };
     }
@@ -379,6 +493,16 @@ internal sealed partial class PackStore(string objectsDirectory, GitObjectFormat
         }
         catch (FileNotFoundException) { return null; }
         catch (DirectoryNotFoundException) { return null; }
+    }
+
+    private PackIndex? CurrentIndex(string path)
+    {
+        var cached = _indexes.Find(path);
+        if (cached == null) return null;
+        var file = new FileInfo(path);
+        return file.Exists && (file.Attributes & FileAttributes.ReparsePoint) == 0 &&
+            cached.IndexLength == file.Length && cached.LastWriteTimeUtc == file.LastWriteTimeUtc
+            ? cached : null;
     }
 
     private PackIndex? GetIndex(string path, CancellationToken token)
@@ -444,7 +568,11 @@ internal sealed partial class PackStore(string objectsDirectory, GitObjectFormat
             long length = ReadLength(pack, first);
             if (type is >= 1 and <= 4)
             {
-                current = Extract(pack, new Entry(id, pack.Position, end, length), (GitObjectKind)type, null, token);
+                var entry = new Entry(id, pack.Position, end, length);
+                if (standalone && deltas is null && type == (int)GitObjectKind.Blob &&
+                    length <= GitObject.BufferedLimit && pack.BufferedEntry(offset, end) is { IsEmpty: false } encoded)
+                    return LazyInitializer.EnsureInitialized(ref _raw).Read(pack, entry, encoded, token);
+                current = Extract(pack, entry, (GitObjectKind)type, null, token);
                 if (deltas is null) return current;
                 break;
             }
@@ -473,7 +601,7 @@ internal sealed partial class PackStore(string objectsDirectory, GitObjectFormat
             traversal?.RememberBase(basis, depth++);
             current = Extract(pack, entry, basis.Kind, basis.Content, token, verifier, intermediate: deltas.Count != 0);
         }
-        if (standalone && current.Content is MemoryStream && limit - start <= Scratch.MemoryLimit)
+        if (standalone && current.Length <= MaxSpillToCache && limit - start <= Scratch.MemoryLimit)
             _delta = new DeltaRange(current.Id, new(index), pack.Length, start, (int)(limit - start), current.Kind);
         return current;
     }

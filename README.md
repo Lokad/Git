@@ -81,9 +81,10 @@ use the root tree ID and exact path bytes. A repository can also retain
 one peeled commit up to 64 KiB awaiting decoding and one checksummed
 pack up to 64 KiB with its index up to 256 KiB. It can retain the parsed
 packed refs for one table of up to 131,072 entries. The table limit is
-8 MiB plus 24 bytes per entry for SHA-256 IDs (11 MiB maximum). Short
-names and pairs can use targeted checks on tables marked and verified
-as sorted. Enumeration always checks the whole packed table.
+8 MiB plus 24 bytes per entry for SHA-256 IDs (11 MiB maximum). Two
+full names can use exact hits on a single handle. Short names and
+missing names need a table marked and verified as sorted for targeted
+checks. Enumeration always checks the whole packed table.
 Reftable readers use the same retention limits per stack and check
 `tables.list` on each lookup. They reuse the unchanged prefix of an
 immutable stack after an append. The reader also keeps one fully
@@ -91,12 +92,19 @@ traversed range of up to 1,024 commit IDs, reusable only
 without shallow boundaries. A later range can skip the older history if
 every path from both endpoints reaches a previously verified tip.
 Snapshots can outlive their storage files.
-Use `ReadObject` to check the current stored bytes. A repeated raw delta
-read can retain one verified chain spanning up to 1 MiB of pack data
-and its decoded payload of up to 1 MiB. Later calls reopen storage and
-compare all encoded bytes against that chain under the same validated
-index before returning a private copy. Reopen after external
-changes to the repository configuration or storage format.
+`ReadObject` checks the current stored bytes, preferring a known pack.
+A 1 MiB cache holds repeated whole blobs up to 8 KiB and their encoded
+bytes. One verified delta chain can retain up to 1 MiB of pack data and
+1 MiB of payload. For a spill up to 8 MiB, the payload must fit that
+budget after compression. Each reuse compares all current encoded bytes
+and returns a private copy. Spills are also hashed again.
+
+Misses still scan for new packs. For up to one second on Linux, a scan
+can skip index metadata checks for known misses if the pack name matches
+its checksum and the directory timestamp is unchanged. An in-place
+index edit can go unnoticed until expiry. Full verification checks
+index metadata every time and looks for loose objects first.
+Reopen after external changes to the configuration or storage format.
 
 Dispose every `GitObject` and every stream returned by
 `OpenFile` or `OpenBlob`. Each stream is a seekable snapshot verified before

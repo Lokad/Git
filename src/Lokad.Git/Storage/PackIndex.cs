@@ -411,6 +411,14 @@ internal sealed class PackIndex
             throw new InvalidDataException("Expected a version 2 pack index.");
     }
 
+    internal bool MatchesName(ReadOnlySpan<char> name)
+    {
+        Span<byte> digest = stackalloc byte[32];
+        return name.Length == 9 + 2 * _hashSize &&
+            Convert.FromHexString(name[5..^4], digest, out _, out _) == OperationStatus.Done &&
+            digest[.._hashSize].SequenceEqual(_positions.AsSpan(_positions.Length - 2 * _hashSize, _hashSize));
+    }
+
     internal void ValidatePack(Stream pack) =>
         ValidatePack(pack, _count, _last, _positions.AsSpan(_positions.Length - 2 * _hashSize, _hashSize));
 

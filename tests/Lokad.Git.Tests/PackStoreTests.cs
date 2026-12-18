@@ -938,6 +938,48 @@ public sealed class PackStoreTests : IDisposable
     }
 
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void NegativeScansStillFindNewNamesAndRecheckReplacedIndexes(bool sha256)
+    {
+        var format = sha256 ? GitObjectFormat.Sha256 : GitObjectFormat.Sha1;
+        var first = PackFixture.Blob("first"u8.ToArray(), sha256);
+        var second = PackFixture.Blob("second"u8.ToArray(), sha256);
+        var third = PackFixture.Blob("third"u8.ToArray(), sha256);
+        string path = PackFixture.Write(Packs, sha256, [first]);
+        var old = DateTime.UtcNow.AddMinutes(-1);
+        Directory.SetLastWriteTimeUtc(Packs, old);
+        var stamp = Directory.GetLastWriteTimeUtc(Packs);
+        var reader = new PackStore(_objects.FullName, format, fullVerification: false);
+        var strict = new PackStore(_objects.FullName, format, fullVerification: true);
+        var id = ObjectId.Parse(second.Id);
+        Assert.Null(reader.TryRead(id, default));
+        Assert.Null(reader.TryRead(id, default));
+        Assert.Null(strict.TryRead(id, default));
+        Assert.Throws<OperationCanceledException>(() => reader.TryRead(id, new CancellationToken(true)));
+
+        PackFixture.Write(Packs, sha256, [second]);
+        Directory.SetLastWriteTimeUtc(Packs, stamp);
+        Verify(reader, id, second.Data);
+
+        id = ObjectId.Parse(third.Id);
+        Assert.Null(reader.TryRead(id, default));
+        string replacement = PackFixture.Write(Packs, sha256, [third]);
+        File.Move(replacement, path, true);
+        string index = Path.ChangeExtension(path, ".idx");
+        File.Move(Path.ChangeExtension(replacement, ".idx"), index, true);
+        File.SetLastWriteTimeUtc(index, old.AddSeconds(3));
+        Directory.SetLastWriteTimeUtc(Packs, stamp.AddSeconds(2));
+        Verify(reader, id, third.Data);
+
+        var missing = ObjectId.Parse(PackFixture.Blob("missing"u8.ToArray(), sha256).Id);
+        Assert.Null(strict.TryRead(missing, default));
+        File.WriteAllBytes(index, [0]);
+        Assert.Throws<InvalidDataException>(() => strict.TryRead(missing, default));
+        Assert.Throws<InvalidDataException>(() => reader.TryRead(id, default));
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void RepeatedMissesNoticeNewPacksAndChangedOrCorruptIndexes(bool sha256)
@@ -1044,14 +1086,54 @@ public sealed class PackStoreTests : IDisposable
     }
 
     [Theory]
-    [InlineData(false, false)]
-    [InlineData(false, true)]
-    [InlineData(true, false)]
-    [InlineData(true, true)]
-    public void RepeatedDeltaReadsRequireEveryCurrentByteAndOwnTheirBuffers(bool sha256, bool forward)
+    [InlineData(false, 2048)]
+    [InlineData(true, 8192)]
+    public void RepeatedWholeBlobReadsCheckTheEntryAndReturnPrivateCopies(bool sha256, int length)
     {
-        var source = new byte[65536];
-        new Random(217).NextBytes(source);
+        var bytes = new byte[length];
+        new Random(217).NextBytes(bytes);
+        var row = PackFixture.Blob(bytes, sha256);
+        string pack = PackFixture.Write(Packs, sha256, [row]);
+        var store = new PackStore(_objects.FullName, sha256 ? GitObjectFormat.Sha256 : GitObjectFormat.Sha1);
+        var id = ObjectId.Parse(row.Id);
+        for (int i = 0; i < 4; i++)
+        {
+            using var obj = store.TryRead(id, default);
+            Assert.NotNull(obj);
+            var buffer = Assert.IsType<MemoryStream>(obj.Content).GetBuffer();
+            Assert.Equal(bytes, buffer);
+            buffer[0] ^= 1;
+        }
+        Assert.Throws<OperationCanceledException>(() => store.TryRead(id, new CancellationToken(true)));
+
+        var original = File.ReadAllBytes(pack);
+        var stamp = File.GetLastWriteTimeUtc(pack);
+        foreach (int position in new[] { 12, original.Length / 2, original.Length - id.Format.ByteLength() - 1 })
+        {
+            var damaged = original.ToArray();
+            damaged[position] ^= 16;
+            File.WriteAllBytes(pack, damaged);
+            File.SetLastWriteTimeUtc(pack, stamp);
+            Assert.Throws<InvalidDataException>(() => store.TryRead(id, default));
+            File.WriteAllBytes(pack, original);
+            Verify(store, id, bytes);
+        }
+        File.Delete(pack);
+        Assert.Null(store.TryRead(id, default));
+    }
+
+    [Theory]
+    [InlineData(false, false, false)]
+    [InlineData(false, true, false)]
+    [InlineData(true, false, false)]
+    [InlineData(true, true, false)]
+    [InlineData(false, false, true)]
+    [InlineData(true, true, true)]
+    public void RepeatedDeltaReadsRequireEveryCurrentByteAndOwnTheirBuffers(bool sha256, bool forward, bool spill)
+    {
+        // Keep the encoded range below 1 MiB even when the result spills.
+        var source = new byte[spill ? Scratch.MemoryLimit + 1 : 65536];
+        new Random(217).NextBytes(source.AsSpan(0, 65536));
         var middle = source.ToArray();
         middle[^1] ^= 1;
         var tip = source.ToArray();
@@ -1065,6 +1147,7 @@ public sealed class PackStoreTests : IDisposable
             offsets[i] = (int)file.Position;
             if (i == 0) PackFixture.WriteEntry(file, 3, source);
             else PackFixture.WriteEntry(file, 7,
+                spill ? [129, 128, 64, 129, 128, 64, 0xc0, 16, 1, rows[i].Data[^1]] :
                 [128, 128, 4, 128, 128, 4, 0xb0, 255, 255, 1, rows[i].Data[^1]],
                 Convert.FromHexString(rows[i - 1].Id));
         });
@@ -1074,9 +1157,22 @@ public sealed class PackStoreTests : IDisposable
         {
             using var obj = store.TryRead(id, default);
             Assert.NotNull(obj);
-            var bytes = Assert.IsType<MemoryStream>(obj.Content).GetBuffer();
-            Assert.Equal(tip, bytes);
-            bytes[0] ^= 1;
+            if (spill)
+            {
+                var file = Assert.IsType<FileStream>(obj.Content);
+                Assert.Equal(tip.Length, file.Length);
+                var bytes = new byte[tip.Length];
+                file.ReadExactly(bytes);
+                Assert.Equal(tip, bytes);
+                file.Position = 0;
+                file.WriteByte((byte)(bytes[0] ^ 1));
+            }
+            else
+            {
+                var bytes = Assert.IsType<MemoryStream>(obj.Content).GetBuffer();
+                Assert.Equal(tip, bytes);
+                bytes[0] ^= 1;
+            }
         }
 
         var original = File.ReadAllBytes(path);
@@ -1098,6 +1194,47 @@ public sealed class PackStoreTests : IDisposable
         File.Delete(Path.ChangeExtension(path, ".idx"));
         PackFixture.Write(Packs, sha256, [rows[^1]]);
         Verify(store, id, tip);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void FullVerificationChecksTheLooseCopyBeforeAKnownPack(bool sha256)
+    {
+        using var fixture = new ReaderFixture(sha256, true);
+        var id = ObjectId.Parse(fixture.BlobId);
+        var reader = Repository.Open(fixture.DirectoryPath);
+        var strict = Repository.Open(fixture.DirectoryPath, new RepositoryOptions { FullVerification = true });
+        reader.ReadObject(id).Dispose();
+        strict.ReadObject(id).Dispose();
+        string wrong = fixture.WriteLoose("blob", "different"u8.ToArray());
+        string Loose(string hex) => Path.Combine(fixture.DirectoryPath, "objects", hex[..2], hex[2..]);
+        Directory.CreateDirectory(Path.GetDirectoryName(Loose(fixture.BlobId))!);
+        File.Move(Loose(wrong), Loose(fixture.BlobId));
+
+        using var packed = reader.ReadObject(id);
+        Assert.Equal(ReaderFixture.FileContent, ((MemoryStream)packed.Content).ToArray());
+        Assert.Throws<InvalidDataException>(() => strict.ReadObject(id));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AStalePackHintStillFindsAnUnpackedObject(bool sha256)
+    {
+        using var fixture = new ReaderFixture(sha256, true);
+        var id = ObjectId.Parse(fixture.BlobId);
+        var reader = Repository.Open(fixture.DirectoryPath);
+        using var first = reader.ReadObject(id);
+        var dir = Path.Combine(fixture.DirectoryPath, "objects", "pack");
+        Assert.Equal(fixture.BlobId, fixture.WriteLoose("blob", ReaderFixture.FileContent));
+        foreach (var file in Directory.GetFiles(dir)) File.Delete(file);
+        using var next = reader.ReadObject(id);
+        Assert.Equal(id, next.Id);
+        Assert.Equal(ReaderFixture.FileContent, ((MemoryStream)next.Content).ToArray());
+        var loose = Path.Combine(fixture.DirectoryPath, "objects", fixture.BlobId[..2], fixture.BlobId[2..]);
+        File.Delete(loose);
+        Assert.Throws<GitObjectNotFoundException>(() => reader.ReadObject(id));
     }
 
     [Theory]

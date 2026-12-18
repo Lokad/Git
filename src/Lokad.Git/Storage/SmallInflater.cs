@@ -69,10 +69,29 @@ internal static partial class SmallInflater
         int written = 0;
         while (bit < end)
         {
+            // In incompressible fixed blocks, nine-bit literals frequently
+            // interrupt the eight-bit SIMD run. A 64-bit window holds six
+            // literals even after skipping seven initial bits.
+            if (output.Length >= 1024 && data.Length > output.Length &&
+                end - bit >= 64 && output.Length - written >= 6)
+            {
+                ulong word = BinaryPrimitives.ReadUInt64LittleEndian(data[(bit >> 3)..]) >> (bit & 7);
+                int i = 0;
+                for (; i < 6; i++)
+                {
+                    int entry = Symbols[(int)word & 511];
+                    if ((entry & 256) != 0) break;
+                    output[written++] = (byte)entry;
+                    word >>= entry >> 9;
+                    bit += entry >> 9;
+                }
+                if (i == 6) continue;
+            }
             int bits = Peek(data, bit);
             // A prefix of 11 rules out an eight-bit literal. Check the
             // first two bits at offsets 0, 8 and 16 before trying a run.
-            if (Ssse3.IsSupported && (bits & (bits >> 1) & 0x010101) == 0 &&
+            if (Ssse3.IsSupported && (output.Length < 1024 || data.Length <= output.Length) &&
+                (bits & (bits >> 1) & 0x010101) == 0 &&
                 end - bit >= 128 && output.Length - written >= 16)
             {
                 int count = CopyLiterals(data[(bit >> 3)..], bit & 7, output[written..], (end - bit) >> 3);

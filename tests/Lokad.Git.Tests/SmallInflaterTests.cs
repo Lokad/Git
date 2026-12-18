@@ -356,6 +356,69 @@ public sealed class SmallInflaterTests
     }
 
     [Fact]
+    public void LongFixedBlocksDecodeMixedLiteralsAndRejectBadTrailers()
+    {
+        var random = new Random(32201);
+        foreach (int size in new[] { 1023, 1024, 1025, 2048, 4096, 14336 })
+        {
+            for (int run = 0; run < 8; run++)
+            {
+                byte[] expected = new byte[size];
+                random.NextBytes(expected);
+                // Emit a fixed block explicitly. Even with the fixed
+                // strategy, zlib can store incompressible data verbatim.
+                byte[] encoded = new byte[size * 2];
+                encoded[0] = 0x78;
+                encoded[1] = 1;
+                encoded[2] = 3;
+                int bit = 19;
+                void Emit(int code, int length)
+                {
+                    for (int i = length - 1; i >= 0; i--, bit++)
+                        encoded[bit / 8] |= (byte)(((code >> i) & 1) << (bit % 8));
+                }
+                for (int i = 0; i < size;)
+                {
+                    if (i == 450 + run)
+                    {
+                        Emit(1, 7); // Length three.
+                        Emit(0, 5); // Distance one.
+                        expected.AsSpan(i, 3).Fill(expected[i - 1]);
+                        i += 3;
+                        continue;
+                    }
+                    int symbol = expected[i++];
+                    if (symbol < 144) Emit(48 + symbol, 8);
+                    else Emit(400 + symbol - 144, 9);
+                }
+                Emit(0, 7);
+                var stream = encoded[..((bit + 7) / 8 + 4)];
+                System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(stream.AsSpan(^4), Checksum(expected));
+                Assert.True(stream.Length > size);
+                using (var oracle = new ZLibStream(new MemoryStream(stream), CompressionMode.Decompress))
+                {
+                    byte[] verified = new byte[size];
+                    oracle.ReadExactly(verified);
+                    Assert.Equal(-1, oracle.ReadByte());
+                    Assert.Equal(expected, verified);
+                }
+                byte[] result = new byte[size + 8];
+                result.AsSpan().Fill(0xcc);
+                Assert.True(SmallInflater.TryDecode(stream, result.AsSpan(4, size)));
+                Assert.Equal(expected, result[4..^4]);
+                Assert.True(SmallInflater.TryDecodePrefix([.. stream, 1, 2, 3], result.AsSpan(4, size), out int used));
+                Assert.Equal(stream.Length, used);
+                Assert.False(SmallInflater.TryDecode(stream, result.AsSpan(4, size - 1)));
+                Assert.False(SmallInflater.TryDecode(stream.AsSpan(0, stream.Length - 1), result.AsSpan(4, size)));
+                stream[^2] ^= 1;
+                Assert.False(SmallInflater.TryDecode(stream, result.AsSpan(4, size)));
+                Assert.False(result.AsSpan(0, 4).ContainsAnyExcept((byte)0xcc));
+                Assert.False(result.AsSpan(^4).ContainsAnyExcept((byte)0xcc));
+            }
+        }
+    }
+
+    [Fact]
     public void LiteralRunsAtEveryBitOffsetStopAtNineBitCodesAndBlockEnds()
     {
         // Emit one fixed block directly. A nine-bit literal changes the
@@ -364,7 +427,7 @@ public sealed class SmallInflaterTests
         // after several full vectors. The block end uses seven zero bits.
         for (int prefix = 0; prefix < 8; prefix++)
         foreach (int tail in new[] { 0, 3, 67 })
-        for (int count = 0; count <= 129; count++)
+        foreach (int count in Enumerable.Range(0, 130).Concat([1023, 1024, 1025, 2048]))
         {
             byte[] suffix = tail == 0 ? [] : [144, 143, 0, .. Enumerable.Repeat((byte)42, tail - 3)];
             byte[] expected = [.. Enumerable.Repeat((byte)255, prefix),
