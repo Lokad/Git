@@ -189,6 +189,42 @@ public sealed class PackedLookupTests
         Assert.Equal(fixture.TipId, repo.ResolveCommit(left).ToString());
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void RepeatedQualifiedLookupsFollowLooseSymbolsAndPrivateTargets(bool sha256, bool full)
+    {
+        using var fixture = new ReaderFixture(sha256, true);
+        var repo = Repository.Open(fixture.DirectoryPath, new RepositoryOptions { FullVerification = full });
+        const string main = "refs/heads/main", local = "refs/bisect/good";
+        string branch = Path.Combine(fixture.DirectoryPath, main);
+        string target = Path.Combine(fixture.DirectoryPath, local);
+        Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+        var packed = new GitReference(main, ObjectId.Parse(fixture.TipId));
+        Assert.Equal(packed, repo.FindReference(main));
+        Assert.Equal(packed, repo.FindReference(main));
+
+        File.WriteAllText(branch, "ref: refs/tags/v1\n");
+        Assert.Equal(new GitReference(main, ObjectId.Parse(fixture.TagId), "refs/tags/v1",
+            ObjectId.Parse(fixture.TaggedCommitId)), repo.FindReference(main));
+        File.WriteAllText(branch, $"ref: {local}\n");
+        Assert.Equal(new GitReference(main, null, local), repo.FindReference(main));
+        File.WriteAllText(target, fixture.FirstCommitId + "\n");
+        Assert.Equal(new GitReference(main, ObjectId.Parse(fixture.FirstCommitId), local), repo.FindReference(main));
+        File.WriteAllText(target, $"ref: {main}\n");
+        Assert.Throws<InvalidDataException>(() => repo.FindReference(main));
+
+        File.Delete(branch);
+        Assert.Equal(packed, repo.FindReference(main));
+        File.Delete(target);
+        Assert.Null(repo.FindReference(local));
+        Assert.Null(repo.FindReference(local));
+        File.WriteAllText(target, "ref: refs/heads/main\n");
+        Assert.Equal(new GitReference(local, packed.Id, main), repo.FindReference(local));
+    }
+
     [Fact]
     public async Task SettledTableSeesRenamesOverridesAndLinksAndRechecksPreservedTimes()
     {
@@ -203,6 +239,9 @@ public sealed class PackedLookupTests
         Assert.Equal(fixture.TipId, repo.ResolveCommit("main").ToString());
         await Task.Delay(1100);
         Assert.Equal(fixture.TipId, repo.ResolveCommit("main").ToString());
+        Assert.Null(repo.FindReference("refs/heads/absent"));
+        Assert.Null(repo.FindReference("refs/heads/absent"));
+        Assert.Equal(fixture.TipId, repo.ResolveCommit("refs/heads/main").ToString());
         Assert.Equal(fixture.TipId, repo.ResolveCommit("refs/heads/main").ToString());
         var heads = Path.GetDirectoryName(branch)!;
         var directoryTime = Directory.GetLastWriteTimeUtc(heads);
@@ -216,14 +255,17 @@ public sealed class PackedLookupTests
         Assert.Equal(fixture.FirstCommitId, full.ResolveCommit("main").ToString());
         await Task.Delay(1100);
         Assert.Equal(fixture.FirstCommitId, repo.ResolveCommit("main").ToString());
+        Assert.Equal(fixture.FirstCommitId, repo.ResolveCommit("refs/heads/main").ToString());
         await Task.Delay(1100);
         Assert.Equal(fixture.FirstCommitId, repo.ResolveCommit("main").ToString());
+        Assert.Equal(fixture.FirstCommitId, repo.ResolveCommit("refs/heads/main").ToString());
         File.WriteAllText(path + ".lock", previous);
         File.SetLastWriteTimeUtc(path + ".lock", stamp);
         File.Move(path + ".lock", path, true);
         Assert.Equal(fixture.TipId, repo.ResolveCommit("refs/heads/main").ToString());
         File.Move(path, path + ".bak");
         File.CreateSymbolicLink(path, path + ".bak");
+        Assert.Throws<NotSupportedException>(() => repo.Resolve("refs/heads/main"));
         Assert.Throws<NotSupportedException>(() => repo.Resolve("main"));
     }
 }

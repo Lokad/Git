@@ -20,8 +20,10 @@ internal sealed partial class RefStore
         internal string? Recent;
     }
 
-    private sealed class Qualified(string name, string root, string parent, FileInfo leaf) : LookupPaths(name)
+    private sealed class Qualified(string name, string root, string parent, FileInfo leaf, bool canUseSnapshot)
+        : LookupPaths(name)
     {
+        internal readonly bool CanUseSnapshot = canUseSnapshot;
         internal readonly string Root = root;
         internal readonly string Parent = parent;
         internal readonly FileInfo Leaf = leaf;
@@ -113,6 +115,16 @@ internal sealed partial class RefStore
     }
 
     internal GitReference? Resolve(string name)
+    {
+        // A cached full name was already validated and has just one
+        // spelling. Take its mutable paths before probing the loose ref.
+        if (Volatile.Read(ref _recent) is Qualified paths && paths.Name == name &&
+            Interlocked.CompareExchange(ref _recent, null, paths) == paths)
+            return new Files(this).MatchQualified(paths);
+        return ResolveName(name);
+    }
+
+    private GitReference? ResolveName(string name)
     {
         var files = new Files(this);
         Files.Candidates candidates = default;
@@ -407,6 +419,19 @@ internal sealed partial class RefStore
             return active;
         }
 
+        internal GitReference? MatchQualified(Qualified paths)
+        {
+            var name = new RefName(paths.Name);
+            var value = ReadQualified(paths);
+            if (value is null && paths.CanUseSnapshot &&
+                store._table.Settled(store._packedPath, store._layout) is { } packed)
+                return packed.GetValueOrDefault(name.Value);
+
+            var candidate = Follow(name, value);
+            CheckPacked(new ReadOnlySpan<Candidate>(in candidate));
+            return Resolve(candidate);
+        }
+
         private string? ReadQualified(RefName name)
         {
             if (!OperatingSystem.IsLinux() || store._common != null || _loose != null ||
@@ -422,8 +447,14 @@ internal sealed partial class RefStore
                 if (split <= 0 || tail[(split + 1)..].Contains('/')) return ReadLoose(name);
                 string root = Path.Join(name.IsPrivate ? store._layout.GitDirectory : store._layout.CommonDirectory, "refs");
                 string parent = Path.Join(root, tail[..split]);
-                paths = new Qualified(name.Value, root, parent, new FileInfo(Path.Join(parent, tail[(split + 1)..])));
+                paths = new Qualified(name.Value, root, parent, new FileInfo(Path.Join(parent, tail[(split + 1)..])),
+                    !name.IsPrivate && !store._layout.FullVerification);
             }
+            return ReadQualified(paths);
+        }
+
+        private string? ReadQualified(Qualified paths)
+        {
             CheckKnownDirectory(paths.Root);
             CheckKnownDirectory(paths.Parent);
             string? value = ReadLeaf(paths, paths.Leaf, out _);
@@ -657,6 +688,13 @@ internal sealed partial class RefStore
 
         private volatile Snapshot? _last;
         internal bool HasSnapshot => _last is not null;
+
+        internal Dictionary<string, GitReference>? Settled(string path, RepositoryLayout layout)
+        {
+            var cached = _last;
+            return cached?.Stamp is not null && IsStable(cached, path, layout.CommonDirectory, default)
+                ? cached.References : null;
+        }
 
         internal Dictionary<string, GitReference>? CheckCandidates(string path, RepositoryLayout layout,
             CancellationToken token, ReadOnlySpan<Files.Candidate> first, ReadOnlySpan<Files.Candidate> second)
