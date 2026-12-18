@@ -5,6 +5,54 @@ namespace Lokad.Git.Tests;
 public sealed class RefTests
 {
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void RepeatedNamesRecheckOverridesAndAmbiguityAcrossReaders(bool sha256)
+    {
+        using var repo = new ReaderFixture(sha256, true);
+        var reader = Repository.Open(repo.DirectoryPath);
+        var branch = Path.Combine(repo.DirectoryPath, "refs/heads/main");
+        var tag = Path.Combine(repo.DirectoryPath, "refs/tags/main");
+        Directory.CreateDirectory(Path.GetDirectoryName(branch)!);
+        Directory.CreateDirectory(Path.GetDirectoryName(tag)!);
+        var tip = ObjectId.Parse(repo.TipId);
+        var other = ObjectId.Parse(repo.FirstCommitId);
+
+        void Verify(ObjectId id)
+        {
+            Assert.Equal(id, reader.ResolveCommit("main"));
+            Assert.Equal(id, reader.ResolveCommit("refs/heads/main"));
+            Assert.Equal(id, reader.ReadCommitPair("v1", "main").To.Id);
+        }
+
+        Verify(tip);
+        var stamp = DateTime.UtcNow.AddMinutes(-3);
+        foreach (var id in new[] { other, tip, other })
+        {
+            File.WriteAllText(branch + ".lock", id + "\n");
+            File.SetLastWriteTimeUtc(branch + ".lock", stamp);
+            File.Move(branch + ".lock", branch, true);
+            Verify(id);
+            File.WriteAllText(tag, repo.TaggedCommitId + "\n");
+            Assert.Throws<AmbiguousRevisionException>(() => reader.ResolveCommit("main"));
+            File.Delete(tag);
+            Verify(id);
+        }
+
+        Parallel.For(0, 128, i =>
+        {
+            if (i % 4 == 0) Assert.Null(reader.FindReference("absent" + i));
+            Verify(other);
+        });
+        File.Delete(branch);
+        Verify(tip);
+        if (OperatingSystem.IsWindows()) return;
+        File.CreateSymbolicLink(branch, branch + "-missing");
+        Assert.Throws<NotSupportedException>(() => reader.ResolveCommit("main"));
+        Assert.Throws<NotSupportedException>(() => reader.ResolveCommit("refs/heads/main"));
+    }
+
+    [Theory]
     [InlineData(1)]
     [InlineData(100000)]
     [InlineData(131072)]

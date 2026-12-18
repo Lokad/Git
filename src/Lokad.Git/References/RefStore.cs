@@ -9,6 +9,53 @@ internal sealed partial class RefStore
     private readonly string _packedPath;
     private readonly ReftableStack? _common, _private;
     private volatile string[]? _directories;
+    // A pair often repeats both spellings. Only the caller that takes a
+    // slot may use its mutable FileInfo objects. A busy slot is a miss.
+    private LookupPaths? _recent, _other;
+    private volatile bool _missingDirectory;
+
+    private abstract class LookupPaths(string name)
+    {
+        internal readonly string Name = name;
+    }
+
+    private sealed class Qualified(string name, string root, string parent, FileInfo leaf) : LookupPaths(name)
+    {
+        internal readonly string Root = root;
+        internal readonly string Parent = parent;
+        internal readonly FileInfo Leaf = leaf;
+    }
+
+    private sealed class ShortNames : LookupPaths
+    {
+        internal readonly RefName[] Candidates = new RefName[5];
+        internal readonly FileInfo[] Loose = new FileInfo[4];
+
+        internal ShortNames(string name, string[] roots) : base(name)
+        {
+            for (int i = 0; i < roots.Length; i++)
+            {
+                Candidates[i] = new RefName(Files.Prefixes[i] + name);
+                Loose[i] = new FileInfo(Path.Join(roots[i], name));
+            }
+            Candidates[^1] = new RefName(Candidates[^2].Value + "/HEAD");
+        }
+    }
+
+    private LookupPaths? TakePaths(string name)
+    {
+        var item = Volatile.Read(ref _recent);
+        if (item?.Name == name && Interlocked.CompareExchange(ref _recent, null, item) == item) return item;
+        item = Volatile.Read(ref _other);
+        if (item?.Name == name && Interlocked.CompareExchange(ref _other, null, item) == item) return item;
+        return null;
+    }
+
+    private void ReturnPaths(LookupPaths item)
+    {
+        if (Interlocked.Exchange(ref _recent, item) is { } prev)
+            Volatile.Write(ref _other, prev);
+    }
 
     internal RefStore(RepositoryLayout layout)
     {
@@ -265,7 +312,9 @@ internal sealed partial class RefStore
         {
             ArgumentException.ThrowIfNullOrEmpty(name);
             if (name == "@") name = "HEAD";
-            if (!RefName.IsValid(name))
+            // Only names validated here can enter the two path slots.
+            if (Volatile.Read(ref store._recent)?.Name != name &&
+                Volatile.Read(ref store._other)?.Name != name && !RefName.IsValid(name))
                 throw new ArgumentException("Invalid reference name.", nameof(name));
             if (name == "FETCH_HEAD" || name == "ORIG_HEAD" && store._common == null)
             {
@@ -280,7 +329,7 @@ internal sealed partial class RefStore
             if (name is "HEAD" or "ORIG_HEAD" || name.StartsWith("refs/", StringComparison.Ordinal))
             {
                 var full = new RefName(name);
-                candidates[0] = Follow(full, ReadLoose(full));
+                candidates[0] = Follow(full, ReadQualified(full));
                 return candidates[..1];
             }
 
@@ -296,25 +345,30 @@ internal sealed partial class RefStore
                 return candidates;
             }
 
-            // Only path strings survive the operation. Probe each directory
-            // again on every call, including after a symlink replacement.
+            // Probe each directory even on a hit to catch symlink replacements.
             var roots = store._directories ??= Directories();
             int active = _activeRoots ??= CheckRoots(roots);
             string? remote = null;
+            var paths = OperatingSystem.IsLinux() && !name.Contains('/')
+                ? store.TakePaths(name) as ShortNames ?? new ShortNames(name, roots)
+                : null;
             for (int i = 0; i < roots.Length; i++)
             {
-                var full = new RefName(Prefixes[i] + name);
+                var full = paths?.Candidates[i] ?? new RefName(Prefixes[i] + name);
                 remote = null;
-                var value = full.IsPrivate ? ReadLoose(full) :
-                    (active & (1 << i)) != 0 ? ReadUnder(roots[i], name, out remote) : null;
+                string? value = null;
+                if (full.IsPrivate) value = ReadLoose(full);
+                else if ((active & (1 << i)) != 0)
+                    value = paths != null ? ReadLeaf(paths.Loose[i], out remote) : ReadUnder(roots[i], name, out remote);
                 candidates[i] = Follow(full, value);
             }
-            var head = new RefName(candidates[^2].Name.Value + "/HEAD");
+            var head = paths?.Candidates[^1] ?? new RefName(candidates[^2].Name.Value + "/HEAD");
+            if (paths != null) store.ReturnPaths(paths);
             candidates[^1] = Follow(head, remote is null ? null : ReadUnder(remote, "HEAD", out _));
             return candidates;
         }
 
-        private static readonly string[] Prefixes = ["refs/", "refs/tags/", "refs/heads/", "refs/remotes/"];
+        internal static readonly string[] Prefixes = ["refs/", "refs/tags/", "refs/heads/", "refs/remotes/"];
 
         private string[] Directories()
         {
@@ -324,7 +378,7 @@ internal sealed partial class RefStore
             return paths;
         }
 
-        private static int CheckRoots(string[] paths)
+        private int CheckRoots(string[] paths)
         {
             int active = 0;
             for (int i = 0; i < paths.Length; i++)
@@ -335,12 +389,49 @@ internal sealed partial class RefStore
                 // also make its child probe miss. Prune absent remotes early.
                 if (OperatingSystem.IsLinux() && Prefixes[i] != "refs/remotes/")
                 {
-                    CheckLink(path);
+                    CheckKnownDirectory(path);
                 }
                 else if (Attributes(path) is null) continue;
                 active |= 1 << i;
             }
             return active;
+        }
+
+        private string? ReadQualified(RefName name)
+        {
+            if (!OperatingSystem.IsLinux() || store._common != null || _loose != null ||
+                !name.Value.StartsWith("refs/", StringComparison.Ordinal))
+                return ReadLoose(name);
+
+            // Only reuse paths for a previously validated name. Every
+            // probe still checks both parent links and refreshes the leaf.
+            if (store.TakePaths(name.Value) is not Qualified paths)
+            {
+                var tail = name.Value.AsSpan(5);
+                int split = tail.IndexOf('/');
+                if (split <= 0 || tail[(split + 1)..].Contains('/')) return ReadLoose(name);
+                string root = Path.Join(name.IsPrivate ? store._layout.GitDirectory : store._layout.CommonDirectory, "refs");
+                string parent = Path.Join(root, tail[..split]);
+                paths = new Qualified(name.Value, root, parent, new FileInfo(Path.Join(parent, tail[(split + 1)..])));
+            }
+            CheckKnownDirectory(paths.Root);
+            CheckKnownDirectory(paths.Parent);
+            string? value = ReadLeaf(paths.Leaf, out _);
+            store.ReturnPaths(paths);
+            return value;
+        }
+
+        private static string? ReadLeaf(FileInfo file, out string? directory)
+        {
+            directory = null;
+            file.Refresh();
+            if (Attributes(file) is not { } attributes) return null;
+            if ((attributes & FileAttributes.Directory) != 0)
+            {
+                directory = file.FullName;
+                return null;
+            }
+            return MetadataFile.Read(file.FullName)?.TrimEnd('\r', '\n', ' ', '\t');
         }
 
         internal string? ReadLoose(RefName name)
@@ -379,14 +470,34 @@ internal sealed partial class RefStore
             return MetadataFile.Read(path)?.TrimEnd('\r', '\n', ' ', '\t');
         }
 
-        private static FileAttributes? Attributes(string path)
+        private static FileAttributes? Attributes(string path) => Attributes(new FileInfo(path));
+
+        private static FileAttributes? Attributes(FileInfo file)
         {
-            var attributes = new FileInfo(path).Attributes;
+            var attributes = file.Attributes;
             if (attributes == (FileAttributes)(-1))
                 return null;
             if ((attributes & FileAttributes.ReparsePoint) != 0)
                 throw new NotSupportedException("Filesystem links within the reference store are unsupported.");
             return attributes;
+        }
+
+        private void CheckKnownDirectory(string path)
+        {
+            // ResolveLinkTarget avoids a FileInfo for ordinary directories.
+            // Avoid throwing repeatedly on a pruned or empty namespace.
+            if (store._missingDirectory)
+            {
+                CheckLink(path);
+                return;
+            }
+            try
+            {
+                if (File.ResolveLinkTarget(path, returnFinalTarget: false) != null)
+                    throw new NotSupportedException("Filesystem links within the reference store are unsupported.");
+            }
+            catch (FileNotFoundException) { store._missingDirectory = true; }
+            catch (DirectoryNotFoundException) { store._missingDirectory = true; }
         }
 
         private static void CheckLink(string path)
@@ -467,6 +578,7 @@ internal sealed partial class RefStore
         private sealed record Snapshot(byte[] Bytes, Dictionary<string, GitReference> References, int SortedStart)
         {
             internal volatile Stamp? Stamp;
+            internal FileInfo? File;
             internal long Retry = Environment.TickCount64 + StampLifetime;
             internal int Lookups;
         }
@@ -494,11 +606,14 @@ internal sealed partial class RefStore
                 cached.Stamp = null;
                 return false;
             }
-            var file = new FileInfo(path);
+            // Refresh an exclusively borrowed FileInfo before testing stamps.
+            var file = Interlocked.Exchange(ref cached.File, null) ?? new FileInfo(path);
+            file.Refresh();
             if (!file.Exists || (file.Attributes & FileAttributes.ReparsePoint) != 0 ||
                 file.Length != cached.Bytes.Length) return false;
             var written = file.LastWriteTimeUtc;
             var created = file.CreationTimeUtc;
+            Volatile.Write(ref cached.File, file);
             var parent = Directory.GetLastWriteTimeUtc(directory);
             if (stamp != null && stamp.Written == written && stamp.Created == created &&
                 stamp.DirectoryTime == parent) return true;

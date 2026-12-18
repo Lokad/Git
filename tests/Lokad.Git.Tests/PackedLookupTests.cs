@@ -203,7 +203,12 @@ public sealed class PackedLookupTests
         Assert.Equal(fixture.TipId, repo.ResolveCommit("main").ToString());
         await Task.Delay(1100);
         Assert.Equal(fixture.TipId, repo.ResolveCommit("main").ToString());
+        Assert.Equal(fixture.TipId, repo.ResolveCommit("refs/heads/main").ToString());
+        var heads = Path.GetDirectoryName(branch)!;
+        var directoryTime = Directory.GetLastWriteTimeUtc(heads);
         File.WriteAllText(branch, fixture.TaggedCommitId + "\n");
+        Directory.SetLastWriteTimeUtc(heads, directoryTime);
+        Assert.Equal(fixture.TaggedCommitId, repo.ResolveCommit("refs/heads/main").ToString());
         Assert.Equal(fixture.TaggedCommitId, repo.ResolveCommit("main").ToString());
         File.Delete(branch);
         File.WriteAllText(path, previous.Replace(fixture.TipId, fixture.FirstCommitId, StringComparison.Ordinal));
