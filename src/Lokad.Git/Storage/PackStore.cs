@@ -117,7 +117,8 @@ internal sealed class PackStore(string objectsDirectory, GitObjectFormat format,
             if (_active == null) return false;
             var (index, pack, _) = _active.Current;
             if (index == known && ordinal < 0) return false;
-            long offset = index == known ? index.Offset(ordinal) : index.FindOffset(id);
+            long offset = index != known ? index.FindOffset(id)
+                : rank >= 0 ? index.StartAt(rank) : index.Offset(ordinal);
             if (offset < 0) return false;
             try
             {

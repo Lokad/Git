@@ -1,6 +1,7 @@
 using System.Buffers;
 using System.Buffers.Binary;
 using System.Numerics;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using Microsoft.Win32.SafeHandles;
 
@@ -20,6 +21,11 @@ internal sealed class PackIndex
     private readonly (uint Starts, int First)[]? _blocks;
     private readonly long[] _offsets = [];
     private readonly int[] _ordinals = [];
+
+    // After checking the index checksum, we no longer need its CRC32 table.
+    // For dense packs, reuse those four bytes per object to keep adjacent
+    // offsets together in pack order. The original offsets stay in ID order.
+    private Span<int> StartsByRank => MemoryMarshal.Cast<byte, int>(_positions.AsSpan(0, _count * 4));
 
     internal long Size => _data.Length + _positions.Length + 8L * _offsets.Length + 4L * _ordinals.Length
         + 2L * (_slots?.Length ?? 0) + 8L * (_blocks?.Length ?? 0);
@@ -74,13 +80,18 @@ internal sealed class PackIndex
         if (count > ushort.MaxValue && largeBytes == 0 && TryBuildBlocks(token, out _last) is { } blocks)
         {
             _blocks = blocks;
-            _ordinals = new int[_count];
+            _ordinals = GC.AllocateUninitializedArray<int>(_count);
+            var starts = StartsByRank;
+            var positions = _positions.AsSpan(_count * 4, _count * 4);
             for (int i = 0; i < _count; i++)
             {
                 if ((i & 4095) == 0) token.ThrowIfCancellationRequested();
-                _ordinals[Rank(blocks, (int)Offset(i))] = i;
+                int offset = BinaryPrimitives.ReadInt32BigEndian(positions[(4 * i)..]);
+                int rank = Rank(blocks, offset);
+                _ordinals[rank] = i;
+                starts[rank] = offset;
             }
-            if (Offset(_ordinals[0]) != 12)
+            if (starts[0] != 12)
                 throw new InvalidDataException("Invalid initial pack offset.");
             return;
         }
@@ -124,18 +135,23 @@ internal sealed class PackIndex
     private (uint Starts, int First)[]? TryBuildBlocks(CancellationToken token, out long last)
     {
         last = 0;
+        var positions = _positions.AsSpan(_count * 4, _count * 4);
         for (int i = 0; i < _count; i++)
         {
             if ((i & 4095) == 0) token.ThrowIfCancellationRequested();
-            last = Math.Max(last, Offset(i));
+            last = Math.Max(last, BinaryPrimitives.ReadUInt32BigEndian(positions[(4 * i)..]));
         }
+        // This path requires an empty large-offset table. A high bit in
+        // any entry would refer to a missing 64-bit offset.
+        if (last > int.MaxValue)
+            throw new InvalidDataException("Invalid large-offset reference in pack index.");
         int count = (int)(last >> 8) + 1;
         if (count > _count) return null;
         var blocks = new (uint Starts, int First)[count];
         for (int i = 0; i < _count; i++)
         {
             if ((i & 4095) == 0) token.ThrowIfCancellationRequested();
-            int offset = (int)Offset(i);
+            int offset = BinaryPrimitives.ReadInt32BigEndian(positions[(4 * i)..]);
             ref uint starts = ref blocks[offset >> 8].Starts;
             uint bit = 1u << ((offset >> 3) & 31);
             if ((starts & bit) != 0) return null;
@@ -344,8 +360,10 @@ internal sealed class PackIndex
     }
 
     // The rank must come from an exact lookup in this index.
+    internal int StartAt(int rank) => StartsByRank[rank];
+
     internal long EndAt(int rank, long packLength) =>
-        rank + 1 < _count ? Offset(_ordinals[rank + 1]) : packLength - _hashSize;
+        rank + 1 < _count ? StartsByRank[rank + 1] : packLength - _hashSize;
 
     internal (ObjectId Id, long End) GetEntry(long start, long packLength)
     {
@@ -368,7 +386,7 @@ internal sealed class PackIndex
             int rank = Rank(blocks, (int)start);
             int ordinal = _ordinals[rank];
             // A gap and an interior byte can have the rank of a real entry.
-            if (Offset(ordinal) != start)
+            if (StartsByRank[rank] != start)
                 throw new InvalidDataException("Delta base is not an indexed object.");
             return (new ObjectId(Name(ordinal)), EndAt(rank, packLength));
         }

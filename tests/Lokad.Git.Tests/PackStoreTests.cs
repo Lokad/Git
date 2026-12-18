@@ -239,6 +239,7 @@ public sealed class PackStoreTests : IDisposable
         for (int i = 0; i < count; i++)
         {
             BinaryPrimitives.WriteUInt16BigEndian(data.AsSpan(names + i * width), (ushort)i);
+            Write(names + count * width + 4 * i, ~i);
             Write(offsets + 4 * i, Start(count - 1 - i));
         }
         PackIndex Load()
@@ -262,10 +263,21 @@ public sealed class PackStoreTests : IDisposable
             Assert.Equal(Start(i + 1), end);
             Assert.Equal(count - 1 - i, lookup.Find(index, id, out int rank));
             Assert.Equal(i, rank);
+            Assert.Equal(Start(i), index.StartAt(rank));
             Assert.Equal(end, index.EndAt(rank, length));
         }
         foreach (long offset in new long[] { -1, 0, 11, 13, 16, Start(100) - 260, Start(count - 1) + 1, long.MaxValue })
             Assert.Throws<InvalidDataException>(() => index.GetEntry(offset, length));
+
+        // A high bit references a missing 64-bit offset. A different offset
+        // would force the sparse fallback, which must also reject the index.
+        Write(offsets + 4 * (count - 1), int.MinValue);
+        Assert.Throws<InvalidDataException>(Load);
+        Write(offsets, int.MaxValue);
+        Assert.Throws<InvalidDataException>(Load);
+        Write(offsets + 4 * (count - 1), 12);
+        Assert.Equal(int.MaxValue, Load().GetEntry(Start(count - 2), (long)int.MaxValue + width + 16).End);
+        Write(offsets, Start(count - 1));
 
         // Two starts in the same eight-byte bucket require an exact sort.
         // Identical offsets and an invalid first entry must still fail.
