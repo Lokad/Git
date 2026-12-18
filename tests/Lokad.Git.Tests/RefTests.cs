@@ -101,6 +101,60 @@ public sealed class RefTests
         Assert.Equal(fixture.FirstCommitId, repo.FindReference("v1")!.PeeledId.ToString());
     }
 
+    [Theory]
+    [InlineData(false, "\n")]
+    [InlineData(true, "\r\n")]
+    public void QualifiedLookupsRecheckPackedRecordsAndPeeledIds(bool sha256, string newline)
+    {
+        using var fixture = new ReaderFixture(sha256, true);
+        string path = Path.Combine(fixture.DirectoryPath, "packed-refs");
+        var time = File.GetLastWriteTimeUtc(path);
+        string branch = "refs/heads/feature100", tag = "refs/tags/été";
+        void Write(string id, string peeled, bool corrupt = false)
+        {
+            using (var file = File.CreateText(path + ".lock"))
+            {
+                file.NewLine = newline;
+                file.WriteLine("# pack-refs with: peeled sorted ");
+                for (int i = 0; i < 200; i++)
+                {
+                    var value = i == 100 ? id : fixture.TipId;
+                    if (corrupt && i == 3) value = new string('0', value.Length);
+                    file.WriteLine($"{value} refs/heads/feature{i:D3}");
+                }
+                file.WriteLine($"{fixture.TagId} {tag}");
+                file.WriteLine($"^{peeled}");
+            }
+            File.SetLastWriteTimeUtc(path + ".lock", time);
+            File.Move(path + ".lock", path, true);
+        }
+
+        Write(fixture.TipId, fixture.TaggedCommitId);
+        var repo = Repository.Open(fixture.DirectoryPath);
+        var full = Repository.Open(fixture.DirectoryPath, new RepositoryOptions { FullVerification = true });
+        foreach (var reader in new[] { repo, full })
+        {
+            Assert.Equal(fixture.TipId, reader.FindReference(branch)!.Id.ToString());
+            Assert.Equal(fixture.TaggedCommitId, reader.FindReference(tag)!.PeeledId.ToString());
+        }
+        Write(fixture.FirstCommitId, fixture.FirstCommitId);
+        foreach (var reader in new[] { repo, full })
+        {
+            Assert.Equal(fixture.FirstCommitId, reader.FindReference(tag)!.PeeledId.ToString());
+            Assert.Equal(fixture.FirstCommitId, reader.Resolve(branch).ToString());
+        }
+
+        // A qualified lookup only needs its own row. Full verification
+        // and enumeration detect damage elsewhere in the table.
+        Write(fixture.FirstCommitId, fixture.FirstCommitId, corrupt: true);
+        Assert.Equal(fixture.FirstCommitId, repo.Resolve(branch).ToString());
+        Assert.Equal(fixture.FirstCommitId, repo.FindReference(tag)!.PeeledId.ToString());
+        Assert.Throws<InvalidDataException>(() => full.Resolve(branch));
+        Assert.Throws<InvalidDataException>(() => repo.EnumerateReferences().ToArray());
+        File.Delete(path);
+        Assert.Null(repo.FindReference(branch));
+    }
+
     [Fact]
     public async Task PackedSnapshotsRemainConsistentDuringAtomicReplacement()
     {

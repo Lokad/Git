@@ -1,8 +1,16 @@
 namespace Lokad.Git;
 
-/// <summary>Controls which configuration files are read when opening a repository.</summary>
+/// <summary>Controls repository discovery and reads.</summary>
 public sealed class RepositoryOptions
 {
+    /// <summary>
+    /// Check the entire excluded ancestry on a fresh two-dot range and
+    /// compare every packed reference byte before reusing a parsed table.
+    /// By default a short range can stop at the excluded tip and a qualified
+    /// name lookup can check just the corresponding packed record.
+    /// </summary>
+    public bool FullVerification { get; init; }
+
     /// <summary>
     /// Optional user configuration file to read before the repository configuration.
     /// No system or user configuration is read by default.

@@ -66,7 +66,12 @@ internal sealed partial class RefStore
     {
         var files = new Files(this);
         Files.Candidates candidates = default;
-        return files.Match(name, files.ReadCandidates(name, candidates));
+        var matches = files.ReadCandidates(name, candidates);
+        if (matches.Length == 1 && matches[0] is { Loose: null, FirstTarget: null } &&
+            !_layout.FullVerification &&
+            _table.CheckRecord(_packedPath, matches[0].Target.Value, _layout.Format) is { } hit)
+            return hit;
+        return files.Match(name, matches);
     }
 
     internal string? HeadBranch()
@@ -415,11 +420,16 @@ internal sealed partial class RefStore
             if (store._common != null)
                 return Combine(store._common.References(token), store._private?.References(token));
             var path = store._packedPath;
+            return HasTable(path, store._table.HasSnapshot) ? store._table.Read(path, store._layout.Format, token) : [];
+        }
+
+        internal static bool HasTable(string path, bool cached)
+        {
             // On Linux readlink checks for a link without querying the file's
             // permissions. The open handles a concurrently removed table.
-            if (OperatingSystem.IsLinux() && store._table.HasSnapshot) CheckLink(path);
-            else if (Attributes(path) is null) return [];
-            return store._table.Read(path, store._layout.Format, token);
+            if (!OperatingSystem.IsLinux() || !cached) return Attributes(path) is not null;
+            CheckLink(path);
+            return true;
         }
     }
 
@@ -433,6 +443,74 @@ internal sealed partial class RefStore
         private sealed record Snapshot(byte[] Bytes, Dictionary<string, GitReference> References);
         private volatile Snapshot? _last;
         internal bool HasSnapshot => _last is not null;
+
+        // Only a single fully qualified name can be answered from one
+        // record. Short names need ambiguity checks and both endpoints
+        // of a pair must see the same version of the entire table.
+        internal GitReference? CheckRecord(string path, string name, GitObjectFormat format)
+        {
+            var cached = _last;
+            if (cached == null || cached.Bytes.Length <= 4096 ||
+                !cached.References.TryGetValue(name, out var reference))
+                return null;
+
+            var table = cached.Bytes.AsSpan();
+            var record = FindRecord(table, name, 2 * format.ByteLength(), out int offset);
+            if (record.IsEmpty || record.Length > 1024 || !Files.HasTable(path, cached: true)) return null;
+            try
+            {
+                using var file = File.OpenHandle(path, FileMode.Open, FileAccess.Read,
+                    FileShare.ReadWrite | FileShare.Delete);
+                if (RandomAccess.GetLength(file) != table.Length) return null;
+                Span<byte> bytes = stackalloc byte[record.Length];
+                MetadataFile.ReadExactly(file, bytes, offset);
+                return bytes.SequenceEqual(record) ? reference : null;
+            }
+            catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+            {
+                return null;
+            }
+        }
+
+        private static ReadOnlySpan<byte> FindRecord(ReadOnlySpan<byte> table, string name, int width, out int offset)
+        {
+            // Search the validated snapshot in Git's byte order. If an
+            // unsorted table causes a miss, fall back to the full table.
+            offset = 0;
+            Span<byte> key = stackalloc byte[512];
+            if (!System.Text.Encoding.UTF8.TryGetBytes(name, key, out int size)) return default;
+            key = key[..size];
+            int low = 0, high = table.Length;
+            while (low < high)
+            {
+                int middle = (low + high) / 2;
+                int start = table[..middle].LastIndexOf((byte)'\n') + 1;
+                if (table[start] == '^' && start > low)
+                    start = table[..(start - 1)].LastIndexOf((byte)'\n') + 1;
+                int n = table[start..].IndexOf((byte)'\n');
+                if (n <= width || table[start] == '#' || table[start + width] != ' ') return default;
+                int end = start + n + 1;
+                if (end < table.Length && table[end] == '^')
+                {
+                    int peeled = table[end..].IndexOf((byte)'\n');
+                    if (peeled < 0) return default;
+                    end += peeled + 1;
+                }
+                int order = table.Slice(start + width + 1, n - width - 1).TrimEnd((byte)'\r').SequenceCompareTo(key);
+                if (order < 0) low = end;
+                else if (order > 0) high = start;
+                else
+                {
+                    // Include both delimiters and the next line's first
+                    // byte, so adding a peeled ID also invalidates the hit.
+                    if (start > 0) start--;
+                    if (end < table.Length) end++;
+                    offset = start;
+                    return table[start..end];
+                }
+            }
+            return default;
+        }
 
         internal Dictionary<string, GitReference> Read(string path, GitObjectFormat format, CancellationToken token)
         {

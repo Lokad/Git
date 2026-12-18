@@ -40,6 +40,12 @@ compare > "$work/pairs.csv"
 Choose an idle CPU in the allowed affinity set. Keep temporary files on the
 filesystem under test. Leave the OS page cache warm. Run alone on the host.
 
+Use `--full-verification` to measure Lokad.Git with
+`RepositoryOptions.FullVerification` enabled. This checks older excluded
+ancestors during fresh ranges and the entire packed reference table
+on qualified lookups. The native call stays the same. Keep these results
+separate from the default runs.
+
 - **Fresh** opens a repository for every operation, including native cleanup.
   **Warm** reuses one repository per reader for that case. No process startup,
   fixture generation, console output or destination buffer allocation is timed.

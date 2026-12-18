@@ -9,7 +9,7 @@ public sealed class HistoryTests
     [GitTheory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task ACommitGraphCannotConcealMissingExcludedAncestry(bool sha256)
+    public async Task FullVerificationFindsMissingExcludedAncestryEvenWithACommitGraph(bool sha256)
     {
         using var fixture = new ReaderFixture(sha256, false);
         var root = fixture.DirectoryPath;
@@ -20,7 +20,9 @@ public sealed class HistoryTests
         Assert.Equal([tip], Repository.Open(root).WalkRange(left, tip).Select(c => c.Id));
         var id = fixture.FirstCommitId;
         File.Delete(Path.Combine(root, "objects", id[..2], id[2..]));
-        var e = Assert.Throws<GitObjectNotFoundException>(() => Repository.Open(root).WalkRange(left, tip).First());
+        Assert.Equal([tip], Ids(Repository.Open(root).WalkRange(left, tip)));
+        var full = Repository.Open(root, new RepositoryOptions { FullVerification = true });
+        var e = Assert.Throws<GitObjectNotFoundException>(() => full.WalkRange(left, tip).First());
         Assert.Equal(id, e.Id.ToString());
     }
 
@@ -228,6 +230,53 @@ public sealed class HistoryTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public void ShortRangesCheckEveryPathBeforeReturningAnyCommits(bool sha256)
+    {
+        using var g = new MergeGraph(sha256);
+        // Both children predate the excluded tip. The order of ties
+        // follows parent discovery, regardless of the verification mode.
+        var left = g.Commit("release", 120, g.Root);
+        var a = g.Commit("a", 30, left);
+        var b = g.Commit("b", 30, left);
+        var merge = g.Commit("merge", 100, a, b);
+        var other = g.Commit("other", 110, g.Root);
+        var fork = g.Commit("older fork", 90, merge, other);
+        foreach (bool full in new[] { false, true })
+        {
+            Repository Open() => Repository.Open(g.DirectoryPath, new RepositoryOptions { FullVerification = full });
+            Assert.Equal([merge, a, b], Ids(Open().WalkRange(left, merge)));
+            Assert.Equal([fork, other, merge, a, b], Ids(Open().WalkRange(left, fork)));
+            Assert.Empty(Open().WalkRange(merge, left));
+
+            // A missing endpoint cannot serve as a stopping point.
+            var missing = ObjectId.Parse(new string('e', sha256 ? 64 : 40));
+            var tip = g.Commit("broken", 140, missing);
+            Assert.Equal(missing, Assert.Throws<GitObjectNotFoundException>(() =>
+                Open().WalkRange(missing, tip).First()).Id);
+
+            using var source = new CancellationTokenSource();
+            using var walk = Open().WalkRange(left, merge, cancellationToken: source.Token).GetEnumerator();
+            Assert.True(walk.MoveNext());
+            source.Cancel();
+            Assert.Throws<OperationCanceledException>(() => walk.MoveNext());
+        }
+    }
+
+    [Fact]
+    public void ShortRangeFallbackKeepsAllResultsBeyondTheBufferLimit()
+    {
+        using var g = new MergeGraph(false);
+        var chain = new List<ObjectId> { g.Left };
+        for (int i = 1; i <= 1025; i++)
+            chain.Add(g.Commit("next", i, chain[^1]));
+        foreach (int count in new[] { 1024, 1025 })
+            Assert.Equal(chain.Skip(1).Take(count).Reverse(),
+                Ids(Repository.Open(g.DirectoryPath).WalkRange(g.Left, chain[count])));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public void FreshTwoDotRangeChecksBothHistoriesBeforeReturningTheTip(bool sha256)
     {
         using var g = new MergeGraph(sha256);
@@ -313,7 +362,7 @@ public sealed class HistoryTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void ExcludedPackedParentStillRequiresAnExactHash(bool sha256)
+    public void FullVerificationChecksExcludedPackedParentHashes(bool sha256)
     {
         using var fixture = new ReaderFixture(sha256, false);
         // Change just the message, keeping the originally advertised commit
@@ -321,9 +370,10 @@ public sealed class HistoryTests
         var root = fixture.Objects.Single(o => o.Id == fixture.FirstCommitId);
         root.Data[^1] ^= 1;
         fixture.Repack();
-        var repo = Repository.Open(fixture.DirectoryPath);
+        var repo = Repository.Open(fixture.DirectoryPath, new RepositoryOptions { FullVerification = true });
         var left = ObjectId.Parse(fixture.TaggedCommitId);
         var right = ObjectId.Parse(fixture.TipId);
+        Assert.Equal([right], Ids(Repository.Open(fixture.DirectoryPath).WalkRange(left, right)));
         var error = Assert.Throws<InvalidDataException>(() => repo.WalkRange(left, right).First());
         Assert.Contains("hash mismatch", error.Message);
 
@@ -337,7 +387,7 @@ public sealed class HistoryTests
     [InlineData(false, 768)]
     [InlineData(false, 1280)]
     [InlineData(true, 768)]
-    public void ScatteredHistoryChecksExcludedCommitsAfterBuffering(bool sha256, int messageBytes)
+    public void FullVerificationChecksScatteredExcludedCommitsAfterBuffering(bool sha256, int messageBytes)
     {
         using var fixture = new ReaderFixture(sha256, false, empty: true);
         var tree = fixture.Tree();
@@ -361,13 +411,14 @@ public sealed class HistoryTests
         var rows = Enumerable.Range(0, commits.Length).OrderBy(i => i % 3).Select(i => commits[i]).ToArray();
         string packs = Path.Combine(objects, "pack");
         string pack = PackFixture.Write(packs, sha256, rows);
-        Assert.Equal(right, Repository.Open(fixture.DirectoryPath).WalkRange(left, right).Single().Id);
+        Assert.Equal(right, Repository.Open(fixture.DirectoryPath, new RepositoryOptions { FullVerification = true }).WalkRange(left, right).Single().Id);
 
         File.Delete(pack);
         File.Delete(Path.ChangeExtension(pack, ".idx"));
         commits[0].Data[^1] ^= 1;
         PackFixture.Write(packs, sha256, rows);
-        var repo = Repository.Open(fixture.DirectoryPath);
+        var repo = Repository.Open(fixture.DirectoryPath, new RepositoryOptions { FullVerification = true });
+        Assert.Equal([right], Ids(Repository.Open(fixture.DirectoryPath).WalkRange(left, right)));
         var error = Assert.Throws<InvalidDataException>(() => repo.WalkRange(left, right).First());
         Assert.Contains("hash mismatch", error.Message);
     }
@@ -409,7 +460,7 @@ public sealed class HistoryTests
         });
         foreach (var (id, _, _) in rows)
             File.Delete(Path.Combine(objects, id[..2], id[2..]));
-        var repo = Repository.Open(fixture.DirectoryPath);
+        var repo = Repository.Open(fixture.DirectoryPath, new RepositoryOptions { FullVerification = true });
         var right = ObjectId.Parse(fixture.TipId);
         var range = repo.WalkRange(ObjectId.Parse(fixture.TaggedCommitId), right);
         if (variant == "valid") Assert.Equal(right, range.Single().Id);

@@ -103,7 +103,7 @@ internal static class MetadataFile
         return current.SequenceEqual(previous);
     }
 
-    private static void ReadExactly(SafeFileHandle file, Span<byte> bytes, int offset)
+    internal static void ReadExactly(SafeFileHandle file, Span<byte> bytes, int offset)
     {
         while (!bytes.IsEmpty)
         {

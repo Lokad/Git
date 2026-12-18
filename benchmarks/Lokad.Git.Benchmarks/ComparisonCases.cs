@@ -103,7 +103,7 @@ internal static partial class LibGit2Comparison
             {
                 case "--suite" when i + 1 < args.Length: suite = args[++i]; break;
                 case "--filter" when i + 1 < args.Length: patterns = args[++i].Split(','); break;
-                case "--smoke" or "--list" or "--reverse": break;
+                case "--smoke" or "--list" or "--reverse" or "--full-verification": break;
                 default: throw new ArgumentException($"Unknown or incomplete comparison option {args[i]}.");
             }
         }
@@ -116,7 +116,7 @@ internal static partial class LibGit2Comparison
         return cases;
     }
 
-    private static void RunCases(Case[] cases, bool smoke)
+    private static void RunCases(Case[] cases, bool smoke, RepositoryOptions? options)
     {
         HistoryBenchmarks? history = null;
         var packNames = new HashSet<string>();
@@ -126,7 +126,7 @@ internal static partial class LibGit2Comparison
             {
                 void Check(string directory, ObjectId tip, ObjectId previous)
                 {
-                    foreach (var item in group) Compare(item, directory, tip, previous, smoke);
+                    foreach (var item in group) Compare(item, directory, tip, previous, smoke, options);
                 }
 
                 switch (group.First().Suite)
@@ -136,7 +136,7 @@ internal static partial class LibGit2Comparison
                         {
                             var (id, bytes) = BlobCase.Cases.Single(b => b.Name == group.Key).Prepare(fixture);
                             foreach (var item in group)
-                                Compare(item with { Capacity = bytes.Length }, fixture.DirectoryPath, id, id, smoke, ids: [id]);
+                                Compare(item with { Capacity = bytes.Length }, fixture.DirectoryPath, id, id, smoke, options, ids: [id]);
                         }
                         break;
                     case "graph":
@@ -149,7 +149,7 @@ internal static partial class LibGit2Comparison
                             {
                                 var tree = workloads.DirectoryTree(10000, 3000);
                                 foreach (var item in group)
-                                    Compare(item, workloads.DirectoryPath, tree.Tip, tree.Previous, smoke, tree.Paths);
+                                    Compare(item, workloads.DirectoryPath, tree.Tip, tree.Previous, smoke, options, tree.Paths);
                             }
                             else if (group.Key == "replace10000")
                             {
@@ -161,7 +161,7 @@ internal static partial class LibGit2Comparison
                                 var ids = workloads.Storage(int.Parse(group.Key.AsSpan(5)));
                                 var missing = ObjectId.Parse(new string('1', 40));
                                 foreach (var item in group)
-                                    Compare(item, workloads.DirectoryPath, missing, ids[0], smoke, ids: ids);
+                                    Compare(item, workloads.DirectoryPath, missing, ids[0], smoke, options, ids: ids);
                             }
                             else if (group.Key.StartsWith("order-", StringComparison.Ordinal))
                             {

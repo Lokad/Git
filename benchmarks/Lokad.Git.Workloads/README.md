@@ -85,9 +85,9 @@ Specify a comma-separated case-sensitive `--filter` on workload names.
 The graph experiment measures Git's optional acceleration and checks
 Lokad.Git's fallback to object reads in every layout. The Git rows include
 process startup and output collection. Their allocation figures cover
-only the calling thread of the harness. Git can skip excluded ancestry.
-Lokad.Git checks it, including on a fresh short range. These rows cannot
-establish in-process parity.
+only the calling thread of the harness. Both readers can skip excluded
+ancestry on a short range. For an in-process comparison of the default
+and full verification modes, use the [libgit2 runner](../libgit2/README.md).
 
 Git and zlib versions can select different encodings at the same
 compression level. To compare machines or runtimes, prepare both

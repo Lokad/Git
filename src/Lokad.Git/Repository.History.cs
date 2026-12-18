@@ -41,7 +41,8 @@ public sealed partial class Repository
 
     /// <summary>
     /// Yields commits reachable from right but not left (left..right). With symmetric set,
-    /// yields commits reachable from exactly one tip (left...right). Requires complete ancestry.
+    /// yields commits reachable from exactly one tip (left...right). A short two-dot
+    /// range in time order can stop at left unless full verification was requested.
     /// </summary>
     public IEnumerable<GitCommit> WalkRange(ObjectId left, ObjectId right, bool symmetric = false,
         GitHistoryOrder order = GitHistoryOrder.Time, CancellationToken cancellationToken = default)
@@ -90,6 +91,17 @@ public sealed partial class Repository
         var (left, right, symmetric, order) = key;
         if (order == GitHistoryOrder.Time && !symmetric && verified is null)
         {
+            if (boundaries.Count == 0 && !_layout.FullVerification &&
+                TryShortRange(left, right, cancellationToken) is { } range)
+            {
+                foreach (var commit in range)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    yield return commit;
+                }
+                yield break;
+            }
+
             var hidden = CheckTwoDotRange(left, right, boundaries, cancellationToken);
             foreach (var commit in WalkByTime(right, null, hidden, cancellationToken))
                 yield return commit;
@@ -114,6 +126,32 @@ public sealed partial class Repository
         if (order == GitHistoryOrder.Time)
             foreach (var commit in WalkByTime(right, symmetric ? left : null, excluded, cancellationToken))
                 yield return commit;
+    }
+
+    // If every path ends at left, every visited commit is a descendant
+    // of left. None can also be its ancestor. Seeing any other root
+    // invalidates that proof, even with perfectly ordered timestamps.
+    // Buffer the result until we know, bounding both size and work on
+    // divergent or long histories before falling back to the full walk.
+    private List<GitCommit>? TryShortRange(ObjectId left, ObjectId right, CancellationToken token)
+    {
+        var cutoff = ReadCommit(left, token).Committer.When;
+        int older = 0;
+        var range = new List<GitCommit>();
+        int remaining = 12 << 20;
+        foreach (var commit in WalkByTime(right, null, [left], token))
+        {
+            if (commit.Parents.Count == 0 || range.Count == 1024 || commit.CacheCost > remaining)
+                return null;
+            // Older dates often mean a side branch forked before left.
+            // Allow some clock skew. Dates only trigger the full walk,
+            // never a decision to include or exclude a commit.
+            if (commit.Committer.When < cutoff && ++older == 5)
+                return null;
+            remaining -= commit.CacheCost;
+            range.Add(commit);
+        }
+        return range;
     }
 
     // For left..right, every commit on the left is excluded regardless of
@@ -269,7 +307,7 @@ public sealed partial class Repository
         CancellationToken token, IReadOnlySet<ObjectId>? boundaries = null)
     {
         token.ThrowIfCancellationRequested();
-        // A range already checked its complete ancestry when computing exclusions.
+        // Range callers check shallow boundaries when computing exclusions.
         if (excluded is null) boundaries ??= _refs.ReadShallow(token);
         using var cursor = new PackStore.Cursor(_packs);
         var seen = excluded ?? [];

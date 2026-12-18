@@ -45,14 +45,16 @@ internal static partial class LibGit2Comparison
                 Console.WriteLine("case,pair,first,lokad_git_count,libgit2_count,lokad_git_ns,libgit2_ns,lokad_git_B,ratio");
 
             Console.WriteLine($"# fixture v1, deterministic, {cases.Length} cases");
-            RunCases(cases, smoke);
+            var options = args.Contains("--full-verification") ? new RepositoryOptions { FullVerification = true } : null;
+            if (options != null) Console.WriteLine("# Lokad.Git full verification");
+            RunCases(cases, smoke, options);
             return 0;
         }
         finally { lokad_git_shutdown(); }
     }
 
     private static void Compare(Case item, string directory, ObjectId tip, ObjectId previous, bool smoke,
-        GitPath[]? paths = null, ObjectId[]? ids = null)
+        RepositoryOptions? options, GitPath[]? paths = null, ObjectId[]? ids = null)
     {
         string label = item.Label;
         bool fresh = item.Fresh;
@@ -72,7 +74,7 @@ internal static partial class LibGit2Comparison
             Query.RawSeries => ids!.Length,
             _ => item.Limit
         };
-        var warm = fresh ? null : Repository.Open(directory);
+        var warm = fresh ? null : Repository.Open(directory, options);
         var native = fresh ? 0 : lokad_git_open(directory);
         if (!fresh && native == 0) throw new InvalidOperationException($"libgit2 failed to open {label}.");
         try
@@ -82,7 +84,7 @@ internal static partial class LibGit2Comparison
             {
                 int length = 0;
                 for (int i = 0; i < count; i++)
-                    length = Execute(warm ?? Repository.Open(directory), item, tip, previous, path, buffer, paths, ids);
+                    length = Execute(warm ?? Repository.Open(directory, options), item, tip, previous, path, buffer, paths, ids);
                 return length;
             }
 

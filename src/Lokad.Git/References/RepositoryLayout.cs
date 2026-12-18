@@ -13,6 +13,7 @@ internal sealed class RepositoryLayout
     private volatile IReadOnlyList<GitConfigEntry> _configuration;
     internal IReadOnlyList<GitConfigEntry> Configuration => _configuration;
     private readonly RepositoryOptions? _options;
+    internal bool FullVerification => _options?.FullVerification == true;
 
     internal static RepositoryLayout Open(string path, RepositoryOptions? options = null)
     {

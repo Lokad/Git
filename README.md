@@ -41,6 +41,15 @@ Each local operation runs on one thread. To use multiple cores, run
 on the same `Repository` instance.
 Network transfers use asynchronous I/O.
 
+By default, a short two-dot range in time order can stop at the excluded
+commit when every path from the included tip reaches it. A lookup by
+full reference name can check just the requested packed record, including
+its peeled ID. Damage in older excluded commits or unrelated packed
+records can go unnoticed. To check the entire excluded ancestry on a
+fresh walk and every packed-ref byte before reusing a table, open with
+`Repository.Open(path, new RepositoryOptions { FullVerification = true })`.
+Both modes verify the objects they read.
+
 `Repository` holds no open handles between operations. A history, tag or
 tree traversal can hold a pack open until its enumerator is disposed.
 While that pack is open, the traversal can reuse small, verified commit
@@ -60,8 +69,8 @@ use the root tree ID and exact path bytes. A repository can also retain
 one peeled commit up to 64 KiB awaiting decoding and one checksummed
 pack up to 64 KiB with its index up to 256 KiB. It can retain the parsed
 packed refs for one table of up to 131,072 entries. The table limit is
-8 MiB plus 24 bytes per entry for SHA-256 IDs (11 MiB maximum). Each
-lookup that needs the table checks all current bytes before reuse.
+8 MiB plus 24 bytes per entry for SHA-256 IDs (11 MiB maximum). Short
+names, pairs and enumeration always check the whole packed table.
 Reftable readers use the same retention limits per stack and check
 `tables.list` on each lookup. They reuse the unchanged prefix of an
 immutable stack after an append. The reader also keeps one fully
