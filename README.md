@@ -27,7 +27,7 @@ foreach (var change in repo.Compare(release.Id, tip.Id))
 
 `ReadCommitPair` peels both revisions and reads their commit metadata. It
 shares a single packed reference table for the two lookups. Loose refs can
-change independently during a call. Each new call reads current refs.
+change independently during a call. Each new call checks for ref changes.
 `Resolve("v1")` returns the tag object's ID for an annotated tag.
 `ResolveCommit("v1")` follows the tag chain. `FindReference("HEAD")`
 reports an unborn branch with a null ID. `FindEntry` returns null for an
@@ -48,6 +48,12 @@ data against their CRCs. Reference lookups can check just the packed
 records for the requested names, including peeled IDs and neighbors
 that establish a missing name. Tag discovery can skip unrelated loose
 refs. Damage outside the checked data can go unnoticed.
+
+On Linux, frequent lookups can reuse a verified sorted table for up
+to one second while its size, creation time and the modification times
+of the file and its directory match. An in-place edit that preserves
+these values can go unnoticed until expiry. Loose refs are checked
+on every lookup.
 
 To validate complete pack indexes, check the entire excluded ancestry
 on a fresh walk and compare every packed-ref byte before reusing a

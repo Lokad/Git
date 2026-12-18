@@ -92,6 +92,9 @@ public sealed class MetadataCacheTests
         var release = reader.ResolveCommit("v1");
         var hex = fixture.TaggedCommitId;
         File.Delete(Path.Combine(fixture.DirectoryPath, "objects", hex[..2], hex[2..]));
+        Assert.Equal(release, reader.ResolveCommit("v1"));
+        Assert.Equal(release, reader.ResolveCommit("refs/tags/v1"));
+        Assert.Throws<OperationCanceledException>(() => reader.ResolveCommit("v1", new CancellationToken(true)));
         Assert.Throws<OperationCanceledException>(() => reader.ReadCommit(release, new CancellationToken(true)));
         Assert.Throws<GitObjectNotFoundException>(() => reader.ReadObject(release));
         Assert.Equal("Add documentation", reader.ReadCommit(release).Subject);

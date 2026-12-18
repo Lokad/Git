@@ -31,7 +31,9 @@ internal static class MetadataFile
 
     // Return the previous array only after comparing every byte from one
     // newly opened file. A rename can preserve both size and timestamp.
-    internal static byte[]? ReadSnapshot(string path, int maxBytes, byte[]? previous, CancellationToken token)
+    // Comparison alone returns null on a change without copying the table.
+    internal static byte[]? ReadSnapshot(string path, int maxBytes, byte[]? previous,
+        CancellationToken token, bool compareOnly = false)
     {
         try
         {
@@ -42,6 +44,7 @@ internal static class MetadataFile
             token.ThrowIfCancellationRequested();
             if (previous?.Length != length)
             {
+                if (compareOnly) return null;
                 var bytes = GC.AllocateUninitializedArray<byte>((int)length);
                 ReadExactly(file, bytes, 0);
                 return bytes;
@@ -59,6 +62,7 @@ internal static class MetadataFile
                     ReadExactly(file, chunk, offset);
                     if (!Matches(chunk, previous.AsSpan(offset, chunk.Length)))
                     {
+                        if (compareOnly) return null;
                         var updated = GC.AllocateUninitializedArray<byte>(previous.Length);
                         previous.AsSpan(0, offset).CopyTo(updated);
                         chunk.CopyTo(updated.AsSpan(offset));

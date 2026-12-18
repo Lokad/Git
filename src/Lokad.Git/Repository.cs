@@ -288,6 +288,12 @@ public sealed partial class Repository
             token.ThrowIfCancellationRequested();
             // The ref was resolved for this query. Only immutable objects
             // addressed by their full IDs can be reused across queries.
+            if (target == GitObjectKind.Commit && Volatile.Read(ref _peeled)?.Id == id)
+            {
+                if (declared.HasValue && declared != GitObjectKind.Commit)
+                    throw new InvalidDataException("Object type disagrees with referring object.");
+                return (id, GitObjectKind.Commit, outer);
+            }
             var commit = _commits.Find(id);
             var tag = commit is null ? _tags.Find(id) : null;
             using var obj = commit is null && tag is null ? ReadObject(id, token, cursor) : null;

@@ -138,4 +138,83 @@ public sealed class PackedLookupTests
         }
         finally { await changes; }
     }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ReadBothChangedIdsWithoutRefreshingUnrelatedRecords(bool sha256)
+    {
+        using var fixture = new ReaderFixture(sha256, true);
+        string path = Path.Combine(fixture.DirectoryPath, "packed-refs");
+        var time = File.GetLastWriteTimeUtc(path);
+        string middle = string.Concat(Enumerable.Range(0, 2048).Select(i =>
+            $"{fixture.TipId} refs/remotes/origin/feature{i:D4}\n"));
+        void Publish(string branch, string tag, string peeled, bool damage)
+        {
+            var rest = damage ? middle.Replace($"{fixture.TipId} refs/remotes/origin/feature0888",
+                $"{new string('0', fixture.TipId.Length)} refs/remotes/origin/feature0888") : middle;
+            File.WriteAllText(path + ".lock", $"# pack-refs with: peeled sorted \n{branch} refs/heads/alpha\n" +
+                $"{rest}{tag} refs/tags/beta\n^{peeled}\n");
+            File.SetLastWriteTimeUtc(path + ".lock", time);
+            File.Move(path + ".lock", path, true);
+        }
+        Publish(fixture.FirstCommitId, fixture.TaggedCommitId, fixture.TaggedCommitId, false);
+        var repo = Repository.Open(fixture.DirectoryPath);
+        var full = Repository.Open(fixture.DirectoryPath, new RepositoryOptions { FullVerification = true });
+        long length = new FileInfo(path).Length;
+        using var active = repo.EnumerateReferences().GetEnumerator();
+        Assert.True(active.MoveNext());
+        Publish(fixture.TipId, fixture.TagId, fixture.TaggedCommitId, true);
+        Assert.Equal(length, new FileInfo(path).Length);
+        var first = repo.ReadCommitPair("alpha", "beta");
+        Assert.Equal(fixture.TipId, first.From.Id.ToString());
+        Assert.Equal(fixture.TaggedCommitId, first.To.Id.ToString());
+        var second = repo.ReadCommitPair("refs/tags/beta", "refs/heads/alpha");
+        Assert.Equal(first.From.Id, second.To.Id);
+        Assert.Equal(first.To.Id, second.From.Id);
+        Assert.Equal(fixture.TagId, repo.Resolve("beta").ToString());
+        Assert.Equal(fixture.TaggedCommitId, repo.FindReference("beta")!.PeeledId.ToString());
+        Assert.Throws<InvalidDataException>(() => full.ReadCommitPair("alpha", "beta"));
+        Assert.Throws<InvalidDataException>(() => repo.Resolve("origin/feature0888"));
+        Assert.Equal(fixture.FirstCommitId, active.Current.Id.ToString());
+        Assert.True(active.MoveNext());
+        Publish(new string('0', fixture.TipId.Length), fixture.TagId, fixture.TaggedCommitId, false);
+        Assert.Throws<InvalidDataException>(() => repo.ReadCommitPair("alpha", "beta"));
+        Publish(fixture.TipId, fixture.TagId, fixture.FirstCommitId, false);
+        Assert.Equal(fixture.FirstCommitId, repo.FindReference("beta")!.PeeledId.ToString());
+        Assert.Equal(fixture.TipId, repo.ResolveCommit("alpha").ToString());
+    }
+
+    [Fact]
+    public async Task SettledTableSeesRenamesOverridesAndLinksAndRechecksPreservedTimes()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        using var fixture = new ReaderFixture(false, true);
+        string path = Path.Combine(fixture.DirectoryPath, "packed-refs");
+        var stamp = File.GetLastWriteTimeUtc(path);
+        string branch = Path.Combine(fixture.DirectoryPath, "refs", "heads", "main");
+        string previous = File.ReadAllText(path);
+        var repo = Repository.Open(fixture.DirectoryPath);
+        var full = Repository.Open(fixture.DirectoryPath, new RepositoryOptions { FullVerification = true });
+        Assert.Equal(fixture.TipId, repo.ResolveCommit("main").ToString());
+        await Task.Delay(1100);
+        Assert.Equal(fixture.TipId, repo.ResolveCommit("main").ToString());
+        File.WriteAllText(branch, fixture.TaggedCommitId + "\n");
+        Assert.Equal(fixture.TaggedCommitId, repo.ResolveCommit("main").ToString());
+        File.Delete(branch);
+        File.WriteAllText(path, previous.Replace(fixture.TipId, fixture.FirstCommitId, StringComparison.Ordinal));
+        File.SetLastWriteTimeUtc(path, stamp);
+        Assert.Equal(fixture.FirstCommitId, full.ResolveCommit("main").ToString());
+        await Task.Delay(1100);
+        Assert.Equal(fixture.FirstCommitId, repo.ResolveCommit("main").ToString());
+        await Task.Delay(1100);
+        Assert.Equal(fixture.FirstCommitId, repo.ResolveCommit("main").ToString());
+        File.WriteAllText(path + ".lock", previous);
+        File.SetLastWriteTimeUtc(path + ".lock", stamp);
+        File.Move(path + ".lock", path, true);
+        Assert.Equal(fixture.TipId, repo.ResolveCommit("refs/heads/main").ToString());
+        File.Move(path, path + ".bak");
+        File.CreateSymbolicLink(path, path + ".bak");
+        Assert.Throws<NotSupportedException>(() => repo.Resolve("main"));
+    }
 }

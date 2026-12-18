@@ -10,7 +10,10 @@ public sealed class RepositoryOptions
     /// By default a short range can probe only the required index entries
     /// and stop at the excluded tip. Lookups can check just the packed
     /// records for the requested names and their neighbors. Tag discovery
-    /// can skip loose references outside refs/tags/.
+    /// can skip loose references outside refs/tags/. On Linux, frequent
+    /// lookups may reuse a sorted table for up to one second if the file
+    /// and directory metadata match. Full verification detects
+    /// in-place edits with preserved timestamps on the next lookup.
     /// </summary>
     public bool FullVerification { get; init; }
 

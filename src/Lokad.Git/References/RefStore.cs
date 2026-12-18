@@ -173,8 +173,8 @@ internal sealed partial class RefStore
         return id;
     }
 
-    // One packed-refs snapshot per lookup or enumeration. A subsequent operation
-    // sees replacements, even when the file size and modification time are unchanged.
+    // A pair must resolve both endpoints from the same packed-refs snapshot.
+    // Loose references are probed before opening the table.
     private sealed class Files(RefStore store, CancellationToken token = default)
     {
         private Dictionary<string, GitReference>? _packed;
@@ -207,7 +207,7 @@ internal sealed partial class RefStore
             if (store._layout.FullVerification || store._common != null || first.IsEmpty) return;
             if (first.Length == 1 && first[0].Loose != null && second.IsEmpty) return;
             token.ThrowIfCancellationRequested();
-            _packed = store._table.CheckCandidates(store._packedPath, store._layout.Format, first, second);
+            _packed = store._table.CheckCandidates(store._packedPath, store._layout, token, first, second);
         }
 
         internal GitReference? Match(string name, ReadOnlySpan<Candidate> candidates)
@@ -464,15 +464,74 @@ internal sealed partial class RefStore
 
     private sealed class PackedTable
     {
-        private sealed record Snapshot(byte[] Bytes, Dictionary<string, GitReference> References, int SortedStart);
+        private sealed record Snapshot(byte[] Bytes, Dictionary<string, GitReference> References, int SortedStart)
+        {
+            internal volatile Stamp? Stamp;
+            internal long Retry = Environment.TickCount64 + StampLifetime;
+            internal int Lookups;
+        }
+
+        private const int StampLifetime = 1000;
+
+        // File creation times can match even after replacement. Git's
+        // rename also changes the timestamp of the containing directory.
+        private sealed record Stamp(DateTime Written, DateTime Created, DateTime DirectoryTime, long Expires);
+
+        private static bool IsStable(Snapshot cached, string path, string directory, CancellationToken token)
+        {
+            if (!OperatingSystem.IsLinux() || cached.SortedStart == 0) return false;
+            var stamp = cached.Stamp;
+            long now = Environment.TickCount64;
+            if (stamp == null)
+            {
+                if (now < Volatile.Read(ref cached.Retry)) return false;
+                // Amortize a full comparison across frequent lookups. A
+                // single name in a large table only needs a few records.
+                if (Interlocked.Increment(ref cached.Lookups) <= cached.Bytes.Length / 16384) return false;
+            }
+            else if (now >= stamp.Expires)
+            {
+                cached.Stamp = null;
+                return false;
+            }
+            var file = new FileInfo(path);
+            if (!file.Exists || (file.Attributes & FileAttributes.ReparsePoint) != 0 ||
+                file.Length != cached.Bytes.Length) return false;
+            var written = file.LastWriteTimeUtc;
+            var created = file.CreationTimeUtc;
+            var parent = Directory.GetLastWriteTimeUtc(directory);
+            if (stamp != null && stamp.Written == written && stamp.Created == created &&
+                stamp.DirectoryTime == parent) return true;
+
+            // Recheck the relevant records while a table is changing.
+            // Avoid a full comparison per request on a busy repository.
+            Volatile.Write(ref cached.Retry, now + StampLifetime);
+            Interlocked.Exchange(ref cached.Lookups, 0);
+            cached.Stamp = null;
+            if (stamp != null) return false;
+            var cutoff = DateTime.UtcNow.AddMilliseconds(-StampLifetime);
+            if (written >= cutoff || created >= cutoff || parent >= cutoff ||
+                parent.Ticks % TimeSpan.TicksPerSecond == 0) return false;
+
+            // Confirm all bytes after sampling the stamps before trusting
+            // them for a future lookup. A rename can race this read.
+            if (MetadataFile.ReadSnapshot(path, MaxTableBytes, cached.Bytes, token, compareOnly: true) == null)
+                return false;
+            cached.Stamp = new Stamp(written, created, parent, now + StampLifetime);
+            return true;
+        }
+
         private volatile Snapshot? _last;
         internal bool HasSnapshot => _last is not null;
 
-        internal Dictionary<string, GitReference>? CheckCandidates(string path, GitObjectFormat format,
-            ReadOnlySpan<Files.Candidate> first, ReadOnlySpan<Files.Candidate> second)
+        internal Dictionary<string, GitReference>? CheckCandidates(string path, RepositoryLayout layout,
+            CancellationToken token, ReadOnlySpan<Files.Candidate> first, ReadOnlySpan<Files.Candidate> second)
         {
             var cached = _last;
-            if (cached == null || cached.Bytes.Length <= 4096) return null;
+            if (cached == null) return null;
+            if (IsStable(cached, path, layout.CommonDirectory, token)) return cached.References;
+            if (cached.Bytes.Length <= 4096) return null;
+            var format = layout.Format;
             var table = cached.Bytes.AsSpan();
             // Only a hit for an individual name is conclusive on an
             // unsorted table. Short names need every spelling checked
@@ -509,20 +568,39 @@ internal sealed partial class RefStore
                 using var file = File.OpenHandle(path, FileMode.Open, FileAccess.Read,
                     FileShare.ReadWrite | FileShare.Delete);
                 if (RandomAccess.GetLength(file) != table.Length) return null;
+                Dictionary<string, GitReference>? changes = null;
                 Span<byte> bytes = stackalloc byte[2048];
                 foreach (var (start, end) in ranges[..count])
                 {
                     if (end - start > bytes.Length) return null;
                     var actual = bytes[..(end - start)];
                     MetadataFile.ReadExactly(file, actual, start);
-                    if (!actual.SequenceEqual(table[start..end])) return null;
+                    if (actual.SequenceEqual(table[start..end])) continue;
+                    // If only direct IDs moved, retain just the names that
+                    // this lookup will consult. Never mutate the snapshot.
+                    if (changes == null)
+                    {
+                        changes = new Dictionary<string, GitReference>(StringComparer.Ordinal);
+                        Select(cached, first, changes);
+                        Select(cached, second, changes);
+                    }
+                    if (TryUpdateIds(cached, actual, format, token, start, changes) == null)
+                        return null;
                 }
-                return cached.References;
+                return changes ?? cached.References;
             }
             catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
             {
                 return null;
             }
+        }
+
+        private static void Select(Snapshot cached, ReadOnlySpan<Files.Candidate> candidates,
+            Dictionary<string, GitReference> matches)
+        {
+            foreach (var candidate in candidates)
+                if (cached.References.TryGetValue(candidate.Target.Value, out var reference))
+                    matches[reference.Name] = reference;
         }
 
         private static ReadOnlySpan<byte> FindRecord(ReadOnlySpan<byte> table, string name, int width,
@@ -652,15 +730,15 @@ internal sealed partial class RefStore
             return header.IndexOf(" sorted "u8) >= 0 || header.EndsWith(" sorted"u8) ? end + 1 : 0;
         }
 
-        // Only reuse names when every difference is inside an existing direct ID.
-        // The entire old table was validated. Rediscover line starts in that table,
-        // so newlines, names, comments and peeled records cannot move unnoticed.
+        // Compare a complete table or a window containing full records. Only
+        // accept changes inside existing direct IDs. On a partial read
+        // the caller supplies the subset needed for this lookup.
         private static Dictionary<string, GitReference>? TryUpdateIds(Snapshot prior, ReadOnlySpan<byte> bytes,
-            GitObjectFormat format, CancellationToken token)
+            GitObjectFormat format, CancellationToken token, int startOffset = 0,
+            Dictionary<string, GitReference>? updated = null)
         {
-            ReadOnlySpan<byte> old = prior.Bytes;
+            ReadOnlySpan<byte> old = prior.Bytes.AsSpan(startOffset, bytes.Length);
             int width = 2 * format.ByteLength();
-            Dictionary<string, GitReference>? updated = null;
             Span<byte> digest = stackalloc byte[32];
             for (int offset = 0; offset < old.Length;)
             {
