@@ -111,6 +111,13 @@ layouts. Look up `feature/work`, `release/2026/v1` and
 `missing` layout omits the nested directories. Neither layout has a
 loose copy of the requested reference.
 
+The 20 `refs10000-depth-*` cases vary the number of directories below
+`refs/tags` while keeping the short name at 66 ASCII bytes. Each packed
+tag has a distinct first directory. Look up both spellings at depths
+2, 8, 9, 16 and 32 with every parent present or with the entire suffix
+missing on disk. These stress cases isolate the cost of checking each
+parent and carry the same weight as other cases in the aggregate count.
+
 The `repack` suite requires an installed Git. It copies the generated history
 into three disposable repositories, then runs `git repack -adfF` with one
 thread. The level 1 and default-compression controls disable delta search.

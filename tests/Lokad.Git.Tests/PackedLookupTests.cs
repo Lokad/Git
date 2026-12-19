@@ -479,8 +479,8 @@ public sealed class PackedLookupTests
     {
         using var fixture = new ReaderFixture(sha256, true);
         var repo = Repository.Open(fixture.DirectoryPath, new RepositoryOptions { FullVerification = full });
-        var names = new[] { 1, 2, 8, 9 }.Select(depth =>
-            $"refs/tags/{string.Concat(Enumerable.Repeat("release/", depth))}v1").Order(StringComparer.Ordinal).ToArray();
+        var names = new[] { 1, 2, 8, 9, 16, 32, 100 }.Select(depth =>
+            $"refs/tags/{string.Concat(Enumerable.Repeat("x/", depth))}v1").Order(StringComparer.Ordinal).ToArray();
         File.WriteAllText(Path.Combine(fixture.DirectoryPath, "packed-refs"), "# pack-refs with: sorted \n" +
             string.Concat(names.Select(name => $"{fixture.TipId} {name}\n")));
         var packed = ObjectId.Parse(fixture.TipId);
@@ -505,6 +505,42 @@ public sealed class PackedLookupTests
         }
         Parallel.For(0, 32, i => Assert.Equal(packed, repo.FindReference(names[i % names.Length])?.Id));
         Parallel.For(0, 32, i => Assert.Equal(packed, repo.FindReference(names[i % names.Length]["refs/tags/".Length..])?.Id));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void DeepLookupsRejectLinksOnBothSidesOfTheCacheLimit(bool full)
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        using var fixture = new ReaderFixture(false, true);
+        const int depth = 100;
+        string suffix = string.Concat(Enumerable.Repeat("x/", depth)) + "v1";
+        string name = "refs/tags/" + suffix;
+        string path = Path.Combine(fixture.DirectoryPath, name);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllText(path, fixture.TipId + "\n");
+        var repo = Repository.Open(fixture.DirectoryPath, new RepositoryOptions { FullVerification = full });
+        foreach (var lookup in new[] { name, suffix })
+        {
+            // The fully qualified spelling also probes "tags" as a nested parent.
+            int levels = lookup == name ? depth + 1 : depth;
+            int cached = RefStore.CachedParentCount(levels, path.Length);
+            Assert.InRange(cached, 2, levels - 1);
+            foreach (int level in new[] { cached, cached + 1, levels })
+            foreach (bool dangling in new[] { false, true })
+            {
+                var parent = Path.GetDirectoryName(path)!;
+                for (int i = levels; i > level; i--) parent = Path.GetDirectoryName(parent)!;
+                for (int i = 0; i < 3; i++) Assert.Equal(ObjectId.Parse(fixture.TipId), repo.FindReference(lookup)?.Id);
+                Directory.Move(parent, parent + "-old");
+                if (dangling) Assert.Null(repo.FindReference(lookup));
+                Directory.CreateSymbolicLink(parent, parent + (dangling ? "-gone" : "-old"));
+                Assert.Throws<NotSupportedException>(() => repo.FindReference(lookup));
+                File.Delete(parent);
+                Directory.Move(parent + "-old", parent);
+            }
+        }
     }
 
     [Theory]

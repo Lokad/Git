@@ -3,8 +3,14 @@ namespace Lokad.Git;
 internal sealed partial class RefStore
 {
     private const int MaxTableBytes = 32 * 1024 * 1024;
-    // Each cached directory retains a full prefix. Bound the total for deep names.
-    private const int MaxNestedDirectories = 8;
+    // Per spelling, charge each retained directory the full leaf path length
+    // plus an allowance for the descriptor and array entry, in UTF-16 units.
+    private const int ParentPathBudget = 16 * 1024;
+    private const int DirectoryOverhead = 128;
+
+    internal static int CachedParentCount(int levels, int pathLength) =>
+        Math.Min(levels, ParentPathBudget / (pathLength + DirectoryOverhead));
+
     private readonly PackedTable _table = new();
 
     private readonly RepositoryLayout _layout;
@@ -29,13 +35,12 @@ internal sealed partial class RefStore
     private sealed class QualifiedProbes(Qualified paths)
     {
         internal readonly DirectoryInfo Root = new(paths.Root);
-        internal readonly DirectoryInfo Parent = paths is NestedQualified nested
-            ? nested.Directories[0] : new(paths.Parent);
+        internal readonly DirectoryInfo? Parent = paths.Parent is { } parent ? new(parent) : null;
         internal PackedTable.Stamp? MatchStamp;
         internal GitReference? Match;
     }
 
-    private class Qualified(string name, string root, string parent, FileInfo leaf, bool canUseSnapshot)
+    private class Qualified(string name, string root, string? parent, FileInfo leaf, bool canUseSnapshot)
         : LookupPaths(name)
     {
         internal readonly int ParentBit = name.StartsWith("refs/heads/", StringComparison.Ordinal) ? HeadsBit :
@@ -43,17 +48,16 @@ internal sealed partial class RefStore
             name.StartsWith("refs/remotes/", StringComparison.Ordinal) ? RemotesBit : OtherBit;
         internal readonly bool CanUseSnapshot = canUseSnapshot;
         internal readonly string Root = root;
-        internal readonly string Parent = parent;
+        internal readonly string? Parent = parent;
         internal readonly FileInfo Leaf = leaf;
         internal QualifiedProbes? Probes;
     }
 
     private sealed class NestedQualified(string name, string root, FileInfo leaf, bool canUseSnapshot,
-        DirectoryInfo[] directories) : Qualified(name, root, directories[0].FullName, leaf, canUseSnapshot)
+        int levels) : Qualified(name, root, null, leaf, canUseSnapshot)
     {
-        internal readonly DirectoryInfo[] Directories = directories;
-        // Length of the prefix to probe with readlink. Recheck every component.
-        internal int LinkChecks;
+        internal readonly int Levels = levels;
+        internal ParentProbes Ancestors;
     }
 
     private class ShortNames : LookupPaths
@@ -78,16 +82,17 @@ internal sealed partial class RefStore
         }
     }
 
+    private struct ParentProbes
+    {
+        internal DirectoryInfo?[]? Directories;
+        // Length of the prefix to probe with readlink. Recheck every component.
+        internal int LinkChecks;
+    }
+
     private sealed class NestedShort(string name, string[] roots, int levels) : ShortNames(name, roots)
     {
         // The same prefix can exist under heads but be missing under tags.
-        internal struct Probes
-        {
-            internal DirectoryInfo[]? Directories;
-            internal int LinkChecks;
-        }
-
-        internal readonly Probes[] Roots = new Probes[roots.Length];
+        internal readonly ParentProbes[] Roots = new ParentProbes[roots.Length];
         internal readonly int Levels = levels;
     }
 
@@ -418,7 +423,7 @@ internal sealed partial class RefStore
                     int levels = name.AsSpan().Count('/');
                     if (levels == 0) paths = new ShortNames(name, roots);
                     // The refs/ expansion of a private name uses the worktree directory.
-                    else if (levels <= MaxNestedDirectories && !RefName.IsPrivateNamespace(name))
+                    else if (!RefName.IsPrivateNamespace(name))
                         paths = new NestedShort(name, roots, levels);
                 }
             }
@@ -500,7 +505,8 @@ internal sealed partial class RefStore
                 else if ((active & (1 << i)) != 0)
                 {
                     if (paths is null) value = ReadUnder(roots[i], name, out remote);
-                    else if (paths is not NestedShort nested || CheckShortParents(nested, i, roots[i]))
+                    else if (paths is not NestedShort nested || CheckNestedDirectories(
+                        ref nested.Roots[i], roots[i], paths.Loose[i], nested.Levels))
                         value = ReadLeaf(paths, paths.Loose[i], out remote);
                 }
                 if (deferPacked && value is null) continue;
@@ -589,56 +595,51 @@ internal sealed partial class RefStore
                 if (split <= 0) return ReadLoose(name);
                 var rest = tail[(split + 1)..];
                 int levels = rest.Count('/');
-                if (levels > MaxNestedDirectories) return ReadLoose(name);
                 bool isPrivate = name.IsPrivate;
                 string root = Path.Join(isPrivate ? store._layout.GitDirectory : store._layout.CommonDirectory, "refs");
                 var leaf = new FileInfo(Path.Join(root, tail));
                 bool snapshot = !isPrivate && !store._layout.FullVerification;
                 paths = levels == 0
                     ? new Qualified(name.Value, root, Path.Join(root, tail[..split]), leaf, snapshot)
-                    : new NestedQualified(name.Value, root, leaf, snapshot, Ancestors(root, tail, levels + 1));
+                    : new NestedQualified(name.Value, root, leaf, snapshot, levels + 1);
             }
             var value = ReadQualified(paths);
             store.ReturnPaths(paths);
             return value;
         }
 
-        private static DirectoryInfo[] Ancestors(string parent, ReadOnlySpan<char> rest, int levels)
+        private static bool CheckNestedDirectories(ref ParentProbes probes, string root, FileInfo leaf, int levels)
         {
-            var result = new DirectoryInfo[levels];
-            for (int i = 0; i < result.Length; i++)
-            {
-                int split = rest.IndexOf('/');
-                parent = Path.Join(parent, rest[..split]);
-                result[i] = new DirectoryInfo(parent);
-                rest = rest[(split + 1)..];
-            }
-            return result;
-        }
-
-        private static bool CheckShortParents(NestedShort paths, int index, string root)
-        {
-            ref var probes = ref paths.Roots[index];
-            probes.Directories ??= Ancestors(root, paths.Name, paths.Levels);
-            return CheckNestedDirectories(probes.Directories, ref probes.LinkChecks);
-        }
-
-        private static bool CheckNestedDirectories(DirectoryInfo[] directories, ref int linkChecks)
-        {
-            // Start with a metadata query to avoid throwing on absent directories.
-            // Switch to the cheaper link check while the directory remains present.
+            var directories = probes.Directories ??= new DirectoryInfo?[CachedParentCount(levels, leaf.FullName.Length)];
             for (int i = 0; i < directories.Length; i++)
             {
                 var directory = directories[i];
-                if (i < linkChecks)
+                if (i < probes.LinkChecks)
                 {
-                    if (CheckExistingDirectory(directory.FullName, directory)) continue;
-                    linkChecks = i;
+                    if (CheckExistingDirectory(directory!.FullName, directory)) continue;
+                    probes.LinkChecks = i;
                     return false;
+                }
+                // Only build the next path once its parent exists. Start with a
+                // metadata query to avoid throwing on a missing directory.
+                if (directory is null)
+                {
+                    int start = i == 0 ? root.Length : directories[i - 1]!.FullName.Length;
+                    int end = leaf.FullName.IndexOf('/', start + 1);
+                    directory = directories[i] = new DirectoryInfo(leaf.FullName[..end]);
                 }
                 directory.Refresh();
                 if (Attributes(directory) == null) return false;
-                linkChecks = i + 1;
+                probes.LinkChecks = i + 1;
+            }
+            if (directories.Length == levels) return true;
+
+            // Continue checking links past the cache budget. Nothing below
+            // the first missing parent needs to be probed or retained.
+            int offset = directories.Length == 0 ? root.Length : directories[^1]!.FullName.Length;
+            while ((offset = leaf.FullName.IndexOf('/', offset + 1)) >= 0)
+            {
+                if (Attributes(leaf.FullName[..offset]) == null) return false;
             }
             return true;
         }
@@ -648,8 +649,8 @@ internal sealed partial class RefStore
             var probes = paths.Probes;
             if (!CheckKnownDirectory(paths.Root, probes?.Root, RootBit)) return null;
             bool present = paths is NestedQualified nested
-                ? CheckNestedDirectories(nested.Directories, ref nested.LinkChecks)
-                : CheckKnownDirectory(paths.Parent, probes?.Parent, paths.ParentBit);
+                ? CheckNestedDirectories(ref nested.Ancestors, paths.Root, paths.Leaf, nested.Levels)
+                : CheckKnownDirectory(paths.Parent!, probes?.Parent, paths.ParentBit);
             return present ? ReadLeaf(paths, paths.Leaf, out _) : null;
         }
 
