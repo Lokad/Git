@@ -12,7 +12,8 @@ internal sealed partial class RefStore
     // A pair often repeats both spellings. Only the caller that takes a
     // slot may use its mutable FileInfo objects. A busy slot is a miss.
     private LookupPaths? _recent, _other;
-    private volatile bool _missingDirectory;
+    private volatile bool _missingNamespace;
+    private volatile bool _missingRoot;
 
     private abstract class LookupPaths(string name)
     {
@@ -477,7 +478,7 @@ internal sealed partial class RefStore
                 // pruned, skip its children only for this lookup.
                 if (OperatingSystem.IsLinux() && Prefixes[i] != "refs/remotes/")
                 {
-                    if (!CheckKnownDirectory(path, cached?.Parents?[i]))
+                    if (!CheckKnownDirectory(path, cached?.Parents?[i], root: i == 0))
                     {
                         if (i == 0) return 0; // All candidates are under refs.
                         continue;
@@ -545,8 +546,8 @@ internal sealed partial class RefStore
         private string? ReadQualified(Qualified paths)
         {
             var probes = paths.Probes;
-            return CheckKnownDirectory(paths.Root, probes?.Root) &&
-                CheckKnownDirectory(paths.Parent, probes?.Parent)
+            return CheckKnownDirectory(paths.Root, probes?.Root, root: true) &&
+                CheckKnownDirectory(paths.Parent, probes?.Parent, root: false)
                 ? ReadLeaf(paths, paths.Leaf, out _) : null;
         }
 
@@ -611,11 +612,12 @@ internal sealed partial class RefStore
             return attributes;
         }
 
-        private bool CheckKnownDirectory(string path, DirectoryInfo? parent)
+        private bool CheckKnownDirectory(string path, DirectoryInfo? parent, bool root)
         {
             // Remember which probe to use, never whether the directory exists.
-            // ResolveLinkTarget throws on missing directories.
-            if (store._missingDirectory)
+            // ResolveLinkTarget throws on missing directories. Pruning heads
+            // or tags still leaves refs itself available for the cheaper check.
+            if (root ? store._missingRoot : store._missingNamespace)
             {
                 if (parent is null) return Attributes(path) != null;
                 parent.Refresh();
@@ -632,7 +634,8 @@ internal sealed partial class RefStore
             }
             catch (FileNotFoundException) { }
             catch (DirectoryNotFoundException) { }
-            store._missingDirectory = true;
+            if (root) store._missingRoot = true;
+            else store._missingNamespace = true;
             return false;
         }
 

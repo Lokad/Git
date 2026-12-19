@@ -415,6 +415,32 @@ public sealed class PackedLookupTests
     }
 
     [Theory]
+    [InlineData("main", false)]
+    [InlineData("refs/heads/main", true)]
+    public void PruningHeadsStillRequiresCheckingTheRoot(string name, bool sha256)
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        using var fixture = new ReaderFixture(sha256, true);
+        var repo = Repository.Open(fixture.DirectoryPath);
+        var packed = new GitReference("refs/heads/main", ObjectId.Parse(fixture.TipId));
+        string root = Path.Combine(fixture.DirectoryPath, "refs");
+        string heads = Path.Combine(root, "heads");
+        Directory.Delete(heads);
+        for (int i = 0; i < 3; i++) Assert.Equal(packed, repo.FindReference(name));
+
+        // The link leads to the same missing leaf as the original directory.
+        Directory.Move(root, root + "-old");
+        Directory.CreateSymbolicLink(root, root + "-old");
+        Assert.Throws<NotSupportedException>(() => repo.FindReference(name));
+        File.Delete(root);
+        for (int i = 0; i < 3; i++) Assert.Equal(packed, repo.FindReference(name));
+
+        Directory.CreateDirectory(heads);
+        File.WriteAllText(Path.Combine(heads, "main"), fixture.FirstCommitId + "\n");
+        Assert.Equal(new GitReference(packed.Name, ObjectId.Parse(fixture.FirstCommitId)), repo.FindReference(name));
+    }
+
+    [Theory]
     [InlineData(false, false)]
     [InlineData(true, true)]
     public void RecreatedNamespaceCanMakeAPackedBranchAmbiguous(bool sha256, bool full)
