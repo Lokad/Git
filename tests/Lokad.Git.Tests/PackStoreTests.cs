@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Globalization;
+using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text;
 using Lokad.Git.Fixtures;
@@ -1159,6 +1160,70 @@ public sealed class PackStoreTests : IDisposable
         }
         File.Delete(pack);
         Assert.Null(store.TryRead(id, default));
+    }
+
+    [Theory]
+    [InlineData(false, 4096)]
+    [InlineData(false, 4097)]
+    [InlineData(true, 4096)]
+    [InlineData(true, 4097)]
+    public void RepeatedDeltaReadsRequireTheCurrentHeaderBasisTrailerAndEndOfFile(bool sha256, int length)
+    {
+        var format = sha256 ? GitObjectFormat.Sha256 : GitObjectFormat.Sha1;
+        // Use stored blocks so a byte of extra input adds exactly one byte
+        // to the pack. The delta copies just the first byte of the basis.
+        static void Write(Stream stream, int entry, byte[] source, byte[] reference)
+        {
+            if (entry == 0)
+                PackFixture.WriteEntry(stream, 3, source, level: CompressionLevel.NoCompression);
+            else
+                PackFixture.WriteEntry(stream, 7,
+                    [(byte)(128 | (source.Length & 127)), (byte)(source.Length >> 7), 1, 0x90, 1],
+                    reference, CompressionLevel.NoCompression);
+        }
+
+        using var sample = new MemoryStream();
+        var data = new byte[4000];
+        for (int i = 0; i < 2; i++) Write(sample, i, data, new byte[format.ByteLength()]);
+        int overhead = 12 + (int)sample.Length - data.Length + format.ByteLength();
+        var source = new byte[length - overhead];
+        source[0] = 42;
+        var basis = PackFixture.Blob(source, sha256);
+        var tip = PackFixture.Blob([42], sha256);
+        var path = PackFixture.Write(Packs, sha256, [basis, tip],
+            (stream, i) => Write(stream, i, source, Convert.FromHexString(basis.Id)));
+        var original = File.ReadAllBytes(path);
+        Assert.Equal(length, original.Length);
+        var stamp = File.GetLastWriteTimeUtc(path);
+        var store = new PackStore(_objects.FullName, format, fullVerification: false);
+        var id = ObjectId.Parse(tip.Id);
+        for (int i = 0; i < 4; i++)
+        {
+            using var obj = store.TryRead(id, default);
+            Assert.NotNull(obj);
+            var bytes = Assert.IsType<MemoryStream>(obj.Content).GetBuffer();
+            Assert.Equal(tip.Data, bytes);
+            bytes[0] = 0;
+        }
+
+        void Reject(byte[] damaged)
+        {
+            File.WriteAllBytes(path, damaged);
+            File.SetLastWriteTimeUtc(path, stamp);
+            Assert.Throws<InvalidDataException>(() => store.TryRead(id, default));
+            File.WriteAllBytes(path, original);
+            File.SetLastWriteTimeUtc(path, stamp);
+            Verify(store, id, tip.Data);
+        }
+
+        foreach (int position in new[] { 0, length / 2, length - 1 })
+        {
+            var damaged = original.ToArray();
+            damaged[position] ^= 1;
+            Reject(damaged);
+        }
+        Reject(original[..^1]);
+        Reject([.. original, 0]);
     }
 
     [Theory]

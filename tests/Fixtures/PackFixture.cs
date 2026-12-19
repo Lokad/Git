@@ -89,7 +89,8 @@ internal static class PackFixture
         }
     }
 
-    internal static void WriteEntry(Stream stream, int type, byte[] content, byte[]? baseReference = null)
+    internal static void WriteEntry(Stream stream, int type, byte[] content, byte[]? baseReference = null,
+        CompressionLevel level = CompressionLevel.Fastest)
     {
         int header = (type << 4) | (content.Length & 15);
         for (int remaining = content.Length >> 4; remaining != 0; remaining >>= 7)
@@ -100,7 +101,7 @@ internal static class PackFixture
         stream.WriteByte((byte)header);
         if (baseReference != null)
             stream.Write(baseReference);
-        using var zlib = new ZLibStream(stream, CompressionLevel.Fastest, leaveOpen: true);
+        using var zlib = new ZLibStream(stream, level, leaveOpen: true);
         zlib.Write(content);
     }
 
