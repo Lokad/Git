@@ -270,6 +270,49 @@ public sealed class PackedLookupTests
     }
 
     [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task AlternatingTagsTrackAnOverrideMovingBetweenNames(bool sha256, bool qualified)
+    {
+        using var fixture = new ReaderFixture(sha256, true);
+        var repo = Repository.Open(fixture.DirectoryPath);
+        var verified = Repository.Open(fixture.DirectoryPath, new RepositoryOptions { FullVerification = true });
+        var light = new GitReference("refs/tags/light", ObjectId.Parse(fixture.FirstCommitId));
+        var version = new GitReference("refs/tags/v1", ObjectId.Parse(fixture.TagId),
+            PeeledId: ObjectId.Parse(fixture.TaggedCommitId));
+        var tip = ObjectId.Parse(fixture.TipId);
+        string left = qualified ? light.Name : "light";
+        string right = qualified ? version.Name : "v1";
+        string path = Path.Combine(fixture.DirectoryPath, light.Name);
+        string other = Path.Combine(fixture.DirectoryPath, version.Name);
+
+        void Check(Repository reader, GitReference a, GitReference b)
+        {
+            Assert.Equal(a, reader.FindReference(left));
+            Assert.Equal(b, reader.FindReference(right));
+        }
+
+        Check(repo, light, version);
+        if (OperatingSystem.IsLinux()) await Task.Delay(1100);
+        for (int i = 0; i < 3; i++) Check(repo, light, version);
+
+        File.WriteAllText(path, tip + "\n");
+        var loose = new GitReference(light.Name, tip);
+        Check(repo, loose, version);
+        Check(verified, loose, version);
+        File.Move(path, other);
+        var moved = new GitReference(version.Name, tip);
+        Check(repo, light, moved);
+        Check(verified, light, moved);
+        Parallel.For(0, 32, _ => Check(repo, light, moved));
+        File.Delete(other);
+        Check(repo, light, version);
+        Check(verified, light, version);
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task RepeatedShortTagLookupsCheckAllLooseSpellingsAndRestoreThePeel(bool sha256)

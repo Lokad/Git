@@ -134,8 +134,7 @@ internal sealed partial class RefStore
     {
         // Only validated names enter the slots. Take exclusive ownership
         // of the mutable paths before checking for loose overrides.
-        if (Volatile.Read(ref _recent) is { } paths && paths.Name == name &&
-            Interlocked.CompareExchange(ref _recent, null, paths) == paths)
+        if (TakePaths(name) is { } paths)
         {
             var files = new Files(this);
             return paths is Qualified full ? files.MatchQualified(full) : files.MatchShort((ShortNames)paths);
