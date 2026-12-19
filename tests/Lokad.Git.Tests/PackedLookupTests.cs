@@ -272,6 +272,41 @@ public sealed class PackedLookupTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public async Task RepeatedShortTagLookupsCheckAllLooseSpellingsAndRestoreThePeel(bool sha256)
+    {
+        using var fixture = new ReaderFixture(sha256, true);
+        var repo = Repository.Open(fixture.DirectoryPath);
+        var commit = ObjectId.Parse(fixture.TaggedCommitId);
+        var tag = new GitReference("refs/tags/v1", ObjectId.Parse(fixture.TagId), PeeledId: commit);
+        var first = ObjectId.Parse(fixture.FirstCommitId);
+        Assert.Equal(tag, repo.FindReference("v1"));
+        if (OperatingSystem.IsLinux()) await Task.Delay(1100);
+
+        foreach (string spelling in new[] { "refs/v1", "refs/heads/v1", "refs/remotes/v1", "refs/remotes/v1/HEAD" })
+        {
+            string path = Path.Combine(fixture.DirectoryPath, spelling);
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            for (int i = 0; i < 3; i++) Assert.Equal(commit, repo.ResolveCommit("v1"));
+            File.WriteAllText(path, spelling.EndsWith("/HEAD", StringComparison.Ordinal)
+                ? "ref: refs/heads/main\n" : first + "\n");
+            Assert.Throws<AmbiguousRevisionException>(() => repo.FindReference("v1"));
+            Assert.Throws<AmbiguousRevisionException>(() => repo.ReadCommitPair("light", "v1"));
+            File.Delete(path);
+            Assert.Equal(tag, repo.FindReference("v1"));
+        }
+
+        string loose = Path.Combine(fixture.DirectoryPath, tag.Name);
+        File.WriteAllText(loose, first + "\n");
+        Assert.Equal(new GitReference(tag.Name, first), repo.FindReference("v1"));
+        Assert.Equal(first, repo.ReadCommitPair("v1", "main").From.Id);
+        File.Delete(loose);
+        Assert.Equal(tag, repo.FindReference("v1"));
+        Assert.Equal(commit, repo.ReadCommitPair("main", "v1").To.Id);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task SettledShortNamesTrackDirectOverridesByValueAndSpelling(bool sha256)
     {
         using var fixture = new ReaderFixture(sha256, true);

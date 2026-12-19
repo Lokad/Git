@@ -396,7 +396,7 @@ internal sealed partial class RefStore
             var roots = store._directories!;
             // The remotes directory already has its own metadata probe.
             paths.Parents ??= [new(roots[0]), new(roots[1]), new(roots[2])];
-            bool packedOnly = ReadShort(paths.Name, roots, paths, candidates);
+            bool packedOnly = ReadShort(paths.Name, roots, paths, candidates, deferPacked: true);
             Candidate direct = default;
             if ((packedOnly || SingleDirect(candidates, out direct)) && !store._layout.FullVerification &&
                 store._table.Settled(store._packedPath, store._layout, out var stamp) is { } packed)
@@ -407,6 +407,7 @@ internal sealed partial class RefStore
                     (direct.Loose is not null && paths.Match?.Name != direct.Name.Value))
                 {
                     _packed = packed;
+                    FillPackedCandidates(paths, candidates);
                     paths.Match = Match(paths.Name, candidates);
                     paths.MatchLoose = direct.Loose;
                     paths.MatchStamp = stamp;
@@ -415,9 +416,22 @@ internal sealed partial class RefStore
                 store.ReturnPaths(paths);
                 return match;
             }
+            FillPackedCandidates(paths, candidates);
             store.ReturnPaths(paths);
             CheckPacked(candidates);
             return Match(paths.Name, candidates);
+        }
+
+        // MatchShort starts with empty slots and follows every loose value.
+        // Only a new match or a table check needs the other spellings.
+        private static void FillPackedCandidates(ShortNames paths, Span<Candidate> candidates)
+        {
+            for (int i = 0; i < candidates.Length; i++)
+            {
+                if (candidates[i].Name.Value is not null) continue;
+                var name = paths.Candidates[i];
+                candidates[i] = new(name, name, null, null);
+            }
         }
 
         private static bool SingleDirect(ReadOnlySpan<Candidate> candidates, out Candidate direct)
@@ -433,7 +447,8 @@ internal sealed partial class RefStore
             return direct.Loose is not null;
         }
 
-        private bool ReadShort(string name, string[] roots, ShortNames? paths, Span<Candidate> candidates)
+        private bool ReadShort(string name, string[] roots, ShortNames? paths, Span<Candidate> candidates,
+            bool deferPacked = false)
         {
             // Probe each directory even on a hit to catch symlink replacements.
             int active = _activeRoots ??= CheckRoots(roots, paths);
@@ -449,9 +464,11 @@ internal sealed partial class RefStore
                 if (paths is null && full.IsPrivate) value = ReadLoose(full);
                 else if ((active & (1 << i)) != 0)
                     value = paths != null ? ReadLeaf(paths, paths.Loose[i], out remote) : ReadUnder(roots[i], name, out remote);
+                if (deferPacked && value is null) continue;
                 if (value is not null) packedOnly = false;
                 candidates[i] = value is null ? new(full, full, null, null) : Follow(full, value);
             }
+            if (deferPacked && remote is null) return packedOnly;
             var head = paths?.Candidates[^1] ?? new RefName(candidates[^2].Name.Value + "/HEAD");
             candidates[^1] = Follow(head, remote is null ? null : ReadUnder(remote, "HEAD", out _));
             return packedOnly && remote is null;
@@ -469,28 +486,29 @@ internal sealed partial class RefStore
 
         private int CheckRoots(string[] paths, ShortNames? cached)
         {
-            var remotes = cached?.Remotes;
-            int active = 0;
-            for (int i = 0; i < paths.Length; i++)
+            if (!OperatingSystem.IsLinux())
             {
-                string path = paths[i];
-                // Git creates refs, tags and heads at init. If one has been
-                // pruned, skip its children only for this lookup.
-                if (OperatingSystem.IsLinux() && Prefixes[i] != "refs/remotes/")
-                {
-                    if (!CheckKnownDirectory(path, cached?.Parents?[i], root: i == 0))
-                    {
-                        if (i == 0) return 0; // All candidates are under refs.
-                        continue;
-                    }
-                }
-                else if (remotes is not null)
-                {
-                    remotes.Refresh();
-                    if (Attributes(remotes) is null) continue;
-                }
-                else if (Attributes(path) is null) continue;
-                active |= 1 << i;
+                int present = 0;
+                for (int i = 0; i < paths.Length; i++)
+                    if (Attributes(paths[i]) != null) present |= 1 << i;
+                return present;
+            }
+
+            // Bits follow Prefixes in order. Even after pruning, check each
+            // parent for links before probing any of its children.
+            var parents = cached?.Parents;
+            if (!CheckKnownDirectory(paths[0], parents?[0], root: true)) return 0;
+            int active = 1 << 0;
+            if (CheckKnownDirectory(paths[1], parents?[1], root: false)) active |= 1 << 1;
+            if (CheckKnownDirectory(paths[2], parents?[2], root: false)) active |= 1 << 2;
+            if (cached is null)
+            {
+                if (Attributes(paths[3]) != null) active |= 1 << 3;
+            }
+            else
+            {
+                cached.Remotes.Refresh();
+                if (Attributes(cached.Remotes) != null) active |= 1 << 3;
             }
             return active;
         }
