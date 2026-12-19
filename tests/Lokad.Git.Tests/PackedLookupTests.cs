@@ -261,6 +261,43 @@ public sealed class PackedLookupTests
         Assert.Equal(main, repo.FindReference(main.Name));
     }
 
+    [Theory]
+    [InlineData("main", "refs")]
+    [InlineData("main", "refs/heads")]
+    [InlineData("v1", "refs/tags")]
+    [InlineData("refs/heads/main", "refs")]
+    [InlineData("refs/tags/v1", "refs/tags")]
+    public void RepeatedLookupRejectsAParentReplacedByALink(string name, string parent)
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        using var fixture = new ReaderFixture(false, true);
+        var repo = Repository.Open(fixture.DirectoryPath);
+        for (int i = 0; i < 3; i++) Assert.NotNull(repo.FindReference(name));
+
+        string path = Path.Combine(fixture.DirectoryPath, parent);
+        Directory.Move(path, path + "-old");
+        Directory.CreateSymbolicLink(path, path + "-old");
+        Assert.Throws<NotSupportedException>(() => repo.FindReference(name));
+    }
+
+    [Theory]
+    [InlineData("main")]
+    [InlineData("refs/heads/main")]
+    public void RepeatedLookupSeesAnOverrideInARecreatedDirectory(string name)
+    {
+        using var fixture = new ReaderFixture(true, true);
+        var repo = Repository.Open(fixture.DirectoryPath);
+        var packed = new GitReference("refs/heads/main", ObjectId.Parse(fixture.TipId));
+        for (int i = 0; i < 3; i++) Assert.Equal(packed, repo.FindReference(name));
+
+        string heads = Path.Combine(fixture.DirectoryPath, "refs", "heads");
+        Directory.Delete(heads);
+        Assert.Equal(packed, repo.FindReference(name));
+        Directory.CreateDirectory(heads);
+        File.WriteAllText(Path.Combine(heads, "main"), fixture.FirstCommitId + "\n");
+        Assert.Equal(new GitReference(packed.Name, ObjectId.Parse(fixture.FirstCommitId)), repo.FindReference(name));
+    }
+
     [Fact]
     public async Task SettledTableSeesRenamesOverridesAndLinksAndRechecksPreservedTimes()
     {

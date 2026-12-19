@@ -18,6 +18,9 @@ internal sealed partial class RefStore
     {
         internal readonly string Name = name;
         internal string? Recent;
+        // Create these on the first repeat. Only the paths are reusable,
+        // since a directory can be replaced by a link between lookups.
+        internal DirectoryInfo[]? Parents;
     }
 
     private sealed class Qualified(string name, string root, string parent, FileInfo leaf, bool canUseSnapshot)
@@ -379,7 +382,10 @@ internal sealed partial class RefStore
         internal GitReference? MatchShort(ShortNames paths)
         {
             Candidates candidates = default;
-            bool packedOnly = ReadShort(paths.Name, store._directories!, paths, candidates);
+            var roots = store._directories!;
+            // The remotes directory already has its own metadata probe.
+            paths.Parents ??= [new(roots[0]), new(roots[1]), new(roots[2])];
+            bool packedOnly = ReadShort(paths.Name, roots, paths, candidates);
             if (packedOnly && !store._layout.FullVerification &&
                 store._table.Settled(store._packedPath, store._layout, out var stamp) is { } packed)
             {
@@ -403,7 +409,7 @@ internal sealed partial class RefStore
         private bool ReadShort(string name, string[] roots, ShortNames? paths, Span<Candidate> candidates)
         {
             // Probe each directory even on a hit to catch symlink replacements.
-            int active = _activeRoots ??= CheckRoots(roots, paths?.Remotes);
+            int active = _activeRoots ??= CheckRoots(roots, paths);
             bool packedOnly = true;
             string? remote = null;
             for (int i = 0; i < roots.Length; i++)
@@ -434,8 +440,9 @@ internal sealed partial class RefStore
             return paths;
         }
 
-        private int CheckRoots(string[] paths, FileInfo? remotes)
+        private int CheckRoots(string[] paths, ShortNames? cached)
         {
+            var remotes = cached?.Remotes;
             int active = 0;
             for (int i = 0; i < paths.Length; i++)
             {
@@ -445,7 +452,7 @@ internal sealed partial class RefStore
                 // also make its child probe miss. Prune absent remotes early.
                 if (OperatingSystem.IsLinux() && Prefixes[i] != "refs/remotes/")
                 {
-                    CheckKnownDirectory(path);
+                    CheckKnownDirectory(path, cached?.Parents?[i]);
                 }
                 else if (remotes is not null)
                 {
@@ -460,6 +467,7 @@ internal sealed partial class RefStore
 
         internal GitReference? MatchQualified(Qualified paths)
         {
+            paths.Parents ??= [new(paths.Root), new(paths.Parent)];
             var name = new RefName(paths.Name);
             var value = ReadQualified(paths);
             if (value is null && paths.CanUseSnapshot &&
@@ -494,8 +502,16 @@ internal sealed partial class RefStore
 
         private string? ReadQualified(Qualified paths)
         {
-            CheckKnownDirectory(paths.Root);
-            CheckKnownDirectory(paths.Parent);
+            if (paths.Parents is { } parents)
+            {
+                CheckKnownDirectory(paths.Root, parents[0]);
+                CheckKnownDirectory(paths.Parent, parents[1]);
+            }
+            else
+            {
+                CheckKnownDirectory(paths.Root, null);
+                CheckKnownDirectory(paths.Parent, null);
+            }
             string? value = ReadLeaf(paths, paths.Leaf, out _);
             store.ReturnPaths(paths);
             return value;
@@ -562,9 +578,8 @@ internal sealed partial class RefStore
             return attributes;
         }
 
-        private void CheckKnownDirectory(string path)
+        private void CheckKnownDirectory(string path, DirectoryInfo? parent)
         {
-            // ResolveLinkTarget avoids a FileInfo for ordinary directories.
             // Avoid throwing repeatedly on a pruned or empty namespace.
             if (store._missingDirectory)
             {
@@ -573,7 +588,10 @@ internal sealed partial class RefStore
             }
             try
             {
-                if (File.ResolveLinkTarget(path, returnFinalTarget: false) != null)
+                var target = parent is null
+                    ? File.ResolveLinkTarget(path, returnFinalTarget: false)
+                    : parent.ResolveLinkTarget(returnFinalTarget: false);
+                if (target != null)
                     throw new NotSupportedException("Filesystem links within the reference store are unsupported.");
             }
             catch (FileNotFoundException) { store._missingDirectory = true; }
