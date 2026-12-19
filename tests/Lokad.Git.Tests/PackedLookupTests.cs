@@ -272,6 +272,56 @@ public sealed class PackedLookupTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public async Task SettledShortNamesTrackDirectOverridesByValueAndSpelling(bool sha256)
+    {
+        using var fixture = new ReaderFixture(sha256, true);
+        var repo = Repository.Open(fixture.DirectoryPath);
+        var tip = ObjectId.Parse(fixture.TipId);
+        var first = ObjectId.Parse(fixture.FirstCommitId);
+        string branch = Path.Combine(fixture.DirectoryPath, "refs/heads/topic");
+        string tag = Path.Combine(fixture.DirectoryPath, "refs/tags/topic");
+        File.WriteAllText(branch, tip + "\n");
+        var timestamp = File.GetLastWriteTimeUtc(branch);
+        var topic = new GitReference("refs/heads/topic", tip);
+        Assert.Equal(topic, repo.FindReference("topic"));
+        if (OperatingSystem.IsLinux()) await Task.Delay(1100);
+        for (int i = 0; i < 3; i++) Assert.Equal(topic, repo.FindReference("topic"));
+
+        File.WriteAllText(branch, first + "\n");
+        File.SetLastWriteTimeUtc(branch, timestamp);
+        Assert.Equal(new GitReference(topic.Name, first), repo.FindReference("topic"));
+        File.Move(branch, tag);
+        Assert.Equal(new GitReference("refs/tags/topic", first), repo.FindReference("topic"));
+        File.WriteAllText(branch, first + "\n");
+        Assert.Throws<AmbiguousRevisionException>(() => repo.FindReference("topic"));
+        File.Delete(tag);
+        for (int i = 0; i < 3; i++) Assert.Equal(first, repo.ResolveCommit("topic"));
+        File.WriteAllText(branch, "ref: refs/tags/light\n");
+        Assert.Equal(new GitReference(topic.Name, first, "refs/tags/light"), repo.FindReference("topic"));
+        File.Delete(branch);
+        Assert.Null(repo.FindReference("topic"));
+
+        var main = new GitReference("refs/heads/main", tip);
+        string path = Path.Combine(fixture.DirectoryPath, main.Name);
+        for (int i = 0; i < 3; i++) Assert.Equal(main, repo.FindReference("main"));
+        File.WriteAllText(path, first + "\n");
+        for (int i = 0; i < 3; i++) Assert.Equal(first, repo.ResolveCommit("main"));
+        File.Delete(path);
+        Assert.Equal(main, repo.FindReference("main"));
+
+        File.WriteAllText(branch, first + "\n");
+        for (int i = 0; i < 3; i++) Assert.Equal(first, repo.ResolveCommit("topic"));
+        string packed = Path.Combine(fixture.DirectoryPath, "packed-refs");
+        var table = File.ReadAllText(packed);
+        File.WriteAllText(packed + ".lock", table.Replace("refs/tags/light", "refs/tags/topic", StringComparison.Ordinal));
+        File.SetLastWriteTimeUtc(packed + ".lock", File.GetLastWriteTimeUtc(packed));
+        File.Move(packed + ".lock", packed, true);
+        Assert.Throws<AmbiguousRevisionException>(() => repo.FindReference("topic"));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task SettledShortNamesRecheckSymbolsRemoteHeadsAndNewPackedSpellings(bool sha256)
     {
         using var fixture = new ReaderFixture(sha256, true);

@@ -48,6 +48,7 @@ internal sealed partial class RefStore
         internal DirectoryInfo[]? Parents;
         internal PackedTable.Stamp? MatchStamp;
         internal GitReference? Match;
+        internal string? MatchLoose;
 
         internal ShortNames(string name, string[] roots) : base(name)
         {
@@ -395,15 +396,18 @@ internal sealed partial class RefStore
             // The remotes directory already has its own metadata probe.
             paths.Parents ??= [new(roots[0]), new(roots[1]), new(roots[2])];
             bool packedOnly = ReadShort(paths.Name, roots, paths, candidates);
-            if (packedOnly && !store._layout.FullVerification &&
+            Candidate direct = default;
+            if ((packedOnly || SingleDirect(candidates, out direct)) && !store._layout.FullVerification &&
                 store._table.Settled(store._packedPath, store._layout, out var stamp) is { } packed)
             {
-                // A stamp belongs to one verified snapshot. Remember the
-                // unique match or absence without retaining the whole table.
-                if (!ReferenceEquals(paths.MatchStamp, stamp))
+                // ReadLoose reuses a string only after comparing the fresh bytes.
+                // The same ID can move between spellings under one packed stamp.
+                if (!ReferenceEquals(paths.MatchStamp, stamp) || !ReferenceEquals(paths.MatchLoose, direct.Loose) ||
+                    (direct.Loose is not null && paths.Match?.Name != direct.Name.Value))
                 {
                     _packed = packed;
                     paths.Match = Match(paths.Name, candidates);
+                    paths.MatchLoose = direct.Loose;
                     paths.MatchStamp = stamp;
                 }
                 var match = paths.Match;
@@ -413,6 +417,19 @@ internal sealed partial class RefStore
             store.ReturnPaths(paths);
             CheckPacked(candidates);
             return Match(paths.Name, candidates);
+        }
+
+        private static bool SingleDirect(ReadOnlySpan<Candidate> candidates, out Candidate direct)
+        {
+            direct = default;
+            foreach (ref readonly var candidate in candidates)
+            {
+                if (candidate.FirstTarget is not null) return false;
+                if (candidate.Loose is null) continue;
+                if (direct.Loose is not null) return false;
+                direct = candidate;
+            }
+            return direct.Loose is not null;
         }
 
         private bool ReadShort(string name, string[] roots, ShortNames? paths, Span<Candidate> candidates)
