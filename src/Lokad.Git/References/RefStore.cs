@@ -3,13 +3,31 @@ namespace Lokad.Git;
 internal sealed partial class RefStore
 {
     private const int MaxTableBytes = 32 * 1024 * 1024;
-    // Per spelling, charge each retained directory the full leaf path length
-    // plus an allowance for the descriptor and array entry, in UTF-16 units.
+    // Per spelling, charge the actual prefix length plus the descriptor or
+    // string overhead and array entry, in UTF-16 units.
     private const int ParentPathBudget = 16 * 1024;
     private const int DirectoryOverhead = 128;
+    private const int CompactOverhead = 32; // Holder and array header.
+    private const int ArraySlot = 4;
 
-    internal static int CachedParentCount(int levels, int pathLength) =>
-        Math.Min(levels, ParentPathBudget / (pathLength + DirectoryOverhead));
+    // Allow 20 bytes for the header, two for the terminator and round up
+    // to eight-byte alignment on 64-bit .NET.
+    private static int StringCost(int length) => (length + 11 + 3) & ~3;
+
+    internal static (int Count, bool Compact) ParentCapacity(int levels, string path, int rootLength)
+    {
+        if (levels <= ParentPathBudget / (path.Length + DirectoryOverhead)) return (levels, false);
+
+        int length = 0, end = rootLength, compact = CompactOverhead;
+        for (int i = 0; i < levels; i++)
+        {
+            end = path.IndexOf('/', end + 1);
+            length += end;
+            compact += ArraySlot + StringCost(end);
+            if (compact > ParentPathBudget) return (i, true);
+        }
+        return (levels, length + levels * DirectoryOverhead > ParentPathBudget);
+    }
 
     private readonly PackedTable _table = new();
 
@@ -85,8 +103,35 @@ internal sealed partial class RefStore
     private struct ParentProbes
     {
         internal DirectoryInfo?[]? Directories;
+        internal CompactParents? Compact;
         // Length of the prefix to probe with readlink. Recheck every component.
         internal int LinkChecks;
+    }
+
+    // For very deep names keep strings instead of a DirectoryInfo per prefix.
+    // Only the first missing directory needs a reusable metadata probe.
+    private sealed class CompactParents(int count)
+    {
+        internal readonly string?[] Paths = new string?[count];
+        internal DirectoryInfo? Missing;
+        private int _remaining = ParentPathBudget - CompactOverhead - ArraySlot * count;
+
+        internal void Add(int index, string path)
+        {
+            _remaining -= StringCost(path.Length);
+            Paths[index] = path;
+        }
+
+        internal void RememberMissing(int index, DirectoryInfo directory)
+        {
+            // Descendants of a missing directory can give up their space.
+            for (int j = index + 1; j < Paths.Length && Paths[j] is { } path; j++)
+            {
+                _remaining += StringCost(path.Length);
+                Paths[j] = null;
+            }
+            if (_remaining >= DirectoryOverhead) Missing = directory;
+        }
     }
 
     private sealed class NestedShort(string name, string[] roots, int levels) : ShortNames(name, roots)
@@ -610,7 +655,16 @@ internal sealed partial class RefStore
 
         private static bool CheckNestedDirectories(ref ParentProbes probes, string root, FileInfo leaf, int levels)
         {
-            var directories = probes.Directories ??= new DirectoryInfo?[CachedParentCount(levels, leaf.FullName.Length)];
+            if (probes.Directories is null && probes.Compact is null)
+            {
+                var (count, compact) = ParentCapacity(levels, leaf.FullName, root.Length);
+                if (compact) probes.Compact = new CompactParents(count);
+                else probes.Directories = new DirectoryInfo?[count];
+            }
+            if (probes.Compact is { } paths)
+                return CheckCompactParents(paths, ref probes.LinkChecks, root.Length, leaf.FullName, levels);
+
+            var directories = probes.Directories!;
             for (int i = 0; i < directories.Length; i++)
             {
                 var directory = directories[i];
@@ -632,14 +686,38 @@ internal sealed partial class RefStore
                 if (Attributes(directory) == null) return false;
                 probes.LinkChecks = i + 1;
             }
-            if (directories.Length == levels) return true;
+            return true;
+        }
 
-            // Continue checking links past the cache budget. Nothing below
-            // the first missing parent needs to be probed or retained.
-            int offset = directories.Length == 0 ? root.Length : directories[^1]!.FullName.Length;
-            while ((offset = leaf.FullName.IndexOf('/', offset + 1)) >= 0)
+        private static bool CheckCompactParents(CompactParents parents, ref int linkChecks, int offset, string leaf, int levels)
+        {
+            for (int i = 0; i < levels; i++)
             {
-                if (Attributes(leaf.FullName[..offset]) == null) return false;
+                // Continue probing beyond the budget without retaining those paths.
+                bool cache = i < parents.Paths.Length;
+                var path = cache ? parents.Paths[i] : null;
+                if (path is null)
+                {
+                    path = leaf[..leaf.IndexOf('/', offset + 1)];
+                    if (cache) parents.Add(i, path);
+                }
+                offset = path.Length;
+                if (i < linkChecks)
+                {
+                    if (CheckExistingDirectory(path, null)) continue;
+                    linkChecks = i;
+                    parents.Missing = null;
+                    return false;
+                }
+                var directory = parents.Missing ?? new DirectoryInfo(path);
+                directory.Refresh();
+                if (Attributes(directory) == null)
+                {
+                    if (cache && parents.Missing is null) parents.RememberMissing(i, directory);
+                    return false;
+                }
+                parents.Missing = null;
+                linkChecks = i + 1;
             }
             return true;
         }

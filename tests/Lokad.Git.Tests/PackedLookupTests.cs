@@ -508,13 +508,61 @@ public sealed class PackedLookupTests
     }
 
     [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void DeepLookupsRecoverWhenTheFirstMissingParentChanges(bool sha256, bool full)
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        using var fixture = new ReaderFixture(sha256, true);
+        string prefix = new string('s', 113);
+        string suffix = prefix + "/" + string.Concat(Enumerable.Repeat("x/", 63)) + "v1";
+        string name = "refs/tags/" + suffix;
+        string path = Path.Combine(fixture.DirectoryPath, name);
+        string first = Path.Combine(fixture.DirectoryPath, "refs/tags", prefix);
+        string last = Path.GetDirectoryName(path)!;
+        File.WriteAllText(Path.Combine(fixture.DirectoryPath, "packed-refs"),
+            $"# pack-refs with: sorted \n{fixture.TipId} {name}\n");
+        var repo = Repository.Open(fixture.DirectoryPath, new RepositoryOptions { FullVerification = full });
+        var packed = ObjectId.Parse(fixture.TipId);
+        var loose = ObjectId.Parse(fixture.FirstCommitId);
+        void CheckBoth(ObjectId id)
+        {
+            for (int i = 0; i < 3; i++)
+            {
+                Assert.Equal(id, repo.FindReference(name)?.Id);
+                Assert.Equal(id, repo.FindReference(suffix)?.Id);
+            }
+        }
+
+        CheckBoth(packed);
+        Directory.CreateDirectory(last);
+        File.WriteAllText(path, fixture.FirstCommitId + "\n");
+        CheckBoth(loose);
+        Directory.Move(last, last + "-saved");
+        CheckBoth(packed);
+        Directory.Move(first, first + "-saved");
+        CheckBoth(packed);
+        Directory.Move(first + "-saved", first);
+        CheckBoth(packed);
+        Directory.CreateSymbolicLink(last, last + "-saved");
+        Assert.Throws<NotSupportedException>(() => repo.FindReference(name));
+        Assert.Throws<NotSupportedException>(() => repo.FindReference(suffix));
+        File.Delete(last);
+        Directory.Move(last + "-saved", last);
+        CheckBoth(loose);
+        Parallel.For(0, 32, i => Assert.Equal(loose, repo.FindReference(i % 2 == 0 ? name : suffix)?.Id));
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void DeepLookupsRejectLinksOnBothSidesOfTheCacheLimit(bool full)
     {
         if (!OperatingSystem.IsLinux()) return;
         using var fixture = new ReaderFixture(false, true);
-        const int depth = 100;
+        const int depth = 160;
         string suffix = string.Concat(Enumerable.Repeat("x/", depth)) + "v1";
         string name = "refs/tags/" + suffix;
         string path = Path.Combine(fixture.DirectoryPath, name);
@@ -525,9 +573,11 @@ public sealed class PackedLookupTests
         {
             // The fully qualified spelling also probes "tags" as a nested parent.
             int levels = lookup == name ? depth + 1 : depth;
-            int cached = RefStore.CachedParentCount(levels, path.Length);
+            string root = Path.Combine(fixture.DirectoryPath, lookup == name ? "refs" : "refs/tags");
+            var (cached, compact) = RefStore.ParentCapacity(levels, path, root.Length);
+            Assert.True(compact);
             Assert.InRange(cached, 2, levels - 1);
-            foreach (int level in new[] { cached, cached + 1, levels })
+            foreach (int level in new[] { 1, cached, cached + 1, levels })
             foreach (bool dangling in new[] { false, true })
             {
                 var parent = Path.GetDirectoryName(path)!;

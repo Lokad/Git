@@ -13,9 +13,11 @@ internal static partial class LibGit2Comparison
     private const string NestedMissing = "refs10000-nested-missing";
     private const string DepthPresent = "refs10000-depth-present";
     private const string DepthMissing = "refs10000-depth-missing";
+    private const string LongPresent = "refs10000-long-present";
+    private const string LongMissing = "refs10000-long-missing";
     private static readonly string[] ReferenceLayouts =
         ["refs10", "refs10000", PrunedRefs, NoHeads, NoTags, Restored, NestedPresent, NestedMissing,
-            DepthPresent, DepthMissing];
+            DepthPresent, DepthMissing, LongPresent, LongMissing];
     private static readonly (string Kind, string Prefix, string Name)[] NestedNames =
     [
         ("branch", "refs/heads/", "feature/work"),
@@ -23,11 +25,21 @@ internal static partial class LibGit2Comparison
         ("remote", "refs/remotes/", "origin/feature000123")
     ];
 
-    // Keep the suffix at 66 ASCII bytes. Each depth has a distinct first directory.
-    private static readonly (int Depth, string Name)[] DepthTags = new[] { 2, 8, 9, 16, 32 }
-        .Select(depth => (Depth: depth, Name: new string('s', 65 - 2 * depth) + "/" +
-            string.Concat(Enumerable.Repeat("x/", depth - 1)) + "v1"))
-        .OrderBy(t => t.Name, StringComparer.Ordinal).ToArray();
+    // Keep the suffix length fixed within each layout. Each depth has a distinct first directory.
+    private static readonly (int Depth, string Name)[] DepthTags = MakeTags(66, 2, 8, 9, 16, 32);
+    private static readonly (int Depth, string Name)[] LongTags = MakeTags(242, 32, 48, 64);
+
+    private static (int Depth, string Name)[] MakeTags(int length, params int[] depths) =>
+        depths.Select(depth => (Depth: depth, Name: new string('s', length - 1 - 2 * depth) + "/" +
+                string.Concat(Enumerable.Repeat("x/", depth - 1)) + "v1"))
+            .OrderBy(t => t.Name, StringComparer.Ordinal).ToArray();
+
+    private static (int Depth, string Name)[] TagsFor(string layout) => layout switch
+    {
+        DepthPresent or DepthMissing => DepthTags,
+        LongPresent or LongMissing => LongTags,
+        _ => []
+    };
 
     private sealed record Case(string Suite, string Fixture, string Name, Query Query,
         bool Fresh = false, string Argument = "", int Capacity = 32768, int Limit = int.MaxValue)
@@ -67,9 +79,9 @@ internal static partial class LibGit2Comparison
 
         foreach (var layout in ReferenceLayouts)
         {
-            if (layout is DepthPresent or DepthMissing)
+            if (TagsFor(layout) is { Length: > 0 } tags)
             {
-                foreach (var (depth, name) in DepthTags)
+                foreach (var (depth, name) in tags)
                 {
                     yield return new("refs", layout, $"{layout}-{depth}-full-tag", Query.Reference, Argument: "refs/tags/" + name);
                     yield return new("refs", layout, $"{layout}-{depth}-tag", Query.Reference, Argument: name);
@@ -291,9 +303,9 @@ internal static partial class LibGit2Comparison
     private static void PrepareRefs(ReaderFixture fixture, string layout)
     {
         int count = layout == "refs10" ? 10 : 10_000;
-        bool deep = layout is DepthPresent or DepthMissing;
-        bool nested = deep || layout is NestedPresent or NestedMissing;
-        bool present = layout is NestedPresent or DepthPresent;
+        var tags = TagsFor(layout);
+        bool nested = tags.Length > 0 || layout is NestedPresent or NestedMissing;
+        bool present = layout is NestedPresent or DepthPresent or LongPresent;
         using (var writer = File.CreateText(Path.Combine(fixture.DirectoryPath, "packed-refs")))
         {
             writer.NewLine = "\n";
@@ -301,14 +313,13 @@ internal static partial class LibGit2Comparison
             if (nested) writer.WriteLine($"{fixture.TipId} refs/heads/feature/work");
             writer.WriteLine($"{fixture.TipId} refs/heads/main");
             writer.WriteLine($"{fixture.FirstCommitId} refs/heads/topic");
-            int remotes = count - (nested ? 6 : 4) - (deep ? DepthTags.Length : 0);
+            int remotes = count - (nested ? 6 : 4) - tags.Length;
             for (int i = 0; i < remotes; i++)
                 writer.WriteLine($"{fixture.TipId} refs/remotes/origin/feature{i:D6}");
             writer.WriteLine($"{fixture.FirstCommitId} refs/tags/light");
             if (nested) writer.WriteLine($"{fixture.FirstCommitId} refs/tags/release/2026/v1");
-            if (deep)
-                foreach (var (_, name) in DepthTags)
-                    writer.WriteLine($"{fixture.FirstCommitId} refs/tags/{name}");
+            foreach (var (_, name) in tags)
+                writer.WriteLine($"{fixture.FirstCommitId} refs/tags/{name}");
             writer.WriteLine($"{fixture.TagId} refs/tags/v1");
             writer.WriteLine($"^{fixture.TaggedCommitId}");
         }
@@ -320,11 +331,12 @@ internal static partial class LibGit2Comparison
         if (layout is PrunedRefs or NoTags)
             Directory.Delete(Path.Combine(fixture.DirectoryPath, "refs/tags"));
         if (present)
+        {
             foreach (var (_, prefix, name) in NestedNames)
                 Directory.CreateDirectory(Path.GetDirectoryName(Path.Combine(fixture.DirectoryPath, prefix + name))!);
-        if (layout == DepthPresent)
-            foreach (var (_, name) in DepthTags)
+            foreach (var (_, name) in tags)
                 Directory.CreateDirectory(Path.GetDirectoryName(Path.Combine(fixture.DirectoryPath, "refs/tags", name))!);
+        }
         var repo = Repository.Open(fixture.DirectoryPath);
         if (repo.EnumerateReferences().Count() != count || repo.FindReference("absent") != null ||
             repo.FindReference("v1")?.Id != ObjectId.Parse(fixture.TagId) ||
@@ -341,16 +353,16 @@ internal static partial class LibGit2Comparison
                     repo.FindReference(name)?.Id != expected || repo.FindReference(prefix + name)?.Id != expected)
                     throw new InvalidDataException($"Unexpected nested reference {name} in {layout}.");
             }
-        if (deep)
-            foreach (var (depth, name) in DepthTags)
-            {
-                var expected = new GitReference("refs/tags/" + name, ObjectId.Parse(fixture.FirstCommitId));
-                string path = Path.Combine(fixture.DirectoryPath, expected.Name);
-                if (name.Length != 66 || name.Count(c => c == '/') != depth ||
-                    Directory.Exists(Path.GetDirectoryName(path)) != present ||
-                    repo.FindReference(name) != expected || repo.FindReference(expected.Name) != expected)
-                    throw new InvalidDataException($"Unexpected tag at depth {depth} in {layout}.");
-            }
+        int length = layout is LongPresent or LongMissing ? 242 : 66;
+        foreach (var (depth, name) in tags)
+        {
+            var expected = new GitReference("refs/tags/" + name, ObjectId.Parse(fixture.FirstCommitId));
+            string path = Path.Combine(fixture.DirectoryPath, expected.Name);
+            if (name.Length != length || name.Count(c => c == '/') != depth ||
+                Directory.Exists(Path.GetDirectoryName(path)) != present ||
+                repo.FindReference(name) != expected || repo.FindReference(expected.Name) != expected)
+                throw new InvalidDataException($"Unexpected tag at depth {depth} in {layout}.");
+        }
     }
 
     internal static void VerifyReferences()
