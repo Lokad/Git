@@ -228,6 +228,50 @@ public sealed class PackedLookupTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public async Task RepeatedFullNamesTrackHitsAndMissesAcrossPackedTableReplacement(bool sha256)
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        using var fixture = new ReaderFixture(sha256, true);
+        const string oldName = "refs/tags/light", newName = "refs/tags/other";
+        string path = Path.Combine(fixture.DirectoryPath, "packed-refs");
+        string table = File.ReadAllText(path);
+        var timestamp = File.GetLastWriteTimeUtc(path);
+        var oldReader = Repository.Open(fixture.DirectoryPath);
+        var newReader = Repository.Open(fixture.DirectoryPath);
+        var id = ObjectId.Parse(fixture.FirstCommitId);
+
+        var original = new GitReference(oldName, id);
+        var replacement = new GitReference(newName, id);
+        void Check(GitReference? oldRef, GitReference? newRef)
+        {
+            for (int i = 0; i < 3; i++)
+            {
+                Assert.Equal(oldRef, oldReader.FindReference(oldName));
+                Assert.Equal(newRef, newReader.FindReference(newName));
+            }
+        }
+
+        Check(original, null);
+        await Task.Delay(1100);
+        Check(original, null);
+
+        string loose = Path.Combine(fixture.DirectoryPath, newName);
+        File.WriteAllText(loose, "ref: refs/heads/main\n");
+        Assert.Equal(fixture.TipId, newReader.ResolveCommit(newName).ToString());
+        File.Delete(loose);
+        Check(original, null);
+
+        File.WriteAllText(path + ".lock", table.Replace(oldName, newName, StringComparison.Ordinal));
+        File.SetLastWriteTimeUtc(path + ".lock", timestamp);
+        File.Move(path + ".lock", path, true);
+        Check(null, replacement);
+        await Task.Delay(1100);
+        Check(null, replacement);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task SettledShortNamesRecheckSymbolsRemoteHeadsAndNewPackedSpellings(bool sha256)
     {
         using var fixture = new ReaderFixture(sha256, true);

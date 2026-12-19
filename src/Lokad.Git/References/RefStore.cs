@@ -18,9 +18,16 @@ internal sealed partial class RefStore
     {
         internal readonly string Name = name;
         internal string? Recent;
-        // Create these on the first repeat. Only the paths are reusable,
-        // since a directory can be replaced by a link between lookups.
-        internal DirectoryInfo[]? Parents;
+    }
+
+    // Created on the first repeated full name. Recheck both parent links
+    // on every lookup, even when the packed result is still valid.
+    private sealed class QualifiedProbes(string root, string parent)
+    {
+        internal readonly DirectoryInfo Root = new(root);
+        internal readonly DirectoryInfo Parent = new(parent);
+        internal PackedTable.Stamp? MatchStamp;
+        internal GitReference? Match;
     }
 
     private sealed class Qualified(string name, string root, string parent, FileInfo leaf, bool canUseSnapshot)
@@ -30,6 +37,7 @@ internal sealed partial class RefStore
         internal readonly string Root = root;
         internal readonly string Parent = parent;
         internal readonly FileInfo Leaf = leaf;
+        internal QualifiedProbes? Probes;
     }
 
     private sealed class ShortNames : LookupPaths
@@ -37,6 +45,7 @@ internal sealed partial class RefStore
         internal readonly RefName[] Candidates = new RefName[5];
         internal readonly FileInfo[] Loose = new FileInfo[4];
         internal readonly FileInfo Remotes;
+        internal DirectoryInfo[]? Parents;
         internal PackedTable.Stamp? MatchStamp;
         internal GitReference? Match;
 
@@ -470,13 +479,24 @@ internal sealed partial class RefStore
 
         internal GitReference? MatchQualified(Qualified paths)
         {
-            paths.Parents ??= [new(paths.Root), new(paths.Parent)];
+            var probes = paths.Probes ??= new(paths.Root, paths.Parent);
             var name = new RefName(paths.Name);
             var value = ReadQualified(paths);
             if (value is null && paths.CanUseSnapshot &&
-                store._table.Settled(store._packedPath, store._layout, out _) is { } packed)
-                return packed.GetValueOrDefault(name.Value);
+                store._table.Settled(store._packedPath, store._layout, out var stamp) is { } packed)
+            {
+                // Each verified table has its own stamp, including for misses.
+                if (!ReferenceEquals(probes.MatchStamp, stamp))
+                {
+                    probes.Match = packed.GetValueOrDefault(name.Value);
+                    probes.MatchStamp = stamp;
+                }
+                var match = probes.Match;
+                store.ReturnPaths(paths);
+                return match;
+            }
 
+            store.ReturnPaths(paths);
             var candidate = Follow(name, value);
             CheckPacked(new ReadOnlySpan<Candidate>(in candidate));
             return Resolve(candidate);
@@ -489,7 +509,7 @@ internal sealed partial class RefStore
                 return ReadLoose(name);
 
             // Only reuse paths for a previously validated name. Every
-            // probe still checks both parent links and refreshes the leaf.
+            // lookup checks for links and refreshes the leaf if its parents exist.
             if (store.TakePaths(name.Value) is not Qualified paths)
             {
                 var tail = name.Value.AsSpan(5);
@@ -500,17 +520,17 @@ internal sealed partial class RefStore
                 paths = new Qualified(name.Value, root, parent, new FileInfo(Path.Join(parent, tail[(split + 1)..])),
                     !name.IsPrivate && !store._layout.FullVerification);
             }
-            return ReadQualified(paths);
+            var value = ReadQualified(paths);
+            store.ReturnPaths(paths);
+            return value;
         }
 
         private string? ReadQualified(Qualified paths)
         {
-            var parents = paths.Parents;
-            string? value = CheckKnownDirectory(paths.Root, parents?[0]) &&
-                CheckKnownDirectory(paths.Parent, parents?[1])
+            var probes = paths.Probes;
+            return CheckKnownDirectory(paths.Root, probes?.Root) &&
+                CheckKnownDirectory(paths.Parent, probes?.Parent)
                 ? ReadLeaf(paths, paths.Leaf, out _) : null;
-            store.ReturnPaths(paths);
-            return value;
         }
 
         private static string? ReadLeaf(LookupPaths paths, FileInfo file, out string? directory)
