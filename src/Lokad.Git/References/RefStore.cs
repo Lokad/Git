@@ -12,8 +12,8 @@ internal sealed partial class RefStore
     // A pair often repeats both spellings. Only the caller that takes a
     // slot may use its mutable FileInfo objects. A busy slot is a miss.
     private LookupPaths? _recent, _other;
-    private volatile bool _missingNamespace;
-    private volatile bool _missingRoot;
+    private int _missingDirectories;
+    private const int RootBit = 1, TagsBit = 2, HeadsBit = 4, OtherBit = 8;
 
     private abstract class LookupPaths(string name)
     {
@@ -34,6 +34,8 @@ internal sealed partial class RefStore
     private sealed class Qualified(string name, string root, string parent, FileInfo leaf, bool canUseSnapshot)
         : LookupPaths(name)
     {
+        internal readonly int ParentBit = name.StartsWith("refs/heads/", StringComparison.Ordinal) ? HeadsBit :
+            name.StartsWith("refs/tags/", StringComparison.Ordinal) ? TagsBit : OtherBit;
         internal readonly bool CanUseSnapshot = canUseSnapshot;
         internal readonly string Root = root;
         internal readonly string Parent = parent;
@@ -496,10 +498,10 @@ internal sealed partial class RefStore
             // Bits follow Prefixes in order. Even after pruning, check each
             // parent for links before probing any of its children.
             var parents = cached?.Parents;
-            if (!CheckKnownDirectory(paths[0], parents?[0], root: true)) return 0;
+            if (!CheckKnownDirectory(paths[0], parents?[0], RootBit)) return 0;
             int active = 1 << 0;
-            if (CheckKnownDirectory(paths[1], parents?[1], root: false)) active |= 1 << 1;
-            if (CheckKnownDirectory(paths[2], parents?[2], root: false)) active |= 1 << 2;
+            if (CheckKnownDirectory(paths[1], parents?[1], TagsBit)) active |= 1 << 1;
+            if (CheckKnownDirectory(paths[2], parents?[2], HeadsBit)) active |= 1 << 2;
             if (cached is null)
             {
                 if (Attributes(paths[3]) != null) active |= 1 << 3;
@@ -563,8 +565,8 @@ internal sealed partial class RefStore
         private string? ReadQualified(Qualified paths)
         {
             var probes = paths.Probes;
-            return CheckKnownDirectory(paths.Root, probes?.Root, root: true) &&
-                CheckKnownDirectory(paths.Parent, probes?.Parent, root: false)
+            return CheckKnownDirectory(paths.Root, probes?.Root, RootBit) &&
+                CheckKnownDirectory(paths.Parent, probes?.Parent, paths.ParentBit)
                 ? ReadLeaf(paths, paths.Leaf, out _) : null;
         }
 
@@ -629,12 +631,12 @@ internal sealed partial class RefStore
             return attributes;
         }
 
-        private bool CheckKnownDirectory(string path, DirectoryInfo? parent, bool root)
+        private bool CheckKnownDirectory(string path, DirectoryInfo? parent, int bit)
         {
             // Remember which probe to use, never whether the directory exists.
             // ResolveLinkTarget throws on missing directories. Pruning heads
-            // or tags still leaves refs itself available for the cheaper check.
-            if (root ? store._missingRoot : store._missingNamespace)
+            // should leave both refs and tags on the cheaper link check.
+            if ((Volatile.Read(ref store._missingDirectories) & bit) != 0)
             {
                 if (parent is null) return Attributes(path) != null;
                 parent.Refresh();
@@ -651,8 +653,7 @@ internal sealed partial class RefStore
             }
             catch (FileNotFoundException) { }
             catch (DirectoryNotFoundException) { }
-            if (root) store._missingRoot = true;
-            else store._missingNamespace = true;
+            Interlocked.Or(ref store._missingDirectories, bit);
             return false;
         }
 

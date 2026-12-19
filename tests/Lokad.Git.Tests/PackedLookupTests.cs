@@ -471,6 +471,40 @@ public sealed class PackedLookupTests
     }
 
     [Theory]
+    [InlineData(false, "heads", "main", "v1")]
+    [InlineData(true, "heads", "main", "v1")]
+    [InlineData(false, "tags", "v1", "main")]
+    [InlineData(true, "tags", "v1", "main")]
+    public void ShortAndQualifiedLookupsRecheckBothNamespacesAfterPruningOne(
+        bool sha256, string missing, string name, string sibling)
+    {
+        using var fixture = new ReaderFixture(sha256, true);
+        var repo = Repository.Open(fixture.DirectoryPath);
+        var packed = repo.FindReference(name)!;
+        var other = repo.FindReference(sibling)!;
+        var path = Path.Combine(fixture.DirectoryPath, "refs", missing);
+        Directory.Delete(path);
+        for (int i = 0; i < 3; i++)
+        {
+            Assert.Equal(packed, repo.FindReference(name));
+            Assert.Equal(other, repo.FindReference(other.Name));
+        }
+
+        Directory.CreateDirectory(path);
+        File.WriteAllText(Path.Combine(path, name), fixture.FirstCommitId + "\n");
+        var loose = new GitReference(packed.Name, ObjectId.Parse(fixture.FirstCommitId));
+        Assert.Equal(loose, repo.FindReference(packed.Name));
+        Assert.Equal(loose, repo.FindReference(name));
+
+        if (!OperatingSystem.IsLinux()) return;
+        string present = Path.GetDirectoryName(Path.Combine(fixture.DirectoryPath, other.Name))!;
+        Directory.Move(present, present + "-old");
+        Directory.CreateSymbolicLink(present, present + "-old");
+        Assert.Throws<NotSupportedException>(() => repo.FindReference(other.Name));
+        Assert.Throws<NotSupportedException>(() => repo.FindReference(name));
+    }
+
+    [Theory]
     [InlineData("main", "refs/heads", false)]
     [InlineData("refs/heads/main", "refs/heads", true)]
     [InlineData("v1", "refs/tags", true)]

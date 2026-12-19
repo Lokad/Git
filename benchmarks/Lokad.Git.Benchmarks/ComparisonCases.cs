@@ -6,6 +6,9 @@ namespace Lokad.Git.Benchmarks;
 internal static partial class LibGit2Comparison
 {
     private const string PrunedRefs = "refs10000-pruned";
+    private const string NoHeads = "refs10000-no-heads";
+    private const string NoTags = "refs10000-no-tags";
+    private static readonly string[] ReferenceLayouts = ["refs10", "refs10000", PrunedRefs, NoHeads, NoTags];
 
     private sealed record Case(string Suite, string Fixture, string Name, Query Query,
         bool Fresh = false, string Argument = "", int Capacity = 32768, int Limit = int.MaxValue)
@@ -43,9 +46,9 @@ internal static partial class LibGit2Comparison
         foreach (var layout in RangePacks.Layouts.Append("standard"))
             yield return new("repack", "compression-" + layout, "compression-" + layout, Query.Range, true);
 
-        foreach (var layout in new[] { "refs10", "refs10000", PrunedRefs })
+        foreach (var layout in ReferenceLayouts)
         {
-            bool pruned = layout == PrunedRefs;
+            bool pruned = layout is PrunedRefs or NoHeads or NoTags;
             foreach (var (suffix, name) in new[] { ("branch", "main"), ("tag", "v1"),
                 ("full-branch", "refs/heads/main"), ("full-tag", "refs/tags/v1"), ("override", "topic") })
             {
@@ -185,8 +188,7 @@ internal static partial class LibGit2Comparison
                     case "refs":
                         using (var fixture = new ReaderFixture(false, true))
                         {
-                            bool pruned = group.Key == PrunedRefs;
-                            PrepareRefs(fixture, pruned ? 10_000 : int.Parse(group.Key.AsSpan(4)), pruned);
+                            PrepareRefs(fixture, group.Key);
                             Check(fixture.DirectoryPath, ObjectId.Parse(fixture.TipId), ObjectId.Parse(fixture.TaggedCommitId));
                         }
                         break;
@@ -249,8 +251,9 @@ internal static partial class LibGit2Comparison
         finally { history?.Cleanup(); }
     }
 
-    private static void PrepareRefs(ReaderFixture fixture, int count, bool pruned)
+    private static void PrepareRefs(ReaderFixture fixture, string layout)
     {
+        int count = layout == "refs10" ? 10 : 10_000;
         using (var writer = File.CreateText(Path.Combine(fixture.DirectoryPath, "packed-refs")))
         {
             writer.NewLine = "\n";
@@ -263,17 +266,17 @@ internal static partial class LibGit2Comparison
             writer.WriteLine($"{fixture.TagId} refs/tags/v1");
             writer.WriteLine($"^{fixture.TaggedCommitId}");
         }
-        if (pruned)
-        {
+        bool noHeads = layout is PrunedRefs or NoHeads;
+        if (noHeads)
             Directory.Delete(Path.Combine(fixture.DirectoryPath, "refs/heads"));
-            Directory.Delete(Path.Combine(fixture.DirectoryPath, "refs/tags"));
-        }
         else
             File.WriteAllText(Path.Combine(fixture.DirectoryPath, "refs/heads/topic"), fixture.TaggedCommitId + "\n");
+        if (layout is PrunedRefs or NoTags)
+            Directory.Delete(Path.Combine(fixture.DirectoryPath, "refs/tags"));
         var repo = Repository.Open(fixture.DirectoryPath);
         if (repo.EnumerateReferences().Count() != count || repo.FindReference("absent") != null ||
             repo.FindReference("v1")?.Id != ObjectId.Parse(fixture.TagId) ||
-            repo.ResolveCommit("topic").ToString() != (pruned ? fixture.FirstCommitId : fixture.TaggedCommitId) ||
+            repo.ResolveCommit("topic").ToString() != (noHeads ? fixture.FirstCommitId : fixture.TaggedCommitId) ||
             repo.ResolveCommit("refs/tags/v1").ToString() != fixture.TaggedCommitId ||
             repo.ResolveCommit("main").ToString() != fixture.TipId)
             throw new InvalidDataException("Unexpected reference fixture.");
@@ -281,10 +284,10 @@ internal static partial class LibGit2Comparison
 
     internal static void VerifyReferences()
     {
-        foreach (bool pruned in new[] { false, true })
+        foreach (var layout in ReferenceLayouts)
         {
             using var fixture = new ReaderFixture(false, true);
-            PrepareRefs(fixture, 10, pruned);
+            PrepareRefs(fixture, layout);
         }
     }
 }

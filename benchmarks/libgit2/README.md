@@ -95,6 +95,10 @@ returns the peeled commit ID. Endpoint reads return both commit records.
 The four `refs10000-pruned-*` cases keep all 10,000 names packed and
 remove the empty `refs/heads` and `refs/tags` directories. They check
 direct lookups of the same branch and tag by short and full name.
+The `refs10000-no-heads-*` and `refs10000-no-tags-*` cases remove only
+the named directory. Before timing, both readers look up the short
+name `v1` and compare the tag ID. This exercises a mix of short and
+qualified lookups after one namespace has been pruned.
 
 The `repack` suite requires an installed Git. It copies the generated history
 into three disposable repositories, then runs `git repack -adfF` with one

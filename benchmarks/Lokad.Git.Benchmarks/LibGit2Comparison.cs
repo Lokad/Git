@@ -98,6 +98,19 @@ internal static partial class LibGit2Comparison
             int Native(int count) =>
                 lokad_git_run(native, directory, nativeQuery, tipHex, baseHex, input, limit, buffer, buffer.Length, count);
 
+            if (item.Fixture is NoHeads or NoTags)
+            {
+                // Exercise both namespaces before timing even a fully qualified name.
+                var prime = item with { Argument = "v1" };
+                int length = Execute(warm!, prime, tip, previous, new GitPath("v1"), buffer, null, null);
+                byte[] tag = buffer[..length];
+                Array.Clear(buffer);
+                if (length != 21 || lokad_git_run(native, directory, Query.Reference, tipHex, baseHex,
+                        "v1\0"u8.ToArray(), limit, buffer, buffer.Length, 1) != length ||
+                    !tag.AsSpan().SequenceEqual(buffer.AsSpan(0, length)))
+                    throw new InvalidOperationException($"Warm-up tag mismatch for {label}.");
+            }
+
             int size = Managed(1);
             byte[] expected = buffer[..size];
             void Validate(int actual)
