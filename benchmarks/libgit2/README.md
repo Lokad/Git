@@ -99,6 +99,10 @@ The `refs10000-no-heads-*` and `refs10000-no-tags-*` cases remove only
 the named directory. Before timing, both readers look up the short
 name `v1` and compare the tag ID. This exercises a mix of short and
 qualified lookups after one namespace has been pruned.
+In the four `refs10000-restored-*` cases, both readers look up the
+packed tag while both directories are absent. Recreate the empty
+directories before validating and timing each short or full name on
+the same open readers. Directory changes are outside the timed loop.
 
 The `refs10000-nested-*` cases use the same packed table in two
 layouts. Look up `feature/work`, `release/2026/v1` and

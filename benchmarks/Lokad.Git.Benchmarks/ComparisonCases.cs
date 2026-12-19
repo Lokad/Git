@@ -8,10 +8,11 @@ internal static partial class LibGit2Comparison
     private const string PrunedRefs = "refs10000-pruned";
     private const string NoHeads = "refs10000-no-heads";
     private const string NoTags = "refs10000-no-tags";
+    private const string Restored = "refs10000-restored";
     private const string NestedPresent = "refs10000-nested-present";
     private const string NestedMissing = "refs10000-nested-missing";
     private static readonly string[] ReferenceLayouts =
-        ["refs10", "refs10000", PrunedRefs, NoHeads, NoTags, NestedPresent, NestedMissing];
+        ["refs10", "refs10000", PrunedRefs, NoHeads, NoTags, Restored, NestedPresent, NestedMissing];
     private static readonly (string Kind, string Prefix, string Name)[] NestedNames =
     [
         ("branch", "refs/heads/", "feature/work"),
@@ -66,7 +67,7 @@ internal static partial class LibGit2Comparison
                 }
                 continue;
             }
-            bool pruned = layout is PrunedRefs or NoHeads or NoTags;
+            bool pruned = layout is PrunedRefs or NoHeads or NoTags or Restored;
             foreach (var (suffix, name) in new[] { ("branch", "main"), ("tag", "v1"),
                 ("full-branch", "refs/heads/main"), ("full-tag", "refs/tags/v1"), ("override", "topic") })
             {
@@ -287,10 +288,10 @@ internal static partial class LibGit2Comparison
             writer.WriteLine($"{fixture.TagId} refs/tags/v1");
             writer.WriteLine($"^{fixture.TaggedCommitId}");
         }
-        bool noHeads = layout is PrunedRefs or NoHeads;
-        if (noHeads)
+        bool hasOverride = layout is not (PrunedRefs or NoHeads or Restored);
+        if (layout is PrunedRefs or NoHeads)
             Directory.Delete(Path.Combine(fixture.DirectoryPath, "refs/heads"));
-        else
+        if (hasOverride)
             File.WriteAllText(Path.Combine(fixture.DirectoryPath, "refs/heads/topic"), fixture.TaggedCommitId + "\n");
         if (layout is PrunedRefs or NoTags)
             Directory.Delete(Path.Combine(fixture.DirectoryPath, "refs/tags"));
@@ -300,7 +301,7 @@ internal static partial class LibGit2Comparison
         var repo = Repository.Open(fixture.DirectoryPath);
         if (repo.EnumerateReferences().Count() != count || repo.FindReference("absent") != null ||
             repo.FindReference("v1")?.Id != ObjectId.Parse(fixture.TagId) ||
-            repo.ResolveCommit("topic").ToString() != (noHeads ? fixture.FirstCommitId : fixture.TaggedCommitId) ||
+            repo.ResolveCommit("topic").ToString() != (hasOverride ? fixture.TaggedCommitId : fixture.FirstCommitId) ||
             repo.ResolveCommit("refs/tags/v1").ToString() != fixture.TaggedCommitId ||
             repo.ResolveCommit("main").ToString() != fixture.TipId)
             throw new InvalidDataException("Unexpected reference fixture.");

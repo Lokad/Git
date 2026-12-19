@@ -578,6 +578,41 @@ public sealed class PackedLookupTests
     }
 
     [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void RemoteDirectoryCanDisappearAndReturnBetweenLookups(bool sha256, bool full)
+    {
+        using var fixture = new ReaderFixture(sha256, true);
+        var repo = Repository.Open(fixture.DirectoryPath, new RepositoryOptions { FullVerification = full });
+        var main = new GitReference("refs/heads/main", ObjectId.Parse(fixture.TipId));
+        var origin = new GitReference("refs/remotes/origin", ObjectId.Parse(fixture.FirstCommitId));
+        string remotes = Path.Combine(fixture.DirectoryPath, "refs", "remotes");
+        string saved = remotes + "-old";
+        Directory.CreateDirectory(saved);
+        File.WriteAllText(Path.Combine(saved, "origin"), fixture.FirstCommitId + "\n");
+        File.WriteAllText(Path.Combine(saved, "main"), fixture.TipId + "\n");
+        for (int pass = 0; pass < 3; pass++)
+        {
+            Assert.Null(repo.FindReference("origin"));
+            Assert.Null(repo.FindReference(origin.Name));
+            Assert.Equal(main, repo.FindReference("main"));
+            Directory.Move(saved, remotes);
+            Assert.Equal(origin, repo.FindReference(origin.Name));
+            Assert.Equal(origin, repo.FindReference("origin"));
+            Assert.Throws<AmbiguousRevisionException>(() => repo.FindReference("main"));
+            Directory.Move(remotes, saved);
+            if (!OperatingSystem.IsLinux()) continue;
+            if (pass == 1) Assert.Null(repo.FindReference("origin"));
+            Directory.CreateSymbolicLink(remotes, pass == 0 ? saved : saved + "-absent");
+            Assert.Throws<NotSupportedException>(() => repo.FindReference("origin"));
+            Assert.Throws<NotSupportedException>(() => repo.FindReference(origin.Name));
+            File.Delete(remotes);
+        }
+    }
+
+    [Theory]
     [InlineData(false, "heads", "main", "v1")]
     [InlineData(true, "heads", "main", "v1")]
     [InlineData(false, "tags", "v1", "main")]

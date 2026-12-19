@@ -14,8 +14,9 @@ internal sealed partial class RefStore
     // A pair often repeats both spellings. Only the caller that takes a
     // slot may use its mutable FileInfo objects. A busy slot is a miss.
     private LookupPaths? _recent, _other;
-    private int _missingDirectories;
-    private const int RootBit = 1, TagsBit = 2, HeadsBit = 4, OtherBit = 8;
+    // Remotes are often absent in packed mirrors. Probe with metadata first.
+    private int _metadataProbes = RemotesBit;
+    private const int RootBit = 1, TagsBit = 2, HeadsBit = 4, RemotesBit = 8, OtherBit = 16;
 
     private abstract class LookupPaths(string name)
     {
@@ -38,7 +39,8 @@ internal sealed partial class RefStore
         : LookupPaths(name)
     {
         internal readonly int ParentBit = name.StartsWith("refs/heads/", StringComparison.Ordinal) ? HeadsBit :
-            name.StartsWith("refs/tags/", StringComparison.Ordinal) ? TagsBit : OtherBit;
+            name.StartsWith("refs/tags/", StringComparison.Ordinal) ? TagsBit :
+            name.StartsWith("refs/remotes/", StringComparison.Ordinal) ? RemotesBit : OtherBit;
         internal readonly bool CanUseSnapshot = canUseSnapshot;
         internal readonly string Root = root;
         internal readonly string Parent = parent;
@@ -429,7 +431,7 @@ internal sealed partial class RefStore
         {
             Candidates candidates = default;
             var roots = store._directories!;
-            // The remotes directory already has its own metadata probe.
+            // The remotes probe is allocated with the candidates.
             paths.Parents ??= [new(roots[0]), new(roots[1]), new(roots[2])];
             bool packedOnly = ReadShort(paths.Name, roots, paths, candidates, deferPacked: true);
             Candidate direct = default;
@@ -538,15 +540,7 @@ internal sealed partial class RefStore
             int active = 1 << 0;
             if (CheckKnownDirectory(paths[1], parents?[1], TagsBit)) active |= 1 << 1;
             if (CheckKnownDirectory(paths[2], parents?[2], HeadsBit)) active |= 1 << 2;
-            if (cached is null)
-            {
-                if (Attributes(paths[3]) != null) active |= 1 << 3;
-            }
-            else
-            {
-                cached.Remotes.Refresh();
-                if (Attributes(cached.Remotes) != null) active |= 1 << 3;
-            }
+            if (CheckKnownDirectory(paths[3], cached?.Remotes, RemotesBit)) active |= 1 << 3;
             return active;
         }
 
@@ -570,6 +564,11 @@ internal sealed partial class RefStore
             }
 
             store.ReturnPaths(paths);
+            return ResolveQualified(name, value);
+        }
+
+        private GitReference? ResolveQualified(RefName name, string? value)
+        {
             var candidate = Follow(name, value);
             CheckPacked(new ReadOnlySpan<Candidate>(in candidate));
             return Resolve(candidate);
@@ -715,23 +714,27 @@ internal sealed partial class RefStore
             return attributes;
         }
 
-        private bool CheckKnownDirectory(string path, DirectoryInfo? parent, int bit)
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+        private bool CheckKnownDirectory(string path, FileSystemInfo? parent, int bit)
         {
             // Remember which probe to use, never whether the directory exists.
             // ResolveLinkTarget throws on missing directories. Pruning heads
             // should leave both refs and tags on the cheaper link check.
-            if ((Volatile.Read(ref store._missingDirectories) & bit) != 0)
+            if ((Volatile.Read(ref store._metadataProbes) & bit) != 0)
             {
-                if (parent is null) return Attributes(path) != null;
-                parent.Refresh();
-                return Attributes(parent) != null;
+                parent?.Refresh();
+                var attributes = parent is null ? Attributes(path) : Attributes(parent);
+                if (attributes == null) return false;
+                // OtherBit is shared across unrelated custom namespaces.
+                if (bit != OtherBit) Interlocked.And(ref store._metadataProbes, ~bit);
+                return true;
             }
             if (CheckExistingDirectory(path, parent)) return true;
-            Interlocked.Or(ref store._missingDirectories, bit);
+            Interlocked.Or(ref store._metadataProbes, bit);
             return false;
         }
 
-        private static bool CheckExistingDirectory(string path, DirectoryInfo? parent)
+        private static bool CheckExistingDirectory(string path, FileSystemInfo? parent)
         {
             try
             {
@@ -863,7 +866,7 @@ internal sealed partial class RefStore
             var paths = Interlocked.Exchange(ref cached.Paths, null) ?? new SnapshotPaths(path, directory);
             var file = paths.Table;
             file.Refresh();
-            if (!file.Exists || (file.Attributes & FileAttributes.ReparsePoint) != 0 ||
+            if ((file.Attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0 ||
                 file.Length != cached.Bytes.Length) return false;
             var written = file.LastWriteTimeUtc;
             var created = file.CreationTimeUtc;
@@ -874,6 +877,12 @@ internal sealed partial class RefStore
             if (stamp != null && stamp.Written == written && stamp.Created == created &&
                 stamp.DirectoryTime == parent) return true;
 
+            return ConfirmStamp(cached, path, token, stamp, now, written, created, parent);
+        }
+
+        private static bool ConfirmStamp(Snapshot cached, string path, CancellationToken token, Stamp? stamp,
+            long now, DateTime written, DateTime created, DateTime parent)
+        {
             // Recheck the relevant records while a table is changing.
             // Avoid a full comparison per request on a busy repository.
             Volatile.Write(ref cached.Retry, now + StampLifetime);

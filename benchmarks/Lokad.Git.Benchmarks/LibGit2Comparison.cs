@@ -98,7 +98,13 @@ internal static partial class LibGit2Comparison
             int Native(int count) =>
                 lokad_git_run(native, directory, nativeQuery, tipHex, baseHex, input, limit, buffer, buffer.Length, count);
 
-            if (item.Fixture is NoHeads or NoTags)
+            if (item.Fixture == Restored)
+            {
+                Directory.Delete(Path.Combine(directory, "refs", "heads"));
+                Directory.Delete(Path.Combine(directory, "refs", "tags"));
+            }
+
+            if (item.Fixture is NoHeads or NoTags or Restored)
             {
                 // Exercise both namespaces before timing even a fully qualified name.
                 var prime = item with { Argument = "v1" };
@@ -109,6 +115,12 @@ internal static partial class LibGit2Comparison
                         "v1\0"u8.ToArray(), limit, buffer, buffer.Length, 1) != length ||
                     !tag.AsSpan().SequenceEqual(buffer.AsSpan(0, length)))
                     throw new InvalidOperationException($"Warm-up tag mismatch for {label}.");
+            }
+
+            if (item.Fixture == Restored)
+            {
+                Directory.CreateDirectory(Path.Combine(directory, "refs", "heads"));
+                Directory.CreateDirectory(Path.Combine(directory, "refs", "tags"));
             }
 
             int size = Managed(1);
