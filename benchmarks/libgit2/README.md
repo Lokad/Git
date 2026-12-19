@@ -100,6 +100,13 @@ the named directory. Before timing, both readers look up the short
 name `v1` and compare the tag ID. This exercises a mix of short and
 qualified lookups after one namespace has been pruned.
 
+The `refs10000-nested-*` cases use the same packed table in two
+layouts. Look up `feature/work`, `release/2026/v1` and
+`origin/feature000123` by short and fully qualified name. The
+`present` layout keeps the loose parent directories empty. The
+`missing` layout omits the nested directories. Neither layout has a
+loose copy of the requested reference.
+
 The `repack` suite requires an installed Git. It copies the generated history
 into three disposable repositories, then runs `git repack -adfF` with one
 thread. The level 1 and default-compression controls disable delta search.

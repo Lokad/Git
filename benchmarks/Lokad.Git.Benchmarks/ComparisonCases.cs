@@ -8,7 +8,16 @@ internal static partial class LibGit2Comparison
     private const string PrunedRefs = "refs10000-pruned";
     private const string NoHeads = "refs10000-no-heads";
     private const string NoTags = "refs10000-no-tags";
-    private static readonly string[] ReferenceLayouts = ["refs10", "refs10000", PrunedRefs, NoHeads, NoTags];
+    private const string NestedPresent = "refs10000-nested-present";
+    private const string NestedMissing = "refs10000-nested-missing";
+    private static readonly string[] ReferenceLayouts =
+        ["refs10", "refs10000", PrunedRefs, NoHeads, NoTags, NestedPresent, NestedMissing];
+    private static readonly (string Kind, string Prefix, string Name)[] NestedNames =
+    [
+        ("branch", "refs/heads/", "feature/work"),
+        ("tag", "refs/tags/", "release/2026/v1"),
+        ("remote", "refs/remotes/", "origin/feature000123")
+    ];
 
     private sealed record Case(string Suite, string Fixture, string Name, Query Query,
         bool Fresh = false, string Argument = "", int Capacity = 32768, int Limit = int.MaxValue)
@@ -48,6 +57,15 @@ internal static partial class LibGit2Comparison
 
         foreach (var layout in ReferenceLayouts)
         {
+            if (layout is NestedPresent or NestedMissing)
+            {
+                foreach (var (kind, prefix, name) in NestedNames)
+                {
+                    yield return new("refs", layout, $"{layout}-full-{kind}", Query.Reference, Argument: prefix + name);
+                    yield return new("refs", layout, $"{layout}-{kind}", Query.Reference, Argument: name);
+                }
+                continue;
+            }
             bool pruned = layout is PrunedRefs or NoHeads or NoTags;
             foreach (var (suffix, name) in new[] { ("branch", "main"), ("tag", "v1"),
                 ("full-branch", "refs/heads/main"), ("full-tag", "refs/tags/v1"), ("override", "topic") })
@@ -254,15 +272,18 @@ internal static partial class LibGit2Comparison
     private static void PrepareRefs(ReaderFixture fixture, string layout)
     {
         int count = layout == "refs10" ? 10 : 10_000;
+        bool nested = layout is NestedPresent or NestedMissing;
         using (var writer = File.CreateText(Path.Combine(fixture.DirectoryPath, "packed-refs")))
         {
             writer.NewLine = "\n";
             writer.WriteLine("# pack-refs with: peeled fully-peeled sorted ");
+            if (nested) writer.WriteLine($"{fixture.TipId} refs/heads/feature/work");
             writer.WriteLine($"{fixture.TipId} refs/heads/main");
             writer.WriteLine($"{fixture.FirstCommitId} refs/heads/topic");
-            for (int i = 0; i < count - 4; i++)
+            for (int i = 0; i < count - (nested ? 6 : 4); i++)
                 writer.WriteLine($"{fixture.TipId} refs/remotes/origin/feature{i:D6}");
             writer.WriteLine($"{fixture.FirstCommitId} refs/tags/light");
+            if (nested) writer.WriteLine($"{fixture.FirstCommitId} refs/tags/release/2026/v1");
             writer.WriteLine($"{fixture.TagId} refs/tags/v1");
             writer.WriteLine($"^{fixture.TaggedCommitId}");
         }
@@ -273,6 +294,9 @@ internal static partial class LibGit2Comparison
             File.WriteAllText(Path.Combine(fixture.DirectoryPath, "refs/heads/topic"), fixture.TaggedCommitId + "\n");
         if (layout is PrunedRefs or NoTags)
             Directory.Delete(Path.Combine(fixture.DirectoryPath, "refs/tags"));
+        if (layout == NestedPresent)
+            foreach (var (_, prefix, name) in NestedNames)
+                Directory.CreateDirectory(Path.GetDirectoryName(Path.Combine(fixture.DirectoryPath, prefix + name))!);
         var repo = Repository.Open(fixture.DirectoryPath);
         if (repo.EnumerateReferences().Count() != count || repo.FindReference("absent") != null ||
             repo.FindReference("v1")?.Id != ObjectId.Parse(fixture.TagId) ||
@@ -280,6 +304,15 @@ internal static partial class LibGit2Comparison
             repo.ResolveCommit("refs/tags/v1").ToString() != fixture.TaggedCommitId ||
             repo.ResolveCommit("main").ToString() != fixture.TipId)
             throw new InvalidDataException("Unexpected reference fixture.");
+        if (nested)
+            foreach (var (kind, prefix, name) in NestedNames)
+            {
+                string path = Path.Combine(fixture.DirectoryPath, prefix + name);
+                var expected = ObjectId.Parse(kind == "tag" ? fixture.FirstCommitId : fixture.TipId);
+                if (Directory.Exists(Path.GetDirectoryName(path)) != (layout == NestedPresent) ||
+                    repo.FindReference(name)?.Id != expected || repo.FindReference(prefix + name)?.Id != expected)
+                    throw new InvalidDataException($"Unexpected nested reference {name} in {layout}.");
+            }
     }
 
     internal static void VerifyReferences()

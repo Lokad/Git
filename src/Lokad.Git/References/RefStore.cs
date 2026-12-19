@@ -3,6 +3,8 @@ namespace Lokad.Git;
 internal sealed partial class RefStore
 {
     private const int MaxTableBytes = 32 * 1024 * 1024;
+    // Each cached directory retains a full prefix. Bound the total for deep names.
+    private const int MaxNestedDirectories = 8;
     private readonly PackedTable _table = new();
 
     private readonly RepositoryLayout _layout;
@@ -23,15 +25,16 @@ internal sealed partial class RefStore
 
     // Created on the first repeated full name. Recheck both parent links
     // on every lookup, even when the packed result is still valid.
-    private sealed class QualifiedProbes(string root, string parent)
+    private sealed class QualifiedProbes(Qualified paths)
     {
-        internal readonly DirectoryInfo Root = new(root);
-        internal readonly DirectoryInfo Parent = new(parent);
+        internal readonly DirectoryInfo Root = new(paths.Root);
+        internal readonly DirectoryInfo Parent = paths is NestedQualified nested
+            ? nested.Directories[0] : new(paths.Parent);
         internal PackedTable.Stamp? MatchStamp;
         internal GitReference? Match;
     }
 
-    private sealed class Qualified(string name, string root, string parent, FileInfo leaf, bool canUseSnapshot)
+    private class Qualified(string name, string root, string parent, FileInfo leaf, bool canUseSnapshot)
         : LookupPaths(name)
     {
         internal readonly int ParentBit = name.StartsWith("refs/heads/", StringComparison.Ordinal) ? HeadsBit :
@@ -41,6 +44,14 @@ internal sealed partial class RefStore
         internal readonly string Parent = parent;
         internal readonly FileInfo Leaf = leaf;
         internal QualifiedProbes? Probes;
+    }
+
+    private sealed class NestedQualified(string name, string root, FileInfo leaf, bool canUseSnapshot,
+        DirectoryInfo[] directories) : Qualified(name, root, directories[0].FullName, leaf, canUseSnapshot)
+    {
+        internal readonly DirectoryInfo[] Directories = directories;
+        // Length of the prefix to probe with readlink. Recheck every component.
+        internal int LinkChecks;
     }
 
     private sealed class ShortNames : LookupPaths
@@ -516,7 +527,7 @@ internal sealed partial class RefStore
 
         internal GitReference? MatchQualified(Qualified paths)
         {
-            var probes = paths.Probes ??= new(paths.Root, paths.Parent);
+            var probes = paths.Probes ??= new(paths);
             var name = new RefName(paths.Name);
             var value = ReadQualified(paths);
             if (value is null && paths.CanUseSnapshot &&
@@ -551,23 +562,64 @@ internal sealed partial class RefStore
             {
                 var tail = name.Value.AsSpan(5);
                 int split = tail.IndexOf('/');
-                if (split <= 0 || tail[(split + 1)..].Contains('/')) return ReadLoose(name);
-                string root = Path.Join(name.IsPrivate ? store._layout.GitDirectory : store._layout.CommonDirectory, "refs");
-                string parent = Path.Join(root, tail[..split]);
-                paths = new Qualified(name.Value, root, parent, new FileInfo(Path.Join(parent, tail[(split + 1)..])),
-                    !name.IsPrivate && !store._layout.FullVerification);
+                if (split <= 0) return ReadLoose(name);
+                var rest = tail[(split + 1)..];
+                int levels = rest.Count('/');
+                if (levels > MaxNestedDirectories) return ReadLoose(name);
+                bool isPrivate = name.IsPrivate;
+                string root = Path.Join(isPrivate ? store._layout.GitDirectory : store._layout.CommonDirectory, "refs");
+                var leaf = new FileInfo(Path.Join(root, tail));
+                bool snapshot = !isPrivate && !store._layout.FullVerification;
+                paths = levels == 0
+                    ? new Qualified(name.Value, root, Path.Join(root, tail[..split]), leaf, snapshot)
+                    : new NestedQualified(name.Value, root, leaf, snapshot, Ancestors(root, tail, levels + 1));
             }
             var value = ReadQualified(paths);
             store.ReturnPaths(paths);
             return value;
         }
 
+        private static DirectoryInfo[] Ancestors(string parent, ReadOnlySpan<char> rest, int levels)
+        {
+            var result = new DirectoryInfo[levels];
+            for (int i = 0; i < result.Length; i++)
+            {
+                int split = rest.IndexOf('/');
+                parent = Path.Join(parent, rest[..split]);
+                result[i] = new DirectoryInfo(parent);
+                rest = rest[(split + 1)..];
+            }
+            return result;
+        }
+
+        private static bool CheckNestedDirectories(NestedQualified nested)
+        {
+            // Start with a metadata query to avoid throwing on absent directories.
+            // Switch to the cheaper link check while the directory remains present.
+            for (int i = 0; i < nested.Directories.Length; i++)
+            {
+                var directory = nested.Directories[i];
+                if (i < nested.LinkChecks)
+                {
+                    if (CheckExistingDirectory(directory.FullName, directory)) continue;
+                    nested.LinkChecks = i;
+                    return false;
+                }
+                directory.Refresh();
+                if (Attributes(directory) == null) return false;
+                nested.LinkChecks = i + 1;
+            }
+            return true;
+        }
+
         private string? ReadQualified(Qualified paths)
         {
             var probes = paths.Probes;
-            return CheckKnownDirectory(paths.Root, probes?.Root, RootBit) &&
-                CheckKnownDirectory(paths.Parent, probes?.Parent, paths.ParentBit)
-                ? ReadLeaf(paths, paths.Leaf, out _) : null;
+            if (!CheckKnownDirectory(paths.Root, probes?.Root, RootBit)) return null;
+            bool present = paths is NestedQualified nested
+                ? CheckNestedDirectories(nested)
+                : CheckKnownDirectory(paths.Parent, probes?.Parent, paths.ParentBit);
+            return present ? ReadLeaf(paths, paths.Leaf, out _) : null;
         }
 
         private static string? ReadLeaf(LookupPaths paths, FileInfo file, out string? directory)
@@ -642,6 +694,13 @@ internal sealed partial class RefStore
                 parent.Refresh();
                 return Attributes(parent) != null;
             }
+            if (CheckExistingDirectory(path, parent)) return true;
+            Interlocked.Or(ref store._missingDirectories, bit);
+            return false;
+        }
+
+        private static bool CheckExistingDirectory(string path, DirectoryInfo? parent)
+        {
             try
             {
                 var target = parent is null
@@ -653,7 +712,6 @@ internal sealed partial class RefStore
             }
             catch (FileNotFoundException) { }
             catch (DirectoryNotFoundException) { }
-            Interlocked.Or(ref store._missingDirectories, bit);
             return false;
         }
 

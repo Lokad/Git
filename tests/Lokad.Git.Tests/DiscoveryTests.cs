@@ -74,8 +74,9 @@ public sealed class DiscoveryTests : IDisposable
         File.WriteAllText(Path.Combine(git, "gitdir"), "../../../checkout/.git\n");
         File.WriteAllText(Path.Combine(git, "commondir"), "../..\n");
         File.WriteAllText(Path.Combine(git, "HEAD"), "ref: refs/heads/topic\n");
-        Directory.CreateDirectory(Path.Combine(git, "refs", "worktree"));
+        Directory.CreateDirectory(Path.Combine(git, "refs", "worktree", "local"));
         File.WriteAllText(Path.Combine(git, "refs", "worktree", "pin"), tip + "\n");
+        File.WriteAllText(Path.Combine(git, "refs", "worktree", "local", "pin"), tip + "\n");
 
         Assert.True(RepositoryLayout.Open(bare).IsBare);
         foreach (var path in new[] { checkout, git })
@@ -89,7 +90,10 @@ public sealed class DiscoveryTests : IDisposable
             Assert.Equal(ObjectId.Parse(tip), refs.Resolve("HEAD")?.Id);
             Assert.True(refs.IsShallow(ObjectId.Parse(tip)));
             Assert.Null(refs.Resolve("refs/bisect/bad"));
-            Assert.Equal(["refs/heads/topic", "refs/worktree/pin"], refs.Enumerate().Select(r => r.Name));
+            for (int i = 0; i < 3; i++)
+                Assert.Equal(ObjectId.Parse(tip), refs.Resolve("refs/worktree/local/pin")?.Id);
+            Assert.Equal(["refs/heads/topic", "refs/worktree/local/pin", "refs/worktree/pin"],
+                refs.Enumerate().Select(r => r.Name));
         }
     }
 

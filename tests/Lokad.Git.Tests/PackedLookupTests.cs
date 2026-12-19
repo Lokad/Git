@@ -471,6 +471,65 @@ public sealed class PackedLookupTests
     }
 
     [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void NestedPackedLookupsSeeNewAndRemovedLooseOverrides(bool sha256, bool full)
+    {
+        using var fixture = new ReaderFixture(sha256, true);
+        var repo = Repository.Open(fixture.DirectoryPath, new RepositoryOptions { FullVerification = full });
+        var names = new[] { 1, 2, 8, 9 }.Select(depth =>
+            $"refs/tags/{string.Concat(Enumerable.Repeat("release/", depth))}v1").Order(StringComparer.Ordinal).ToArray();
+        File.WriteAllText(Path.Combine(fixture.DirectoryPath, "packed-refs"), "# pack-refs with: sorted \n" +
+            string.Concat(names.Select(name => $"{fixture.TipId} {name}\n")));
+        var packed = ObjectId.Parse(fixture.TipId);
+        var loose = ObjectId.Parse(fixture.FirstCommitId);
+        foreach (var name in names.Reverse())
+        {
+            string path = Path.Combine(fixture.DirectoryPath, name);
+            string parent = Path.GetDirectoryName(path)!;
+            for (int i = 0; i < 3; i++) Assert.Equal(packed, repo.FindReference(name)?.Id);
+            Directory.CreateDirectory(parent);
+            Assert.Equal(packed, repo.FindReference(name)?.Id);
+            File.WriteAllText(path, fixture.FirstCommitId + "\n");
+            Assert.Equal(loose, repo.FindReference(name)?.Id);
+            Directory.Move(parent, parent + "-old");
+            Assert.Equal(packed, repo.FindReference(name)?.Id);
+            Directory.Move(parent + "-old", parent);
+            Assert.Equal(loose, repo.FindReference(name)?.Id);
+            File.Delete(path);
+            Assert.Equal(packed, repo.FindReference(name)?.Id);
+        }
+        Parallel.For(0, 32, i => Assert.Equal(packed, repo.FindReference(names[i % names.Length])?.Id));
+    }
+
+    [Theory]
+    [InlineData("release")]
+    [InlineData("release/2026")]
+    public void NestedLookupRejectsLinksAtExistingAndMissingDirectories(string component)
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        using var fixture = new ReaderFixture(false, true);
+        const string name = "refs/tags/release/2026/v1";
+        string parent = Path.Combine(fixture.DirectoryPath, "refs/tags", component);
+        string path = Path.Combine(fixture.DirectoryPath, name);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllText(path, fixture.TipId + "\n");
+        var repo = Repository.Open(fixture.DirectoryPath);
+        foreach (bool dangling in new[] { false, true })
+        {
+            for (int i = 0; i < 3; i++) Assert.Equal(ObjectId.Parse(fixture.TipId), repo.FindReference(name)?.Id);
+            Directory.Move(parent, parent + "-old");
+            if (dangling) Assert.Null(repo.FindReference(name));
+            Directory.CreateSymbolicLink(parent, parent + (dangling ? "-gone" : "-old"));
+            Assert.Throws<NotSupportedException>(() => repo.FindReference(name));
+            File.Delete(parent);
+            Directory.Move(parent + "-old", parent);
+        }
+    }
+
+    [Theory]
     [InlineData(false, "heads", "main", "v1")]
     [InlineData(true, "heads", "main", "v1")]
     [InlineData(false, "tags", "v1", "main")]
