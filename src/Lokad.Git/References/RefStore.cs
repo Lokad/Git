@@ -447,12 +447,15 @@ internal sealed partial class RefStore
             for (int i = 0; i < paths.Length; i++)
             {
                 string path = paths[i];
-                // Git creates refs, tags and heads at init. For these common
-                // directories just reject links. A missing directory will
-                // also make its child probe miss. Prune absent remotes early.
+                // Git creates refs, tags and heads at init. If one has been
+                // pruned, skip its children only for this lookup.
                 if (OperatingSystem.IsLinux() && Prefixes[i] != "refs/remotes/")
                 {
-                    CheckKnownDirectory(path, cached?.Parents?[i]);
+                    if (!CheckKnownDirectory(path, cached?.Parents?[i]))
+                    {
+                        if (i == 0) return 0; // All candidates are under refs.
+                        continue;
+                    }
                 }
                 else if (remotes is not null)
                 {
@@ -502,17 +505,10 @@ internal sealed partial class RefStore
 
         private string? ReadQualified(Qualified paths)
         {
-            if (paths.Parents is { } parents)
-            {
-                CheckKnownDirectory(paths.Root, parents[0]);
-                CheckKnownDirectory(paths.Parent, parents[1]);
-            }
-            else
-            {
-                CheckKnownDirectory(paths.Root, null);
-                CheckKnownDirectory(paths.Parent, null);
-            }
-            string? value = ReadLeaf(paths, paths.Leaf, out _);
+            var parents = paths.Parents;
+            string? value = CheckKnownDirectory(paths.Root, parents?[0]) &&
+                CheckKnownDirectory(paths.Parent, parents?[1])
+                ? ReadLeaf(paths, paths.Leaf, out _) : null;
             store.ReturnPaths(paths);
             return value;
         }
@@ -568,7 +564,7 @@ internal sealed partial class RefStore
 
         private static FileAttributes? Attributes(string path) => Attributes(new FileInfo(path));
 
-        private static FileAttributes? Attributes(FileInfo file)
+        private static FileAttributes? Attributes(FileSystemInfo file)
         {
             var attributes = file.Attributes;
             if (attributes == (FileAttributes)(-1))
@@ -578,13 +574,15 @@ internal sealed partial class RefStore
             return attributes;
         }
 
-        private void CheckKnownDirectory(string path, DirectoryInfo? parent)
+        private bool CheckKnownDirectory(string path, DirectoryInfo? parent)
         {
-            // Avoid throwing repeatedly on a pruned or empty namespace.
+            // Remember which probe to use, never whether the directory exists.
+            // ResolveLinkTarget throws on missing directories.
             if (store._missingDirectory)
             {
-                CheckLink(path);
-                return;
+                if (parent is null) return Attributes(path) != null;
+                parent.Refresh();
+                return Attributes(parent) != null;
             }
             try
             {
@@ -593,9 +591,12 @@ internal sealed partial class RefStore
                     : parent.ResolveLinkTarget(returnFinalTarget: false);
                 if (target != null)
                     throw new NotSupportedException("Filesystem links within the reference store are unsupported.");
+                return true;
             }
-            catch (FileNotFoundException) { store._missingDirectory = true; }
-            catch (DirectoryNotFoundException) { store._missingDirectory = true; }
+            catch (FileNotFoundException) { }
+            catch (DirectoryNotFoundException) { }
+            store._missingDirectory = true;
+            return false;
         }
 
         private static void CheckLink(string path)

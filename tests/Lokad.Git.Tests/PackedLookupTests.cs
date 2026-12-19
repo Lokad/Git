@@ -298,6 +298,45 @@ public sealed class PackedLookupTests
         Assert.Equal(new GitReference(packed.Name, ObjectId.Parse(fixture.FirstCommitId)), repo.FindReference(name));
     }
 
+    [Theory]
+    [InlineData("main", "refs/heads", false)]
+    [InlineData("refs/heads/main", "refs/heads", true)]
+    [InlineData("v1", "refs/tags", true)]
+    [InlineData("refs/tags/v1", "refs/tags", false)]
+    [InlineData("main", "refs", true)]
+    [InlineData("refs/heads/main", "refs", false)]
+    public void PrunedParentReplacedByALinkIsRejected(string name, string parent, bool dangling)
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        using var fixture = new ReaderFixture(false, true);
+        var repo = Repository.Open(fixture.DirectoryPath);
+        var expected = repo.FindReference(name);
+        Assert.NotNull(expected);
+        string path = Path.Combine(fixture.DirectoryPath, parent);
+        Directory.Move(path, path + "-old");
+        for (int i = 0; i < 3; i++) Assert.Equal(expected, repo.FindReference(name));
+
+        Directory.CreateSymbolicLink(path, path + (dangling ? "-missing" : "-old"));
+        Assert.Throws<NotSupportedException>(() => repo.FindReference(name));
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    public void RecreatedNamespaceCanMakeAPackedBranchAmbiguous(bool sha256, bool full)
+    {
+        using var fixture = new ReaderFixture(sha256, true);
+        var repo = Repository.Open(fixture.DirectoryPath, new RepositoryOptions { FullVerification = full });
+        string root = Path.Combine(fixture.DirectoryPath, "refs");
+        Directory.Move(root, root + "-old");
+        for (int i = 0; i < 3; i++) Assert.Equal(fixture.TipId, repo.ResolveCommit("main").ToString());
+
+        string tags = Directory.CreateDirectory(Path.Combine(root, "tags")).FullName;
+        File.WriteAllText(Path.Combine(tags, "main"), fixture.TipId + "\n");
+        Assert.Throws<AmbiguousRevisionException>(() => repo.FindReference("main"));
+        Assert.Equal(fixture.TipId, repo.ResolveCommit("refs/heads/main").ToString());
+    }
+
     [Fact]
     public async Task SettledTableSeesRenamesOverridesAndLinksAndRechecksPreservedTimes()
     {

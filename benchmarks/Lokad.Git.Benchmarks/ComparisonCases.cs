@@ -5,6 +5,8 @@ namespace Lokad.Git.Benchmarks;
 
 internal static partial class LibGit2Comparison
 {
+    private const string PrunedRefs = "refs10000-pruned";
+
     private sealed record Case(string Suite, string Fixture, string Name, Query Query,
         bool Fresh = false, string Argument = "", int Capacity = 32768, int Limit = int.MaxValue)
     {
@@ -41,14 +43,17 @@ internal static partial class LibGit2Comparison
         foreach (var layout in RangePacks.Layouts.Append("standard"))
             yield return new("repack", "compression-" + layout, "compression-" + layout, Query.Range, true);
 
-        foreach (var layout in new[] { "refs10", "refs10000" })
+        foreach (var layout in new[] { "refs10", "refs10000", PrunedRefs })
         {
+            bool pruned = layout == PrunedRefs;
             foreach (var (suffix, name) in new[] { ("branch", "main"), ("tag", "v1"),
                 ("full-branch", "refs/heads/main"), ("full-tag", "refs/tags/v1"), ("override", "topic") })
             {
+                if (pruned && suffix == "override") continue;
                 yield return new("refs", layout, $"{layout}-{suffix}", Query.Reference, Argument: name);
-                yield return new("refs", layout, $"{layout}-{suffix}", Query.Resolve, Argument: name);
+                if (!pruned) yield return new("refs", layout, $"{layout}-{suffix}", Query.Resolve, Argument: name);
             }
+            if (pruned) continue;
             yield return new("refs", layout, $"{layout}-miss", Query.Reference, Argument: "absent");
             yield return new("refs", layout, layout, Query.Commit);
             yield return new("refs", layout, layout, Query.Endpoints);
@@ -180,7 +185,8 @@ internal static partial class LibGit2Comparison
                     case "refs":
                         using (var fixture = new ReaderFixture(false, true))
                         {
-                            PrepareRefs(fixture, int.Parse(group.Key.AsSpan(4)));
+                            bool pruned = group.Key == PrunedRefs;
+                            PrepareRefs(fixture, pruned ? 10_000 : int.Parse(group.Key.AsSpan(4)), pruned);
                             Check(fixture.DirectoryPath, ObjectId.Parse(fixture.TipId), ObjectId.Parse(fixture.TaggedCommitId));
                         }
                         break;
@@ -243,7 +249,7 @@ internal static partial class LibGit2Comparison
         finally { history?.Cleanup(); }
     }
 
-    private static void PrepareRefs(ReaderFixture fixture, int count)
+    private static void PrepareRefs(ReaderFixture fixture, int count, bool pruned)
     {
         using (var writer = File.CreateText(Path.Combine(fixture.DirectoryPath, "packed-refs")))
         {
@@ -257,11 +263,17 @@ internal static partial class LibGit2Comparison
             writer.WriteLine($"{fixture.TagId} refs/tags/v1");
             writer.WriteLine($"^{fixture.TaggedCommitId}");
         }
-        File.WriteAllText(Path.Combine(fixture.DirectoryPath, "refs/heads/topic"), fixture.TaggedCommitId + "\n");
+        if (pruned)
+        {
+            Directory.Delete(Path.Combine(fixture.DirectoryPath, "refs/heads"));
+            Directory.Delete(Path.Combine(fixture.DirectoryPath, "refs/tags"));
+        }
+        else
+            File.WriteAllText(Path.Combine(fixture.DirectoryPath, "refs/heads/topic"), fixture.TaggedCommitId + "\n");
         var repo = Repository.Open(fixture.DirectoryPath);
         if (repo.EnumerateReferences().Count() != count || repo.FindReference("absent") != null ||
             repo.FindReference("v1")?.Id != ObjectId.Parse(fixture.TagId) ||
-            repo.ResolveCommit("topic").ToString() != fixture.TaggedCommitId ||
+            repo.ResolveCommit("topic").ToString() != (pruned ? fixture.FirstCommitId : fixture.TaggedCommitId) ||
             repo.ResolveCommit("refs/tags/v1").ToString() != fixture.TaggedCommitId ||
             repo.ResolveCommit("main").ToString() != fixture.TipId)
             throw new InvalidDataException("Unexpected reference fixture.");
@@ -269,7 +281,10 @@ internal static partial class LibGit2Comparison
 
     internal static void VerifyReferences()
     {
-        using var fixture = new ReaderFixture(false, true);
-        PrepareRefs(fixture, 10);
+        foreach (bool pruned in new[] { false, true })
+        {
+            using var fixture = new ReaderFixture(false, true);
+            PrepareRefs(fixture, 10, pruned);
+        }
     }
 }

@@ -92,6 +92,9 @@ reference, known commit reads and separate versus paired endpoints. These
 fixtures have 10 and 10,000 names including remote branches. The lookup
 returns a presence byte followed by the direct ID on success. Resolution
 returns the peeled commit ID. Endpoint reads return both commit records.
+The four `refs10000-pruned-*` cases keep all 10,000 names packed and
+remove the empty `refs/heads` and `refs/tags` directories. They check
+direct lookups of the same branch and tag by short and full name.
 
 The `repack` suite requires an installed Git. It copies the generated history
 into three disposable repositories, then runs `git repack -adfF` with one
