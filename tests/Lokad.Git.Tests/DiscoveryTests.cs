@@ -91,7 +91,11 @@ public sealed class DiscoveryTests : IDisposable
             Assert.True(refs.IsShallow(ObjectId.Parse(tip)));
             Assert.Null(refs.Resolve("refs/bisect/bad"));
             for (int i = 0; i < 3; i++)
+            {
                 Assert.Equal(ObjectId.Parse(tip), refs.Resolve("refs/worktree/local/pin")?.Id);
+                Assert.Equal(ObjectId.Parse(tip), refs.Resolve("worktree/local/pin")?.Id);
+                Assert.Null(refs.Resolve("bisect/bad"));
+            }
             Assert.Equal(["refs/heads/topic", "refs/worktree/local/pin", "refs/worktree/pin"],
                 refs.Enumerate().Select(r => r.Name));
         }

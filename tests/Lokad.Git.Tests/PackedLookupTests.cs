@@ -486,22 +486,25 @@ public sealed class PackedLookupTests
         var packed = ObjectId.Parse(fixture.TipId);
         var loose = ObjectId.Parse(fixture.FirstCommitId);
         foreach (var name in names.Reverse())
+        foreach (var lookup in new[] { name, name["refs/tags/".Length..] })
         {
             string path = Path.Combine(fixture.DirectoryPath, name);
             string parent = Path.GetDirectoryName(path)!;
-            for (int i = 0; i < 3; i++) Assert.Equal(packed, repo.FindReference(name)?.Id);
+            for (int i = 0; i < 3; i++) Assert.Equal(packed, repo.FindReference(lookup)?.Id);
             Directory.CreateDirectory(parent);
-            Assert.Equal(packed, repo.FindReference(name)?.Id);
+            Assert.Equal(packed, repo.FindReference(lookup)?.Id);
             File.WriteAllText(path, fixture.FirstCommitId + "\n");
-            Assert.Equal(loose, repo.FindReference(name)?.Id);
+            Assert.Equal(loose, repo.FindReference(lookup)?.Id);
             Directory.Move(parent, parent + "-old");
-            Assert.Equal(packed, repo.FindReference(name)?.Id);
+            Assert.Equal(packed, repo.FindReference(lookup)?.Id);
             Directory.Move(parent + "-old", parent);
-            Assert.Equal(loose, repo.FindReference(name)?.Id);
+            Assert.Equal(loose, repo.FindReference(lookup)?.Id);
             File.Delete(path);
-            Assert.Equal(packed, repo.FindReference(name)?.Id);
+            Assert.Equal(packed, repo.FindReference(lookup)?.Id);
+            Directory.Delete(parent, recursive: true);
         }
         Parallel.For(0, 32, i => Assert.Equal(packed, repo.FindReference(names[i % names.Length])?.Id));
+        Parallel.For(0, 32, i => Assert.Equal(packed, repo.FindReference(names[i % names.Length]["refs/tags/".Length..])?.Id));
     }
 
     [Theory]
@@ -517,16 +520,61 @@ public sealed class PackedLookupTests
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         File.WriteAllText(path, fixture.TipId + "\n");
         var repo = Repository.Open(fixture.DirectoryPath);
+        foreach (var lookup in new[] { name, "release/2026/v1" })
         foreach (bool dangling in new[] { false, true })
         {
-            for (int i = 0; i < 3; i++) Assert.Equal(ObjectId.Parse(fixture.TipId), repo.FindReference(name)?.Id);
+            for (int i = 0; i < 3; i++) Assert.Equal(ObjectId.Parse(fixture.TipId), repo.FindReference(lookup)?.Id);
             Directory.Move(parent, parent + "-old");
-            if (dangling) Assert.Null(repo.FindReference(name));
+            if (dangling) Assert.Null(repo.FindReference(lookup));
             Directory.CreateSymbolicLink(parent, parent + (dangling ? "-gone" : "-old"));
-            Assert.Throws<NotSupportedException>(() => repo.FindReference(name));
+            Assert.Throws<NotSupportedException>(() => repo.FindReference(lookup));
             File.Delete(parent);
             Directory.Move(parent + "-old", parent);
         }
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task NestedShortNamesCheckEverySpellingAndFollowRemoteHead(bool sha256, bool full)
+    {
+        using var fixture = new ReaderFixture(sha256, true);
+        const string name = "release/2026/v1";
+        const string tag = "refs/tags/" + name;
+        const string head = "refs/remotes/" + name + "/HEAD";
+        var repo = Repository.Open(fixture.DirectoryPath, new RepositoryOptions { FullVerification = full });
+        var id = ObjectId.Parse(fixture.TipId);
+        var packed = new GitReference(tag, id);
+        var table = Path.Combine(fixture.DirectoryPath, "packed-refs");
+        File.WriteAllText(table, $"# pack-refs with: sorted \n{fixture.TipId} {tag}\n");
+        Assert.Equal(packed, repo.FindReference(name));
+        if (OperatingSystem.IsLinux()) await Task.Delay(1100);
+        for (int i = 0; i < 3; i++) Assert.Equal(packed, repo.FindReference(name));
+        foreach (string prefix in new[] { "refs/", "refs/heads/", "refs/remotes/" })
+        {
+            string path = Path.Combine(fixture.DirectoryPath, prefix + name);
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllText(path, fixture.TipId + "\n");
+            Assert.Throws<AmbiguousRevisionException>(() => repo.FindReference(name));
+            File.Delete(path);
+            Assert.Equal(packed, repo.FindReference(name));
+        }
+        string remote = Path.Combine(fixture.DirectoryPath, head);
+        Directory.CreateDirectory(Path.GetDirectoryName(remote)!);
+        File.WriteAllText(remote, "ref: " + tag + "\n");
+        Assert.Throws<AmbiguousRevisionException>(() => repo.FindReference(name));
+        File.Delete(table);
+        string local = Path.Combine(fixture.DirectoryPath, "refs/heads/main");
+        File.WriteAllText(local, fixture.TipId + "\n");
+        File.WriteAllText(remote, "ref: refs/heads/main\n");
+        for (int i = 0; i < 3; i++)
+            Assert.Equal(new GitReference(head, id, "refs/heads/main"), repo.FindReference(name));
+        File.WriteAllText(local, "ref: " + head + "\n");
+        Assert.Throws<InvalidDataException>(() => repo.FindReference(name));
+        File.Delete(remote);
+        Assert.Null(repo.FindReference(name));
     }
 
     [Theory]

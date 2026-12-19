@@ -15,9 +15,12 @@ public sealed record GitReference(string Name, ObjectId? Id, string? SymbolicTar
 internal readonly record struct RefName(string Value)
 {
     internal bool IsPrivate => !Value.Contains('/') ||
-        Value.StartsWith("refs/worktree/", StringComparison.Ordinal) ||
-        Value.StartsWith("refs/bisect/", StringComparison.Ordinal) ||
-        Value.StartsWith("refs/rewritten/", StringComparison.Ordinal);
+        Value.StartsWith("refs/", StringComparison.Ordinal) && IsPrivateNamespace(Value.AsSpan(5));
+
+    internal static bool IsPrivateNamespace(ReadOnlySpan<char> tail) =>
+        tail.StartsWith("worktree/", StringComparison.Ordinal) ||
+        tail.StartsWith("bisect/", StringComparison.Ordinal) ||
+        tail.StartsWith("rewritten/", StringComparison.Ordinal);
 
     internal static RefName FromStorage(string name)
     {
