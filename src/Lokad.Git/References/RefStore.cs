@@ -34,6 +34,8 @@ internal sealed partial class RefStore
         internal readonly RefName[] Candidates = new RefName[5];
         internal readonly FileInfo[] Loose = new FileInfo[4];
         internal readonly FileInfo Remotes;
+        internal PackedTable.Stamp? MatchStamp;
+        internal GitReference? Match;
 
         internal ShortNames(string name, string[] roots) : base(name)
         {
@@ -116,11 +118,14 @@ internal sealed partial class RefStore
 
     internal GitReference? Resolve(string name)
     {
-        // A cached full name was already validated and has just one
-        // spelling. Take its mutable paths before probing the loose ref.
-        if (Volatile.Read(ref _recent) is Qualified paths && paths.Name == name &&
+        // Only validated names enter the slots. Take exclusive ownership
+        // of the mutable paths before checking for loose overrides.
+        if (Volatile.Read(ref _recent) is { } paths && paths.Name == name &&
             Interlocked.CompareExchange(ref _recent, null, paths) == paths)
-            return new Files(this).MatchQualified(paths);
+        {
+            var files = new Files(this);
+            return paths is Qualified full ? files.MatchQualified(full) : files.MatchShort((ShortNames)paths);
+        }
         return ResolveName(name);
     }
 
@@ -362,27 +367,61 @@ internal sealed partial class RefStore
                 return candidates;
             }
 
-            // Probe each directory even on a hit to catch symlink replacements.
             var roots = store._directories ??= Directories();
             var paths = OperatingSystem.IsLinux() && !name.Contains('/')
                 ? store.TakePaths(name) as ShortNames ?? new ShortNames(name, roots)
                 : null;
+            ReadShort(name, roots, paths, candidates);
+            if (paths != null) store.ReturnPaths(paths);
+            return candidates;
+        }
+
+        internal GitReference? MatchShort(ShortNames paths)
+        {
+            Candidates candidates = default;
+            bool packedOnly = ReadShort(paths.Name, store._directories!, paths, candidates);
+            if (packedOnly && !store._layout.FullVerification &&
+                store._table.Settled(store._packedPath, store._layout, out var stamp) is { } packed)
+            {
+                // A stamp belongs to one verified snapshot. Remember the
+                // unique match or absence without retaining the whole table.
+                if (!ReferenceEquals(paths.MatchStamp, stamp))
+                {
+                    _packed = packed;
+                    paths.Match = Match(paths.Name, candidates);
+                    paths.MatchStamp = stamp;
+                }
+                var match = paths.Match;
+                store.ReturnPaths(paths);
+                return match;
+            }
+            store.ReturnPaths(paths);
+            CheckPacked(candidates);
+            return Match(paths.Name, candidates);
+        }
+
+        private bool ReadShort(string name, string[] roots, ShortNames? paths, Span<Candidate> candidates)
+        {
+            // Probe each directory even on a hit to catch symlink replacements.
             int active = _activeRoots ??= CheckRoots(roots, paths?.Remotes);
+            bool packedOnly = true;
             string? remote = null;
             for (int i = 0; i < roots.Length; i++)
             {
                 var full = paths?.Candidates[i] ?? new RefName(Prefixes[i] + name);
                 remote = null;
                 string? value = null;
-                if (full.IsPrivate) value = ReadLoose(full);
+                // Cached short names contain no slash, so none of their
+                // expansions can be under a private namespace.
+                if (paths is null && full.IsPrivate) value = ReadLoose(full);
                 else if ((active & (1 << i)) != 0)
                     value = paths != null ? ReadLeaf(paths, paths.Loose[i], out remote) : ReadUnder(roots[i], name, out remote);
-                candidates[i] = Follow(full, value);
+                if (value is not null) packedOnly = false;
+                candidates[i] = value is null ? new(full, full, null, null) : Follow(full, value);
             }
             var head = paths?.Candidates[^1] ?? new RefName(candidates[^2].Name.Value + "/HEAD");
-            if (paths != null) store.ReturnPaths(paths);
             candidates[^1] = Follow(head, remote is null ? null : ReadUnder(remote, "HEAD", out _));
-            return candidates;
+            return packedOnly && remote is null;
         }
 
         internal static readonly string[] Prefixes = ["refs/", "refs/tags/", "refs/heads/", "refs/remotes/"];
@@ -424,7 +463,7 @@ internal sealed partial class RefStore
             var name = new RefName(paths.Name);
             var value = ReadQualified(paths);
             if (value is null && paths.CanUseSnapshot &&
-                store._table.Settled(store._packedPath, store._layout) is { } packed)
+                store._table.Settled(store._packedPath, store._layout, out _) is { } packed)
                 return packed.GetValueOrDefault(name.Value);
 
             var candidate = Follow(name, value);
@@ -634,7 +673,7 @@ internal sealed partial class RefStore
 
         // File creation times can match even after replacement. Git's
         // rename also changes the timestamp of the containing directory.
-        private sealed record Stamp(DateTime Written, DateTime Created, DateTime DirectoryTime, long Expires);
+        internal sealed record Stamp(DateTime Written, DateTime Created, DateTime DirectoryTime, long Expires);
 
         private static bool IsStable(Snapshot cached, string path, string directory, CancellationToken token)
         {
@@ -689,11 +728,16 @@ internal sealed partial class RefStore
         private volatile Snapshot? _last;
         internal bool HasSnapshot => _last is not null;
 
-        internal Dictionary<string, GitReference>? Settled(string path, RepositoryLayout layout)
+        internal Dictionary<string, GitReference>? Settled(string path, RepositoryLayout layout, out Stamp? stamp)
         {
             var cached = _last;
-            return cached?.Stamp is not null && IsStable(cached, path, layout.CommonDirectory, default)
-                ? cached.References : null;
+            if (cached?.Stamp is { } current && IsStable(cached, path, layout.CommonDirectory, default))
+            {
+                stamp = current;
+                return cached.References;
+            }
+            stamp = null;
+            return null;
         }
 
         internal Dictionary<string, GitReference>? CheckCandidates(string path, RepositoryLayout layout,
