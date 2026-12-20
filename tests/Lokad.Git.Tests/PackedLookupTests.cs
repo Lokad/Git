@@ -165,6 +165,80 @@ public sealed class PackedLookupTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public void DelayedReadersKeepLargePackedTablesSeparate(bool sha256)
+    {
+        using var a = new ReaderFixture(sha256, true);
+        using var b = new ReaderFixture(sha256, true);
+        using var c = new ReaderFixture(sha256, true);
+        string[] paths = [a.DirectoryPath, b.DirectoryPath, c.DirectoryPath];
+        string[] ids = [a.TipId, b.FirstCommitId, c.TaggedCommitId];
+        for (int i = 0; i < paths.Length; i++)
+            WriteLargeTable(paths[i], ids[i]);
+
+        var active = Repository.Open(paths[0]);
+        Assert.Equal(ids[0], active.FindReference("refs/remotes/topic0001")!.Id.ToString());
+        var readers = Enumerable.Range(0, 90).Select(i => Repository.Open(paths[i % 3])).ToArray();
+        Parallel.For(0, 3 * readers.Length, i =>
+        {
+            int index = i % readers.Length;
+            int record = i * 31 % 2048;
+            string name = $"refs/remotes/topic{record:D4}";
+            var other = Repository.Open(paths[(index + 1) % 3]);
+            Assert.Equal(ids[(index + 1) % 3], other.FindReference(name)!.Id.ToString());
+            Assert.Equal(ids[index % 3], readers[index].FindReference(name)!.Id.ToString());
+            Assert.Equal(ids[0], active.FindReference(name)!.Id.ToString());
+        });
+        for (int i = 0; i < paths.Length; i++)
+        {
+            var full = Repository.Open(paths[i], new RepositoryOptions { FullVerification = true });
+            Assert.Equal(full.EnumerateReferences(), readers[i].EnumerateReferences());
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void FirstReadAfterOtherOpensRechecksChangedOrRemovedPackedTables(bool sha256)
+    {
+        using var a = new ReaderFixture(sha256, true);
+        using var b = new ReaderFixture(sha256, true);
+        using var c = new ReaderFixture(sha256, true);
+        foreach (var fixture in new[] { a, b, c })
+            WriteLargeTable(fixture.DirectoryPath, fixture.TipId);
+        for (int i = 0; i < 24; i++)
+        {
+            Repository.Open(a.DirectoryPath);
+            Repository.Open(b.DirectoryPath);
+            Repository.Open(c.DirectoryPath);
+        }
+        var first = Repository.Open(a.DirectoryPath);
+        var second = Repository.Open(b.DirectoryPath);
+        var third = Repository.Open(c.DirectoryPath);
+        Repository.Open(a.DirectoryPath);
+        Repository.Open(b.DirectoryPath);
+
+        string path = Path.Combine(a.DirectoryPath, "packed-refs");
+        var stamp = File.GetLastWriteTimeUtc(path);
+        WriteLargeTable(a.DirectoryPath, a.FirstCommitId);
+        File.SetLastWriteTimeUtc(path, stamp);
+        File.Delete(Path.Combine(b.DirectoryPath, "packed-refs"));
+        WriteLargeTable(c.DirectoryPath, new string('0', c.TipId.Length));
+        const string name = "refs/remotes/topic1024";
+        Assert.Equal(a.FirstCommitId, first.FindReference(name)!.Id.ToString());
+        Assert.Null(second.FindReference(name));
+        Assert.Throws<InvalidDataException>(() => third.FindReference(name));
+    }
+
+    private static void WriteLargeTable(string directory, string id)
+    {
+        string text = "# pack-refs with: sorted \n" +
+            string.Concat(Enumerable.Range(0, 2048).Select(i => $"{id} refs/remotes/topic{i:D4}\n"));
+        File.WriteAllText(Path.Combine(directory, "packed-refs"), text);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public void ReopeningChecksTheWholePackedTableEvenWithIdenticalFileMetadata(bool sha256)
     {
         using var fixture = new ReaderFixture(sha256, true);

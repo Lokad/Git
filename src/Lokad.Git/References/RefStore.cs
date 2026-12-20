@@ -947,16 +947,45 @@ internal sealed partial class RefStore
 
     private sealed class PackedTable
     {
-        // Only the validated input is shared between opens. Lookup results,
-        // file stamps and probes belong to one repository.
-        internal sealed record Validated(string Path, GitObjectFormat Format, byte[] Bytes, int Start, int Count);
+        // A newly scanned table is eligible for reuse until the first
+        // lookup or byte comparison. Publication and reuse are mutually
+        // exclusive. A published buffer stays immutable for all readers.
+        internal sealed class Validated(string path, GitObjectFormat format, byte[] bytes, int start, int count)
+        {
+            internal readonly string Path = path;
+            internal readonly GitObjectFormat Format = format;
+            internal readonly int Start = start;
+            internal readonly int Count = count;
+            private byte[]? _bytes = bytes;
+            private bool _published = bytes.Length < LargeTableBytes;
+
+            internal byte[]? Publish()
+            {
+                lock (this)
+                {
+                    _published = true;
+                    return _bytes;
+                }
+            }
+
+            internal byte[]? TakeUnused(int length)
+            {
+                lock (this)
+                {
+                    if (_published || _bytes?.Length != length) return null;
+                    var buffer = _bytes;
+                    _bytes = null;
+                    return buffer;
+                }
+            }
+        }
 
         internal sealed class Snapshot(byte[] bytes, Dictionary<string, GitReference>? references,
             int sortedStart, GitObjectFormat format)
         {
             private readonly Validated? _validated;
 
-            internal Snapshot(Validated table) : this(table.Bytes, null, table.Start, table.Format) =>
+            internal Snapshot(Validated table, byte[] data) : this(data, null, table.Start, table.Format) =>
                 _validated = table;
 
             internal readonly byte[] Bytes = bytes;
@@ -1097,7 +1126,33 @@ internal sealed partial class RefStore
         }
 
         private volatile Snapshot? _last;
-        internal bool HasSnapshot => _last is not null;
+        private volatile Validated? _unread;
+        internal bool HasSnapshot => _last != null || _unread != null;
+
+        // Only the first reader of a new large table takes this lock.
+        // Later lookups use the published snapshot directly.
+        private Snapshot? FirstRead(CancellationToken token, bool lookup)
+        {
+            lock (this)
+            {
+                if (_unread is not { } table) return _last;
+                int reads = Volatile.Read(ref _skipRecycling);
+                if (reads < MaxSkippedOpens) Interlocked.CompareExchange(ref _skipRecycling, reads + 1, reads);
+                if (table.Publish() is { } bytes)
+                    _last = new Snapshot(table, bytes);
+                else if (lookup && Files.HasTable(table.Path, cached: true))
+                {
+                    // Another open reclaimed the buffer. Restore a sorted
+                    // snapshot for lookup. Enumeration reads the entire file
+                    // anyway. This private copy never enters the shared cache.
+                    var data = MetadataFile.ReadSnapshot(table.Path, MaxTableBytes, null, token);
+                    if (data != null && ValidateTable(table.Path, table.Format, data) is { } current)
+                        _last = new Snapshot(current, data);
+                }
+                _unread = null;
+                return _last;
+            }
+        }
 
         internal Snapshot? Settled(string path, RepositoryLayout layout, out Stamp? stamp)
         {
@@ -1116,7 +1171,7 @@ internal sealed partial class RefStore
             out Dictionary<string, GitReference>? changes)
         {
             changes = null;
-            var cached = _last;
+            var cached = _unread == null ? _last : FirstRead(token, lookup: true);
             if (cached == null) return null;
             if (IsStable(cached, path, layout.CommonDirectory, token)) return cached;
             if (cached.Bytes.Length <= 4096) return null;
@@ -1270,27 +1325,57 @@ internal sealed partial class RefStore
             return Other.TryGetTarget(out table) && table.Path == path && table.Format == format ? table : null;
         }
 
+        private static Validated? ValidateTable(string path, GitObjectFormat format, byte[] bytes)
+        {
+            int start = SortedStart(bytes);
+            return bytes.Length > 4096 && start != 0 && ValidateSorted(bytes, start, format, out int count)
+                ? new Validated(path, format, bytes, start, count) : null;
+        }
+
+        // For each first read of a large table, skip one recycling attempt
+        // so batches of opens followed by reads need only one scan per table.
+        // This bounded estimate can miss racing changes. Only the lock on
+        // the validated table decides buffer ownership.
+        private static int _skipRecycling;
+        private const int MaxSkippedOpens = 64;
+        private const int LargeTableBytes = 85_000;
+
+        private static byte[]? TakeUnused(int length)
+        {
+            if (length < LargeTableBytes) return null;
+            int reads = Volatile.Read(ref _skipRecycling);
+            if (reads > 0)
+            {
+                Interlocked.CompareExchange(ref _skipRecycling, reads - 1, reads);
+                return null;
+            }
+            return Other.TryGetTarget(out var table) ? table.TakeUnused(length) : null;
+        }
+
         internal bool HasReplacements(string path, GitObjectFormat format)
         {
             var previous = FindValidated(path, format);
+            var published = previous?.Publish();
             // ReadSnapshot returns the original array only after comparing
             // every byte on one newly opened handle.
-            var bytes = MetadataFile.ReadSnapshot(path, MaxTableBytes, previous?.Bytes, default);
+            var bytes = MetadataFile.ReadSnapshot(path, MaxTableBytes, published, default,
+                reuse: published == null ? TakeUnused : null);
             if (bytes == null) return false;
-            if (previous != null && ReferenceEquals(bytes, previous.Bytes))
+            if (previous != null && ReferenceEquals(bytes, published))
             {
-                _last = new Snapshot(previous);
+                _last = new Snapshot(previous, bytes);
                 return false;
             }
 
-            int start = SortedStart(bytes);
-            if (bytes.Length > 4096 && start != 0 && ValidateSorted(bytes, start, format, out int count))
+            if (ValidateTable(path, format, bytes) is { } table)
             {
-                var table = new Validated(path, format, bytes, start, count);
+                if (bytes.Length < LargeTableBytes)
+                    _last = new Snapshot(table, bytes);
+                else
+                    _unread = table;
                 if (Recent.TryGetTarget(out var recent) && recent.Path != path)
                     Other.SetTarget(recent);
                 Recent.SetTarget(table);
-                _last = new Snapshot(table);
                 return false;
             }
             return Parse(bytes, format, default).Keys.Any(name => name.StartsWith("refs/replace/", StringComparison.Ordinal));
@@ -1394,7 +1479,7 @@ internal sealed partial class RefStore
         internal Dictionary<string, GitReference> Read(string path, GitObjectFormat format, CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
-            var cached = _last;
+            var cached = _unread == null ? _last : FirstRead(token, lookup: false);
             var bytes = MetadataFile.ReadSnapshot(path, MaxTableBytes, cached?.Bytes, token);
             if (bytes is null)
             {
