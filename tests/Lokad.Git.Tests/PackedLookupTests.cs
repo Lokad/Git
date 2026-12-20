@@ -55,6 +55,25 @@ public sealed class PackedLookupTests
         Assert.Equal(expected, repo.EnumerateReferences().ToArray());
     }
 
+    [Fact]
+    public void SimplePackedSuffixChecksEveryByteAgainstTheAsciiSubset()
+    {
+        byte[] suffix = "Z9_abC-0"u8.ToArray();
+        for (int i = 0; i < suffix.Length; i++)
+        {
+            byte original = suffix[i];
+            for (int value = 0; value <= byte.MaxValue; value++)
+            {
+                suffix[i] = (byte)value;
+                bool expected = char.IsAsciiLetterOrDigit((char)value) || value is '-' or '_';
+                Assert.Equal(expected, RefStore.IsSimplePackedSuffix(suffix));
+            }
+            suffix[i] = original;
+        }
+        Assert.False(RefStore.IsSimplePackedSuffix("abcdefg"u8));
+        Assert.False(RefStore.IsSimplePackedSuffix("abcdefghi"u8));
+    }
+
     [Theory]
     [InlineData(false, "\n")]
     [InlineData(true, "\r\n")]
@@ -66,7 +85,7 @@ public sealed class PackedLookupTests
         records.AddRange(Enumerable.Range(0, 128).Select(i => $"{fixture.TipId} refs/heads/f{i:D3}"));
         // The first and last bytes of these tails give opposite orderings.
         // Include a peeled record, a separator and names outside the ASCII subset.
-        string[] names = ["0000000Z", "10000000", "10000001", "aaa/bbbb", "bbb-bb_b", "v1.0", "été"];
+        string[] names = ["0000000Z", "10000000", "10000001", "AZ09_-az", "aaa/bbbb", "bbb-bb_b", "v1.0", "été"];
         foreach (bool ordered in new[] { true, false })
         {
             var lines = new List<string>(records);
@@ -115,6 +134,8 @@ public sealed class PackedLookupTests
             File.WriteAllText(path, prefix + dotted + $"{id} {longName.PadRight(length, 'y')}\n{id} refs/tags/été\n");
             Check();
         }
+        File.WriteAllText(path, prefix + dotted.TrimEnd('\n'));
+        Check();
 
         void Check()
         {

@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Runtime.Intrinsics;
 
 namespace Lokad.Git;
 
@@ -945,6 +946,27 @@ internal sealed partial class RefStore
     internal static bool CacheableTable(GitObjectFormat format, int bytes, int entries) =>
         entries <= 131072 && bytes <= 8 * 1024 * 1024 + (format == GitObjectFormat.Sha256 ? 24 * entries : 0);
 
+    private static readonly System.Buffers.SearchValues<byte> SimpleTail =
+        System.Buffers.SearchValues.Create("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_"u8);
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    internal static bool IsSimplePackedSuffix(ReadOnlySpan<byte> tail)
+    {
+        if (tail.Length != sizeof(ulong)) return false;
+        if (!Vector128.IsHardwareAccelerated) return !tail.ContainsAnyExcept(SimpleTail);
+
+        // Broadcast exactly eight bytes. Case folding maps both ASCII
+        // alphabets to a-z. Unsigned subtraction sends values below each
+        // range past its upper bound.
+        var bytes = Vector128.Create(BinaryPrimitives.ReadUInt64LittleEndian(tail)).AsByte();
+        var folded = bytes | Vector128.Create((byte)0x20);
+        var letters = Vector128.LessThanOrEqual(folded - Vector128.Create((byte)'a'), Vector128.Create((byte)25));
+        var digits = Vector128.LessThanOrEqual(bytes - Vector128.Create((byte)'0'), Vector128.Create((byte)9));
+        var marks = Vector128.Equals(bytes, Vector128.Create((byte)'-')) |
+            Vector128.Equals(bytes, Vector128.Create((byte)'_'));
+        return (letters | digits | marks) == Vector128<byte>.AllBitsSet;
+    }
+
     private sealed class PackedTable
     {
         // A newly scanned table is eligible for reuse until the first
@@ -1392,9 +1414,6 @@ internal sealed partial class RefStore
         private static readonly System.Buffers.SearchValues<byte> SimpleName =
             System.Buffers.SearchValues.Create("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_/"u8);
 
-        private static readonly System.Buffers.SearchValues<byte> SimpleTail =
-            System.Buffers.SearchValues.Create("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_"u8);
-
         private static readonly System.Buffers.SearchValues<byte> DottedName =
             System.Buffers.SearchValues.Create("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_/."u8);
 
@@ -1431,7 +1450,7 @@ internal sealed partial class RefStore
                 if (previousSimple && previous.Length >= "refs/remotes/"u8.Length + tailLength &&
                     remaining.Length > end && remaining[end] == '\n' &&
                     remaining.Slice(width + 1, previous.Length - tailLength).SequenceEqual(previous[..^tailLength]) &&
-                    !remaining.Slice(end - tailLength, tailLength).ContainsAnyExcept(SimpleTail))
+                    IsSimplePackedSuffix(remaining.Slice(end - tailLength, tailLength)))
                 {
                     name = remaining[(width + 1)..end];
                     // Big-endian order is byte order for equal-length tails.
@@ -1440,8 +1459,10 @@ internal sealed partial class RefStore
                 }
                 else
                 {
-                    end = remaining.IndexOf((byte)'\n');
-                    if (end <= width) return false;
+                    // The ID and separator have already been checked.
+                    int length = remaining[(width + 1)..].IndexOf((byte)'\n');
+                    if (length < 0) return false;
+                    end = width + 1 + length;
                     name = remaining[(width + 1)..end].TrimEnd((byte)'\r');
                     if (name.Length > 512 || name.SequenceCompareTo(previous) <= 0) return false;
                     // The shortest known prefix is refs/tags/. Include its
