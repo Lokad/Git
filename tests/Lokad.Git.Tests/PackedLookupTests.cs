@@ -56,6 +56,57 @@ public sealed class PackedLookupTests
     }
 
     [Theory]
+    [InlineData(false, "\n")]
+    [InlineData(true, "\r\n")]
+    public void PackedNamesWithSharedPrefixesAgreeWithFullVerification(bool sha256, string newline)
+    {
+        using var fixture = new ReaderFixture(sha256, true);
+        string path = Path.Combine(fixture.DirectoryPath, "packed-refs");
+        var records = new List<string> { "# pack-refs with: peeled sorted " };
+        records.AddRange(Enumerable.Range(0, 128).Select(i => $"{fixture.TipId} refs/heads/f{i:D3}"));
+        // The first and last bytes of these tails give opposite orderings.
+        // Include a peeled record, a separator and names outside the ASCII subset.
+        string[] names = ["0000000Z", "10000000", "10000001", "aaa/bbbb", "bbb-bb_b", "v1.0", "été"];
+        foreach (bool ordered in new[] { true, false })
+        {
+            var lines = new List<string>(records);
+            foreach (string tail in ordered ? names : names.Reverse())
+            {
+                string id = tail == "10000000" ? fixture.TagId : fixture.FirstCommitId;
+                lines.Add($"{id} refs/remotes/{tail}");
+                if (id == fixture.TagId) lines.Add("^" + fixture.TaggedCommitId);
+            }
+            File.WriteAllText(path, string.Join(newline, lines) + newline);
+            var repo = Repository.Open(fixture.DirectoryPath);
+            var full = Repository.Open(fixture.DirectoryPath, new RepositoryOptions { FullVerification = true });
+            foreach (var tail in names)
+            {
+                string name = "refs/remotes/" + tail;
+                Assert.Equal(full.FindReference(name), repo.FindReference(name));
+            }
+            Assert.Null(repo.FindReference("refs/remotes/10000002"));
+            Assert.Equal(full.EnumerateReferences(), repo.EnumerateReferences());
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SharedPrefixesCannotHideInvalidOrDuplicatePackedNames(bool sha256)
+    {
+        using var fixture = new ReaderFixture(sha256, true);
+        string path = Path.Combine(fixture.DirectoryPath, "packed-refs");
+        string prefix = "# pack-refs with: sorted \n" +
+            string.Concat(Enumerable.Range(0, 128).Select(i => $"{fixture.TipId} refs/heads/f{i:D3}\n"));
+        foreach (string root in new[] { "refs/heads/topic/", "refs/remotes/", "refs/tags/" })
+        foreach (string invalid in new[] { "--000000", "/0000000", "0000000/", "00//0000", "000.lock", "aa..bbbb" })
+        {
+            File.WriteAllText(path, prefix + $"{fixture.TipId} {root}--000000\n{fixture.FirstCommitId} {root}{invalid}\n");
+            Assert.Throws<InvalidDataException>(() => Repository.Open(fixture.DirectoryPath));
+        }
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void ReopeningChecksTheWholePackedTableEvenWithIdenticalFileMetadata(bool sha256)

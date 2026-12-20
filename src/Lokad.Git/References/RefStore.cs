@@ -1,3 +1,5 @@
+using System.Buffers.Binary;
+
 namespace Lokad.Git;
 
 internal sealed partial class RefStore
@@ -1305,6 +1307,9 @@ internal sealed partial class RefStore
         private static readonly System.Buffers.SearchValues<byte> SimpleName =
             System.Buffers.SearchValues.Create("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_/"u8);
 
+        private static readonly System.Buffers.SearchValues<byte> SimpleTail =
+            System.Buffers.SearchValues.Create("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_"u8);
+
         // Validate the table at open, but decode only the requested records.
         // Defer unusual layouts, replacements and names beyond FindRecord's
         // key buffer to the general parser, which also handles unsorted files.
@@ -1313,6 +1318,8 @@ internal sealed partial class RefStore
             count = 0;
             if (!System.Text.Ascii.IsValid(table[..start]) || table[..start].Contains((byte)0)) return false;
             int width = 2 * format.ByteLength();
+            const int tailLength = sizeof(ulong);
+            bool previousSimple = false;
             ReadOnlySpan<byte> previous = default;
             var remaining = table[start..];
             while (!remaining.IsEmpty)
@@ -1321,14 +1328,36 @@ internal sealed partial class RefStore
                 if (end <= width || remaining[0] == '#' || remaining[width] != ' ') return false;
                 ValidateId(remaining[..width], format);
                 var name = remaining[(width + 1)..end].TrimEnd((byte)'\r');
-                if (name.Length > 512 || name.SequenceCompareTo(previous) <= 0 ||
-                    name.StartsWith("refs/replace/"u8)) return false;
-                if (!(name.StartsWith("refs/heads/"u8) || name.StartsWith("refs/tags/"u8) ||
-                    name.StartsWith("refs/remotes/"u8)) || name.ContainsAnyExcept(SimpleName))
+                // Keep the entire namespace in the shared prefix. A simple
+                // name has no dots, and a simple tail has no slashes, so
+                // joining them cannot introduce an invalid component.
+                if (previousSimple && name.Length >= "refs/remotes/"u8.Length + tailLength &&
+                    name.Length == previous.Length && name[..^tailLength].SequenceEqual(previous[..^tailLength]) &&
+                    !name[^tailLength..].ContainsAnyExcept(SimpleTail))
                 {
-                    if (RefName.FromStorage(MetadataFile.Decode(name)).IsPrivate) return false;
+                    // Big-endian order is byte order for equal-length tails.
+                    if (BinaryPrimitives.ReadUInt64BigEndian(name[^tailLength..]) <=
+                        BinaryPrimitives.ReadUInt64BigEndian(previous[^tailLength..])) return false;
                 }
-                else if (name[^1] == '/' || name.IndexOf("//"u8) >= 0) return false;
+                else
+                {
+                    if (name.Length > 512 || name.SequenceCompareTo(previous) <= 0) return false;
+                    // The shortest known prefix is refs/tags/. Include its
+                    // final slash when looking for empty components.
+                    int startOfName = "refs/tags/"u8.Length;
+                    if (!(name.StartsWith("refs/remotes/"u8) || name.StartsWith("refs/heads/"u8) ||
+                        name.StartsWith("refs/tags/"u8)) || name[startOfName..].ContainsAnyExcept(SimpleName))
+                    {
+                        if (name.StartsWith("refs/replace/"u8)) return false;
+                        previousSimple = false;
+                        if (RefName.FromStorage(MetadataFile.Decode(name)).IsPrivate) return false;
+                    }
+                    else
+                    {
+                        if (name[^1] == '/' || name[(startOfName - 1)..].IndexOf("//"u8) >= 0) return false;
+                        previousSimple = true;
+                    }
+                }
                 previous = name;
                 count++;
                 remaining = remaining[(end + 1)..];
