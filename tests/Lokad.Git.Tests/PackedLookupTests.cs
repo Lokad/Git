@@ -940,9 +940,55 @@ public sealed class PackedLookupTests
             Directory.CreateSymbolicLink(parent, Path.GetDirectoryName(b)!);
             Assert.Throws<NotSupportedException>(() => first.FindReference(lookup));
             Assert.Equal(rightId, second.FindReference(lookup)?.Id);
+            Assert.Equal(rightId, Repository.Open(right.DirectoryPath, options).FindReference(lookup)?.Id);
+            Assert.Throws<NotSupportedException>(() => Repository.Open(left.DirectoryPath, options).FindReference(lookup));
             File.Delete(parent);
             Directory.Move(parent + "-saved", parent);
             Assert.Equal(leftId, first.FindReference(lookup)?.Id);
+        }
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void FreshDeepLookupsCheckEntireDirectoryNames(bool sha256, bool full)
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        using var fixture = new ReaderFixture(sha256, true);
+        var options = new RepositoryOptions { FullVerification = full };
+        string prefix = new string('s', 110) + "/" + string.Concat(Enumerable.Repeat("x/", 12));
+        string tail = string.Concat(Enumerable.Repeat("/x", 50)) + "/v1";
+        string parent = Path.Combine(fixture.DirectoryPath, "refs/tags", prefix + "a");
+        string other = parent + "b";
+        string loose = other + tail;
+        Directory.CreateDirectory(Path.GetDirectoryName(parent + tail)!);
+        Directory.CreateDirectory(Path.GetDirectoryName(loose)!);
+        File.WriteAllText(parent + tail, fixture.TipId + "\n");
+        File.WriteAllText(loose, fixture.FirstCommitId + "\n");
+        var id = ObjectId.Parse(fixture.FirstCommitId);
+        Repository Open() => Repository.Open(fixture.DirectoryPath, options);
+
+        foreach (string start in new[] { "refs/tags/" + prefix, prefix })
+        {
+            string shorter = start + "a" + tail;
+            string longer = start + "ab" + tail;
+            var reader = Open();
+            Assert.Equal(ObjectId.Parse(fixture.TipId), reader.FindReference(shorter)?.Id);
+            Assert.Equal(id, Open().FindReference(longer)?.Id);
+            Directory.Move(other, other + "-saved");
+            Assert.Null(Open().FindReference(longer));
+            Directory.CreateSymbolicLink(other, parent);
+            Assert.Equal(ObjectId.Parse(fixture.TipId), Open().FindReference(shorter)?.Id);
+            Assert.Throws<NotSupportedException>(() => Open().FindReference(longer));
+            File.Delete(other);
+            Directory.Move(other + "-saved", other);
+            Parallel.For(0, 16, _ =>
+            {
+                Assert.Equal(ObjectId.Parse(fixture.TipId), reader.FindReference(shorter)?.Id);
+                Assert.Equal(id, Open().FindReference(longer)?.Id);
+            });
         }
     }
 
@@ -959,7 +1005,8 @@ public sealed class PackedLookupTests
         string path = Path.Combine(fixture.DirectoryPath, name);
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         File.WriteAllText(path, fixture.TipId + "\n");
-        var repo = Repository.Open(fixture.DirectoryPath, new RepositoryOptions { FullVerification = full });
+        var options = new RepositoryOptions { FullVerification = full };
+        var repo = Repository.Open(fixture.DirectoryPath, options);
         foreach (var lookup in new[] { name, suffix })
         {
             // The fully qualified spelling also probes "tags" as a nested parent.
@@ -974,10 +1021,14 @@ public sealed class PackedLookupTests
                 var parent = Path.GetDirectoryName(path)!;
                 for (int i = levels; i > level; i--) parent = Path.GetDirectoryName(parent)!;
                 for (int i = 0; i < 3; i++) Assert.Equal(ObjectId.Parse(fixture.TipId), repo.FindReference(lookup)?.Id);
+                var previous = Repository.Open(fixture.DirectoryPath, options);
+                Assert.Equal(ObjectId.Parse(fixture.TipId), previous.FindReference(lookup)?.Id);
                 Directory.Move(parent, parent + "-old");
                 if (dangling) Assert.Null(repo.FindReference(lookup));
                 Directory.CreateSymbolicLink(parent, parent + (dangling ? "-gone" : "-old"));
                 Assert.Throws<NotSupportedException>(() => repo.FindReference(lookup));
+                Assert.Throws<NotSupportedException>(() => Repository.Open(fixture.DirectoryPath, options).FindReference(lookup));
+                GC.KeepAlive(previous);
                 File.Delete(parent);
                 Directory.Move(parent + "-old", parent);
             }

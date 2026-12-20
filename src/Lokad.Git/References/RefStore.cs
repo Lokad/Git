@@ -116,6 +116,9 @@ internal sealed partial class RefStore
     private sealed class ParentProbe : FileSystemInfo
     {
         private string? _name;
+        private WeakReference<string?[]>? _previous;
+        private int _previousLinks;
+
         public override string Name => _name ??= Path.GetFileName(FullPath);
         public override bool Exists => Attributes != (FileAttributes)(-1);
         public override void Delete() => throw new NotSupportedException();
@@ -124,6 +127,35 @@ internal sealed partial class RefStore
         {
             OriginalPath = FullPath = path;
             _name = name;
+        }
+
+        // A fresh reader on this thread can borrow immutable prefix strings.
+        // The previous reader may now be on a different thread, clearing slots
+        // after a miss. Match each component of the current path independently.
+        internal int CopyPrefixes(CompactParents parents, string leaf, int offset)
+        {
+            if (_previous == null || !_previous.TryGetTarget(out var paths)) return 0;
+            int limit = Math.Min(_previousLinks, parents.Paths.Length);
+            int count = 0;
+            for (; count < limit; count++)
+            {
+                var path = Volatile.Read(ref paths[count]);
+                offset = leaf.IndexOf('/', offset + 1);
+                if (path == null || !leaf.AsSpan(0, offset).SequenceEqual(path)) break;
+                parents.Add(count, path);
+            }
+            if (count != 0) _previousLinks = 0;
+            return count;
+        }
+
+        internal void RememberPrefixes(CompactParents parents, int linkChecks)
+        {
+            // A missing root in another spelling should leave the deep walk available.
+            int count = Math.Min(linkChecks, parents.Paths.Length);
+            if (count <= 1) return;
+            if (_previous == null) _previous = new(parents.Paths);
+            else _previous.SetTarget(parents.Paths);
+            _previousLinks = count;
         }
     }
 
@@ -688,14 +720,15 @@ internal sealed partial class RefStore
 
         private static bool CheckNestedDirectories(ref ParentProbes probes, string root, FileInfo leaf, int levels)
         {
-            if (probes.Directories is null && probes.Compact is null)
+            bool first = probes.Directories is null && probes.Compact is null;
+            if (first)
             {
                 var (count, compact) = ParentCapacity(levels, leaf.FullName, root.Length);
                 if (compact) probes.Compact = new CompactParents(count);
                 else probes.Directories = new DirectoryInfo?[count];
             }
             if (probes.Compact is { } paths)
-                return CheckCompactParents(paths, ref probes.LinkChecks, root.Length, leaf.FullName, levels);
+                return CheckCompactParents(paths, ref probes.LinkChecks, root.Length, leaf.FullName, levels, first);
 
             var directories = probes.Directories!;
             for (int i = 0; i < directories.Length; i++)
@@ -722,13 +755,16 @@ internal sealed partial class RefStore
             return true;
         }
 
-        private static bool CheckCompactParents(CompactParents parents, ref int linkChecks, int offset, string leaf, int levels)
+        private static bool CheckCompactParents(CompactParents parents, ref int linkChecks, int offset, string leaf,
+            int levels, bool first)
         {
             // Borrow once per walk. Reentrant lookups get a separate probe.
             var probe = _spareProbe ?? new ParentProbe();
             _spareProbe = null;
             try
             {
+                // A match selects the link probe. Every directory is checked again.
+                if (first) linkChecks = probe.CopyPrefixes(parents, leaf, offset);
                 for (int i = 0; i < levels; i++)
                 {
                     bool cache = i < parents.Paths.Length;
@@ -762,6 +798,7 @@ internal sealed partial class RefStore
             finally
             {
                 probe.SetPath(string.Empty);
+                if (first) probe.RememberPrefixes(parents, linkChecks);
                 _spareProbe = probe;
             }
         }
