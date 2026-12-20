@@ -1462,6 +1462,74 @@ internal sealed partial class RefStore
             name.IndexOf("//"u8) < 0 && name.IndexOf("/."u8) < 0 &&
             name.IndexOf(".."u8) < 0 && name.IndexOf(".lock"u8) < 0;
 
+        private static bool IsCommonName(ReadOnlySpan<byte> name) =>
+            name.StartsWith("refs/remotes/"u8) || name.StartsWith("refs/heads/"u8) || name.StartsWith("refs/tags/"u8);
+
+        // Check a short name and find its newline in one pass. Include the
+        // last slash of refs/tags/ so an empty first component is visible.
+        private static bool TrySimpleLength(ReadOnlySpan<byte> line, out int length)
+        {
+            length = 0;
+            const int start = 9;
+            if (!Vector256.IsHardwareAccelerated || line.Length < start + Vector256<byte>.Count) return false;
+            var bytes = Vector256.Create(line.Slice(start, Vector256<byte>.Count));
+            var folded = bytes | Vector256.Create((byte)0x20);
+            var letters = Vector256.LessThanOrEqual(folded - Vector256.Create((byte)'a'), Vector256.Create((byte)25));
+            var digits = Vector256.LessThanOrEqual(bytes - Vector256.Create((byte)'0'), Vector256.Create((byte)9));
+            var marks = Vector256.Equals(bytes, Vector256.Create((byte)'-')) |
+                Vector256.Equals(bytes, Vector256.Create((byte)'_'));
+            var separators = Vector256.Equals(bytes, Vector256.Create((byte)'/'));
+
+            // Stop at the first other byte or second consecutive slash.
+            // Bytes from the following record cannot affect that position.
+            uint slashes = separators.ExtractMostSignificantBits();
+            uint stop = ~(letters | digits | marks | separators).ExtractMostSignificantBits() | (slashes & (slashes << 1));
+            if (stop == 0) return false;
+            length = start + System.Numerics.BitOperations.TrailingZeroCount(stop);
+            return line[length] == '\n' && line[length - 1] != '/' && IsCommonName(line);
+        }
+
+        // Two simple names match up to their last eight bytes. Leave remaining
+        // at the last matching record so the caller can check for a peeled ID.
+        private static bool ConsumeRun(ref ReadOnlySpan<byte> remaining, GitObjectFormat format, int width, int end,
+            ReadOnlySpan<byte> previous, ref int count)
+        {
+            const int tailLength = sizeof(ulong);
+            int start = end - tailLength;
+            ulong last = BinaryPrimitives.ReadUInt64BigEndian(remaining.Slice(start, tailLength));
+            if (last <= BinaryPrimitives.ReadUInt64BigEndian(previous[^tailLength..])) return false;
+            int stride = end + 1;
+            if (remaining.Length - stride < stride) return true;
+
+            // If IDs repeat, try the whole verified prefix first. Every
+            // change still requires a matching separator and a valid ID.
+            bool repeated = remaining[width - 1] == remaining[stride + width - 1] &&
+                remaining[..width].SequenceEqual(remaining.Slice(stride, width));
+            var prefix = remaining[..start];
+            while (remaining.Length - stride >= stride)
+            {
+                var next = remaining[stride..];
+                if (next[end] != '\n') break;
+                if (!repeated || !next[..start].SequenceEqual(prefix))
+                {
+                    if (next[0] < '0' || next[0] == '^' ||
+                        !next[width..start].SequenceEqual(prefix[width..])) break;
+                    ValidateId(next[..width], format);
+                    prefix = next[..start];
+                }
+                var tail = next.Slice(start, tailLength);
+                if (!IsSimplePackedSuffix(tail)) break;
+
+                // Big-endian order is byte order for equal-length tails.
+                ulong order = BinaryPrimitives.ReadUInt64BigEndian(tail);
+                if (order <= last) return false;
+                last = order;
+                remaining = next;
+                count++;
+            }
+            return true;
+        }
+
         // Validate the table at open, but decode only the requested records.
         // Defer unusual layouts, replacements and names beyond FindRecord's
         // key buffer to the general parser, which also handles unsorted files.
@@ -1484,15 +1552,21 @@ internal sealed partial class RefStore
                 // any earlier newline. The suffix cannot add dots or slashes.
                 int end = width + 1 + previous.Length;
                 ReadOnlySpan<byte> name;
-                if (previousSimple && previous.Length >= "refs/remotes/"u8.Length + tailLength &&
-                    remaining.Length > end && remaining[end] == '\n' &&
+                if (previousSimple && remaining.Length > end && remaining[end] == '\n' &&
+                    (previous.Length >= "refs/remotes/"u8.Length + tailLength ||
+                     (previous.Length >= "refs/tags/"u8.Length + tailLength && !previous[^tailLength..].Contains((byte)'/'))) &&
                     remaining.Slice(width + 1, previous.Length - tailLength).SequenceEqual(previous[..^tailLength]) &&
                     IsSimplePackedSuffix(remaining.Slice(end - tailLength, tailLength)))
                 {
+                    if (!ConsumeRun(ref remaining, format, width, end, previous, ref count)) return false;
                     name = remaining[(width + 1)..end];
-                    // Big-endian order is byte order for equal-length tails.
-                    if (BinaryPrimitives.ReadUInt64BigEndian(name[^tailLength..]) <=
-                        BinaryPrimitives.ReadUInt64BigEndian(previous[^tailLength..])) return false;
+                }
+                else if (TrySimpleLength(remaining[(width + 1)..], out int simpleLength))
+                {
+                    end = width + 1 + simpleLength;
+                    name = remaining[(width + 1)..end];
+                    if (name.SequenceCompareTo(previous) <= 0) return false;
+                    previousSimple = true;
                 }
                 else
                 {
@@ -1502,11 +1576,9 @@ internal sealed partial class RefStore
                     end = width + 1 + length;
                     name = remaining[(width + 1)..end].TrimEnd((byte)'\r');
                     if (name.Length > 512 || name.SequenceCompareTo(previous) <= 0) return false;
-                    // The shortest known prefix is refs/tags/. Include its
-                    // final slash when looking for empty components.
+                    // Skip only the length of the shortest known namespace.
                     int startOfName = "refs/tags/"u8.Length;
-                    bool common = name.StartsWith("refs/remotes/"u8) || name.StartsWith("refs/heads/"u8) ||
-                        name.StartsWith("refs/tags/"u8);
+                    bool common = IsCommonName(name);
                     if (!common || name[startOfName..].ContainsAnyExcept(SimpleName))
                     {
                         if (name.StartsWith("refs/replace/"u8)) return false;
@@ -1516,7 +1588,7 @@ internal sealed partial class RefStore
                     }
                     else
                     {
-                        if (name[^1] == '/' || name[(startOfName - 1)..].IndexOf("//"u8) >= 0) return false;
+                        if (name[^1] == '/' || name.IndexOf("//"u8) >= 0) return false;
                         previousSimple = true;
                     }
                 }

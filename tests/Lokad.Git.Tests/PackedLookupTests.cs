@@ -111,6 +111,103 @@ public sealed class PackedLookupTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public void UnevenPackedNamesCheckComponentsAcrossTheScanBoundary(bool sha256)
+    {
+        using var fixture = new ReaderFixture(sha256, true);
+        string path = Path.Combine(fixture.DirectoryPath, "packed-refs");
+        foreach (var prefix in new[] { "refs/tags/", "refs/heads/", "refs/remotes/" })
+        {
+            string[] names = Enumerable.Range(1, 96).Select(i => prefix + new string('b', i)).ToArray();
+            string tail = string.Join('\n', names.Select(name => $"{fixture.TipId} {name}"));
+            void Write(string first) => File.WriteAllText(path,
+                $"# pack-refs with: sorted \n{fixture.FirstCommitId} {prefix}{first}\n{tail}\n");
+
+            Write("a/B-0_1");
+            var repo = Repository.Open(fixture.DirectoryPath);
+            Assert.Equal(names.Prepend(prefix + "a/B-0_1"), repo.EnumerateReferences()
+                .Where(r => r.Name.StartsWith(prefix, StringComparison.Ordinal)).Select(r => r.Name));
+            foreach (int length in new[] { prefix.Length, 38, 39, 40, 41 })
+            {
+                string part = new('a', length - prefix.Length);
+                foreach (string suffix in new[] { "/", "//a", "?", ".lock", "/.b" })
+                {
+                    Write(part + suffix);
+                    Assert.Throws<InvalidDataException>(() => Repository.Open(fixture.DirectoryPath));
+                }
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void PackedRunsKeepTheLastRecordAndResumeAtTheNextLine(bool sha256, bool varyingIds)
+    {
+        using var fixture = new ReaderFixture(sha256, true);
+        string path = Path.Combine(fixture.DirectoryPath, "packed-refs");
+        string[] names = new[] { "refs/heads/", "refs/tags/" }
+            .SelectMany(root => Enumerable.Range(0, 80).Select(i => $"{root}{i:D8}")).ToArray();
+        string[] records = names.Select((name, i) =>
+            $"{(varyingIds && i % 2 == 0 ? fixture.FirstCommitId : fixture.TipId)} {name}").ToArray();
+        for (int i = 32; i < 36; i++) records[i] = $"{fixture.TaggedCommitId} {names[i]}";
+        records[112] = $"{fixture.TagId} {names[112]}\n^{fixture.TaggedCommitId}";
+
+        Check("\n");
+        records[48] += "\r";
+        records[60] += "\n\n# comment";
+        Check("");
+        (records[14], records[15]) = (records[15], records[14]);
+        Check("\n");
+
+        void Check(string ending)
+        {
+            File.WriteAllText(path, "# pack-refs with: peeled sorted \n" + string.Join('\n', records) + ending);
+            var repo = Repository.Open(fixture.DirectoryPath);
+            var full = Repository.Open(fixture.DirectoryPath, new RepositoryOptions { FullVerification = true });
+            foreach (int i in new[] { 0, 14, 15, 31, 32, 35, 36, 48, 60, 79, 80, 111, 112, 113, 159 })
+                Assert.Equal(full.FindReference(names[i]), repo.FindReference(names[i]));
+            Assert.Equal(ObjectId.Parse(fixture.TaggedCommitId), repo.FindReference(names[112])?.PeeledId);
+            Assert.Equal(full.EnumerateReferences(), repo.EnumerateReferences());
+        }
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void PackedRunsRejectCorruptionInTheMiddleAtOpen(bool sha256, bool varyingIds)
+    {
+        using var fixture = new ReaderFixture(sha256, true);
+        string path = Path.Combine(fixture.DirectoryPath, "packed-refs");
+        string id = fixture.TipId;
+        string[] records = Enumerable.Range(0, 128).Select(i =>
+            $"{(varyingIds && i % 2 == 0 ? fixture.FirstCommitId : id)} refs/heads/{i:D8}").ToArray();
+        string name = "refs/heads/00000063";
+        foreach (var invalid in new[]
+        {
+            $"{id[..8]}g{id[9..]} {name}", $"{new string('0', id.Length)} {name}",
+            $"{id}\t{name}", $"{id} refs/heads/00000062", $"{id} refs/heads/0000006.",
+            $"{id} {name}\n^{new string('0', id.Length)}"
+        })
+        {
+            records[63] = invalid;
+            Write();
+            Assert.Throws<InvalidDataException>(() => Repository.Open(fixture.DirectoryPath));
+        }
+
+        records[63] = $"{id} refs/replace/{fixture.FirstCommitId}";
+        Write();
+        Assert.Throws<NotSupportedException>(() => Repository.Open(fixture.DirectoryPath));
+
+        void Write() => File.WriteAllText(path, "# pack-refs with: sorted \n" + string.Join('\n', records) + "\n");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public void MixedPackedRecordsAgreeWithFullVerificationAcrossLineLengths(bool sha256)
     {
         using var fixture = new ReaderFixture(sha256, true);

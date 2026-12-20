@@ -18,6 +18,10 @@ internal static partial class LibGit2Comparison
     private const string Partial2 = "refs10000-long-partial2";
     private const string Partial63 = "refs10000-long-partial63";
     private const string Rotating = "refs10000-rotate3";
+    private const string Cycling = Rotating + "-cycle";
+    private const string Clustered = Rotating + "-cluster";
+    private const string Mixed = Rotating + "-mixed";
+    private static readonly string[] RotationLayouts = [Rotating, Cycling, Clustered, Mixed];
     private static readonly string[] ReferenceLayouts =
         ["refs10", "refs10000", PrunedRefs, NoHeads, NoTags, Restored, NestedPresent, NestedMissing,
             DepthPresent, DepthMissing, LongPresent, LongMissing, Partial2, Partial63];
@@ -80,8 +84,11 @@ internal static partial class LibGit2Comparison
         foreach (var layout in RangePacks.Layouts.Append("standard"))
             yield return new("repack", "compression-" + layout, "compression-" + layout, Query.Range, true);
 
-        yield return new("refs", Rotating, Rotating, Query.Open, true);
-        yield return new("refs", Rotating, Rotating + "-full-tag", Query.Reference, true, "refs/tags/v1");
+        foreach (var layout in RotationLayouts)
+        {
+            yield return new("refs", layout, layout, Query.Open, true);
+            yield return new("refs", layout, layout + "-full-tag", Query.Reference, true, "refs/tags/v1");
+        }
         foreach (var layout in ReferenceLayouts)
         {
             if (TagsFor(layout) is { Length: > 0 } tags)
@@ -253,14 +260,14 @@ internal static partial class LibGit2Comparison
                             }
                         }
                         break;
-                    case "refs" when group.Key == Rotating:
+                    case "refs" when RotationLayouts.Contains(group.Key):
                         using (var first = new ReaderFixture(false, true))
                         using (var second = new ReaderFixture(false, true))
                         using (var third = new ReaderFixture(false, true))
                         {
-                            PrepareRefs(first, Rotating, 0);
-                            PrepareRefs(second, Rotating, 1);
-                            PrepareRefs(third, Rotating, 2);
+                            PrepareRefs(first, group.Key, 0);
+                            PrepareRefs(second, group.Key, 1);
+                            PrepareRefs(third, group.Key, 2);
                             string[] cycle = [first.DirectoryPath, second.DirectoryPath, third.DirectoryPath];
                             foreach (var item in group)
                                 Compare(item, first.DirectoryPath, ObjectId.Parse(first.TipId),
@@ -333,13 +340,30 @@ internal static partial class LibGit2Comparison
         finally { history?.Cleanup(); }
     }
 
-    private static void PrepareRefs(ReaderFixture fixture, string layout, int changedRemote = -1)
+    private static void PrepareRefs(ReaderFixture fixture, string layout, int rotation = -1)
     {
         int count = layout == "refs10" ? 10 : 10_000;
         var tags = TagsFor(layout);
         bool nested = tags.Length > 0 || layout is NestedPresent or NestedMissing;
         bool present = layout is NestedPresent or DepthPresent or LongPresent;
         int partial = layout switch { Partial2 => 2, Partial63 => 63, _ => 0 };
+        bool varying = layout is Cycling or Clustered or Mixed;
+        string RemoteId(int index)
+        {
+            if (!varying) return index == rotation ? fixture.FirstCommitId : fixture.TipId;
+            int group = layout == Clustered ? index / 4 : index;
+            return ((group + rotation) % 3) switch
+            {
+                0 => fixture.FirstCommitId,
+                1 => fixture.TaggedCommitId,
+                _ => fixture.TipId
+            };
+        }
+
+        string RemoteName(int index) => layout == Mixed
+            ? $"refs/remotes/team{index / 500:D2}/{index:D6}/{new string('x', index % 12 + 2)}"
+            : $"refs/remotes/origin/feature{index:D6}";
+
         using (var writer = File.CreateText(Path.Combine(fixture.DirectoryPath, "packed-refs")))
         {
             writer.NewLine = "\n";
@@ -349,10 +373,7 @@ internal static partial class LibGit2Comparison
             writer.WriteLine($"{fixture.FirstCommitId} refs/heads/topic");
             int remotes = count - (nested ? 6 : 4) - tags.Length;
             for (int i = 0; i < remotes; i++)
-            {
-                string id = i == changedRemote ? fixture.FirstCommitId : fixture.TipId;
-                writer.WriteLine($"{id} refs/remotes/origin/feature{i:D6}");
-            }
+                writer.WriteLine($"{RemoteId(i)} {RemoteName(i)}");
             writer.WriteLine($"{fixture.FirstCommitId} refs/tags/light");
             if (nested) writer.WriteLine($"{fixture.FirstCommitId} refs/tags/release/2026/v1");
             foreach (var (_, name) in tags)
@@ -386,6 +407,18 @@ internal static partial class LibGit2Comparison
             repo.ResolveCommit("refs/tags/v1").ToString() != fixture.TaggedCommitId ||
             repo.ResolveCommit("main").ToString() != fixture.TipId)
             throw new InvalidDataException("Unexpected reference fixture.");
+        if (rotation >= 0)
+        {
+            int index = 0;
+            foreach (var reference in repo.EnumerateReferences())
+            {
+                if (!reference.Name.StartsWith("refs/remotes/", StringComparison.Ordinal)) continue;
+                if (reference.Name != RemoteName(index) || reference.Id != ObjectId.Parse(RemoteId(index)))
+                    throw new InvalidDataException($"Unexpected remote at {index} in {layout}.");
+                index++;
+            }
+            if (index != count - 4) throw new InvalidDataException($"Unexpected remote count in {layout}.");
+        }
         if (nested)
             foreach (var (kind, prefix, name) in NestedNames)
             {
@@ -416,10 +449,10 @@ internal static partial class LibGit2Comparison
 
     internal static void VerifyReferences()
     {
-        foreach (var layout in ReferenceLayouts)
+        foreach (var layout in ReferenceLayouts.Concat(RotationLayouts))
         {
             using var fixture = new ReaderFixture(false, true);
-            PrepareRefs(fixture, layout);
+            PrepareRefs(fixture, layout, RotationLayouts.Contains(layout) ? 0 : -1);
             var names = File.ReadLines(Path.Combine(fixture.DirectoryPath, "packed-refs"))
                 .Where(line => line[0] is not ('#' or '^'))
                 .Select(line => line[(line.IndexOf(' ') + 1)..]).ToArray();
