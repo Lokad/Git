@@ -92,6 +92,11 @@ reference, known commit reads and separate versus paired endpoints. These
 fixtures have 10 and 10,000 names including remote branches. The lookup
 returns a presence byte followed by the direct ID on success. Resolution
 returns the peeled commit ID. Endpoint reads return both commit records.
+Fresh cases include opening the repository in each timed operation.
+Measure open alone and a qualified tag with both table sizes. With
+10,000 names, also measure short and qualified branches, the short
+tag, a loose override, a miss and a pair of endpoints on fresh readers.
+
 The four `refs10000-pruned-*` cases keep all 10,000 names packed and
 remove the empty `refs/heads` and `refs/tags` directories. They check
 direct lookups of the same branch and tag by short and full name.
@@ -115,10 +120,12 @@ The 20 `refs10000-depth-*` cases vary the number of directories below
 `refs/tags` while keeping the short name at 66 ASCII bytes. Each packed
 tag has a distinct first directory. Look up both spellings at depths
 2, 8, 9, 16 and 32 with every parent present or with the entire suffix
-missing on disk. The 12 `refs10000-long-*` cases use the same layouts
+missing on disk. The 12 warm `refs10000-long-*` cases use the same layouts
 with 242-byte suffixes at depths 32, 48 and 64. Depth 32 is shared
-so the effect of name length can be measured at fixed depth. Long
-paths can exceed the reader's budget for retaining directory paths.
+so the effect of name length can be measured at fixed depth. Eight
+fresh cases use both spellings at depth 64 with 0, 2, 63 or 64
+directories present. The packed names stay the same in all four layouts.
+Long paths can exceed the reader's budget for retaining directory paths.
 The checkout path contributes to this budget. Each stress case carries
 the same weight as other cases in the aggregate count.
 

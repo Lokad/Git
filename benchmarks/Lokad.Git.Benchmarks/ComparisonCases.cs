@@ -15,9 +15,11 @@ internal static partial class LibGit2Comparison
     private const string DepthMissing = "refs10000-depth-missing";
     private const string LongPresent = "refs10000-long-present";
     private const string LongMissing = "refs10000-long-missing";
+    private const string Partial2 = "refs10000-long-partial2";
+    private const string Partial63 = "refs10000-long-partial63";
     private static readonly string[] ReferenceLayouts =
         ["refs10", "refs10000", PrunedRefs, NoHeads, NoTags, Restored, NestedPresent, NestedMissing,
-            DepthPresent, DepthMissing, LongPresent, LongMissing];
+            DepthPresent, DepthMissing, LongPresent, LongMissing, Partial2, Partial63];
     private static readonly (string Kind, string Prefix, string Name)[] NestedNames =
     [
         ("branch", "refs/heads/", "feature/work"),
@@ -37,7 +39,7 @@ internal static partial class LibGit2Comparison
     private static (int Depth, string Name)[] TagsFor(string layout) => layout switch
     {
         DepthPresent or DepthMissing => DepthTags,
-        LongPresent or LongMissing => LongTags,
+        LongPresent or LongMissing or Partial2 or Partial63 => LongTags,
         _ => []
     };
 
@@ -83,6 +85,12 @@ internal static partial class LibGit2Comparison
             {
                 foreach (var (depth, name) in tags)
                 {
+                    if (depth == 64)
+                    {
+                        yield return new("refs", layout, $"{layout}-{depth}-full-tag", Query.Reference, true, "refs/tags/" + name);
+                        yield return new("refs", layout, $"{layout}-{depth}-tag", Query.Reference, true, name);
+                    }
+                    if (layout is Partial2 or Partial63) continue;
                     yield return new("refs", layout, $"{layout}-{depth}-full-tag", Query.Reference, Argument: "refs/tags/" + name);
                     yield return new("refs", layout, $"{layout}-{depth}-tag", Query.Reference, Argument: name);
                 }
@@ -98,14 +106,22 @@ internal static partial class LibGit2Comparison
                 continue;
             }
             bool pruned = layout is PrunedRefs or NoHeads or NoTags or Restored;
+            if (!pruned) yield return new("refs", layout, layout, Query.Open, true);
             foreach (var (suffix, name) in new[] { ("branch", "main"), ("tag", "v1"),
                 ("full-branch", "refs/heads/main"), ("full-tag", "refs/tags/v1"), ("override", "topic") })
             {
                 if (pruned && suffix == "override") continue;
+                if (!pruned && (layout == "refs10000" || suffix == "full-tag"))
+                    yield return new("refs", layout, $"{layout}-{suffix}", Query.Reference, true, name);
                 yield return new("refs", layout, $"{layout}-{suffix}", Query.Reference, Argument: name);
                 if (!pruned) yield return new("refs", layout, $"{layout}-{suffix}", Query.Resolve, Argument: name);
             }
             if (pruned) continue;
+            if (layout == "refs10000")
+            {
+                yield return new("refs", layout, $"{layout}-miss", Query.Reference, true, "absent");
+                yield return new("refs", layout, layout, Query.EndpointPair, true);
+            }
             yield return new("refs", layout, $"{layout}-miss", Query.Reference, Argument: "absent");
             yield return new("refs", layout, layout, Query.Commit);
             yield return new("refs", layout, layout, Query.Endpoints);
@@ -306,6 +322,7 @@ internal static partial class LibGit2Comparison
         var tags = TagsFor(layout);
         bool nested = tags.Length > 0 || layout is NestedPresent or NestedMissing;
         bool present = layout is NestedPresent or DepthPresent or LongPresent;
+        int partial = layout switch { Partial2 => 2, Partial63 => 63, _ => 0 };
         using (var writer = File.CreateText(Path.Combine(fixture.DirectoryPath, "packed-refs")))
         {
             writer.NewLine = "\n";
@@ -334,8 +351,13 @@ internal static partial class LibGit2Comparison
         {
             foreach (var (_, prefix, name) in NestedNames)
                 Directory.CreateDirectory(Path.GetDirectoryName(Path.Combine(fixture.DirectoryPath, prefix + name))!);
-            foreach (var (_, name) in tags)
-                Directory.CreateDirectory(Path.GetDirectoryName(Path.Combine(fixture.DirectoryPath, "refs/tags", name))!);
+        }
+        foreach (var (depth, name) in tags)
+        {
+            int levels = present ? depth : depth == 64 ? partial : 0;
+            if (levels == 0) continue;
+            string path = Path.Combine(fixture.DirectoryPath, "refs/tags", string.Join('/', name.Split('/').Take(levels)));
+            Directory.CreateDirectory(path);
         }
         var repo = Repository.Open(fixture.DirectoryPath);
         if (repo.EnumerateReferences().Count() != count || repo.FindReference("absent") != null ||
@@ -353,13 +375,20 @@ internal static partial class LibGit2Comparison
                     repo.FindReference(name)?.Id != expected || repo.FindReference(prefix + name)?.Id != expected)
                     throw new InvalidDataException($"Unexpected nested reference {name} in {layout}.");
             }
-        int length = layout is LongPresent or LongMissing ? 242 : 66;
+        int length = tags == LongTags ? 242 : 66;
         foreach (var (depth, name) in tags)
         {
             var expected = new GitReference("refs/tags/" + name, ObjectId.Parse(fixture.FirstCommitId));
-            string path = Path.Combine(fixture.DirectoryPath, expected.Name);
+            string path = Path.Combine(fixture.DirectoryPath, "refs/tags");
+            int existing = 0;
+            foreach (string part in name.Split('/').Take(depth))
+            {
+                path = Path.Combine(path, part);
+                if (!Directory.Exists(path)) break;
+                existing++;
+            }
             if (name.Length != length || name.Count(c => c == '/') != depth ||
-                Directory.Exists(Path.GetDirectoryName(path)) != present ||
+                existing != (present ? depth : depth == 64 ? partial : 0) ||
                 repo.FindReference(name) != expected || repo.FindReference(expected.Name) != expected)
                 throw new InvalidDataException($"Unexpected tag at depth {depth} in {layout}.");
         }

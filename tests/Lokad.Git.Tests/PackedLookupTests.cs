@@ -7,6 +7,78 @@ public sealed class PackedLookupTests
     [Theory]
     [InlineData(false, "\n")]
     [InlineData(true, "\r\n")]
+    public void FreshLookupsAndEnumerationAgreeOnLargeSortedTables(bool sha256, string newline)
+    {
+        using var fixture = new ReaderFixture(sha256, true);
+        string path = Path.Combine(fixture.DirectoryPath, "packed-refs");
+        var records = new List<string> { "# pack-refs with: peeled sorted ", $"{fixture.TipId} refs/heads/main" };
+        for (int i = 0; i < 128; i++)
+            records.Add($"{(i % 2 == 0 ? fixture.FirstCommitId : fixture.TipId)} refs/remotes/origin/f{i:D3}");
+        records.Add($"{fixture.TagId} refs/tags/v1.0");
+        records.Add($"^{fixture.TaggedCommitId}");
+        records.Add($"{fixture.TagId} refs/tags/été");
+        records.Add($"^{fixture.TaggedCommitId}");
+        records.Add($"{fixture.TipId} refs/tags/\ufffd");
+        File.WriteAllText(path, string.Join(newline, records) + newline);
+
+        var repo = Repository.Open(fixture.DirectoryPath);
+        var full = Repository.Open(fixture.DirectoryPath, new RepositoryOptions { FullVerification = true });
+        var expected = full.EnumerateReferences().ToArray();
+        foreach (var reference in expected.Reverse())
+            Assert.Equal(reference, repo.FindReference(reference.Name));
+        Assert.Null(repo.FindReference("origin/f128"));
+        Assert.Equal(fixture.TaggedCommitId, repo.FindReference("été")!.PeeledId.ToString());
+        Assert.Equal(expected, repo.EnumerateReferences().ToArray());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void FreshPairRechecksDirectIdsAndPeelsBeforeEnumeration(bool sha256)
+    {
+        using var fixture = new ReaderFixture(sha256, true);
+        string path = Path.Combine(fixture.DirectoryPath, "packed-refs");
+        string rest = string.Concat(Enumerable.Range(0, 128).Select(i => $"{fixture.TipId} refs/remotes/f{i:D3}\n"));
+        void Write(string branch, string tag, string peeled) => File.WriteAllText(path,
+            $"# pack-refs with: peeled sorted \n{branch} refs/heads/main\n{rest}{tag} refs/tags/v1\n^{peeled}\n");
+
+        Write(fixture.FirstCommitId, fixture.TaggedCommitId, fixture.TaggedCommitId);
+        var repo = Repository.Open(fixture.DirectoryPath);
+        Write(fixture.TipId, fixture.TagId, fixture.TaggedCommitId);
+        var pair = repo.ReadCommitPair("main", "v1");
+        Assert.Equal(fixture.TipId, pair.From.Id.ToString());
+        Assert.Equal(fixture.TaggedCommitId, pair.To.Id.ToString());
+        Assert.Equal(fixture.TagId, repo.FindReference("v1")!.Id.ToString());
+        Write(fixture.TipId, fixture.TagId, fixture.FirstCommitId);
+        Assert.Equal(fixture.FirstCommitId, repo.FindReference("v1")!.PeeledId.ToString());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void OpeningLargeSortedTablesValidatesEvenUnrequestedRecords(bool sha256)
+    {
+        using var fixture = new ReaderFixture(sha256, true);
+        string path = Path.Combine(fixture.DirectoryPath, "packed-refs");
+        string prefix = "# pack-refs with: peeled sorted \n" +
+            string.Concat(Enumerable.Range(0, 128).Select(i => $"{fixture.TipId} refs/heads/f{i:D3}\n"));
+        string id = fixture.TipId, zero = new('0', id.Length);
+        foreach (string record in new[] { $"{id} refs/heads/f127", $"{id} refs/tags/", $"{id} refs/tags/a//b",
+            $"{id} refs/tags/b.lock", $"{id} refs/worktree/hidden", $"{zero} refs/tags/b",
+            $"{id} refs/tags/b\n^{zero}", $"{id} refs/tags/b\n^{id}\n^{id}", $"{id} refs/tags/b\0" })
+        {
+            File.WriteAllText(path, prefix + record + "\n");
+            Assert.Throws<InvalidDataException>(() => Repository.Open(fixture.DirectoryPath));
+        }
+        File.WriteAllText(path, prefix + $"{id} refs/replace/{fixture.FirstCommitId}\n");
+        Assert.Throws<NotSupportedException>(() => Repository.Open(fixture.DirectoryPath));
+        File.WriteAllText(path, prefix + "#" + new string('x', id.Length - 1) + $" comment\n{id} refs/tags/b\n");
+        Assert.Equal(id, Repository.Open(fixture.DirectoryPath).Resolve("b").ToString());
+    }
+
+    [Theory]
+    [InlineData(false, "\n")]
+    [InlineData(true, "\r\n")]
     public void ShortNamesRecheckAdjacentNamesAndPeeledRecordsOnReplacement(bool sha256, string newline)
     {
         using var fixture = new ReaderFixture(sha256, true);
