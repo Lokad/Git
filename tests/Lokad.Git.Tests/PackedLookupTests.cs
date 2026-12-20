@@ -92,6 +92,62 @@ public sealed class PackedLookupTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public void MixedPackedRecordsAgreeWithFullVerificationAcrossLineLengths(bool sha256)
+    {
+        using var fixture = new ReaderFixture(sha256, true);
+        string path = Path.Combine(fixture.DirectoryPath, "packed-refs");
+        string id = fixture.TipId;
+        var prefix = "# pack-refs with: peeled sorted \n" +
+            string.Concat(Enumerable.Range(0, 128).Select(i => $"{id} refs/heads/topic-{i:D8}\n"));
+        string dotted = $"{id} refs/heads/topic-00000128\n{id} refs/heads/z\r\n" +
+            $"{id} refs/remotes/upstream/a.b/c.lock-file\n" +
+            $"{fixture.TagId} refs/tags/v1.0\n^{fixture.TaggedCommitId}\r\n" +
+            $"{id} refs/tags/v1.1\n";
+        string longName = "refs/tags/z." + string.Concat(Enumerable.Repeat(new string('x', 99) + "/", 4));
+        foreach (string extra in new[] { "", "\n#" + new string('x', id.Length - 2) + " comment\r\n",
+            "\r\n", "# comment\n" })
+        {
+            File.WriteAllText(path, prefix + extra + dotted + $"{id} refs/tags/été\n");
+            Check();
+        }
+        foreach (int length in new[] { 512, 513 })
+        {
+            File.WriteAllText(path, prefix + dotted + $"{id} {longName.PadRight(length, 'y')}\n{id} refs/tags/été\n");
+            Check();
+        }
+
+        void Check()
+        {
+            var repo = Repository.Open(fixture.DirectoryPath);
+            var full = Repository.Open(fixture.DirectoryPath, new RepositoryOptions { FullVerification = true });
+            foreach (string name in new[] { "refs/heads/topic-00000128", "refs/heads/z",
+                "refs/remotes/upstream/a.b/c.lock-file", "refs/tags/v1.0", "refs/tags/v1.1", "refs/tags/été" })
+                Assert.Equal(full.FindReference(name), repo.FindReference(name));
+            Assert.Equal(full.EnumerateReferences(), repo.EnumerateReferences());
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void PredictedPackedLengthsCannotHideMalformedDottedComponents(bool sha256)
+    {
+        using var fixture = new ReaderFixture(sha256, true);
+        string path = Path.Combine(fixture.DirectoryPath, "packed-refs");
+        string id = fixture.TipId;
+        string prefix = "# pack-refs with: sorted \n" +
+            string.Concat(Enumerable.Range(0, 128).Select(i => $"{id} refs/tags/release-{i:D8}\n"));
+        foreach (string tail in new[] { "1000000.", "1.bad//z", "1.x/.bad", "1.lock/z", "100.lock",
+            "1.x..bad", "1.x/bad/", "1000\nabc", "1000\0abc" })
+        {
+            File.WriteAllText(path, prefix + $"{id} refs/tags/release-{tail}\n");
+            Assert.Throws<InvalidDataException>(() => Repository.Open(fixture.DirectoryPath));
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public void SharedPrefixesCannotHideInvalidOrDuplicatePackedNames(bool sha256)
     {
         using var fixture = new ReaderFixture(sha256, true);
