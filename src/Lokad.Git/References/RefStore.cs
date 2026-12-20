@@ -108,12 +108,31 @@ internal sealed partial class RefStore
         internal int LinkChecks;
     }
 
+    // Linux only. The caller supplies absolute, validated paths and
+    // refreshes metadata before reading attributes at a new path.
+    private sealed class ParentProbe : FileSystemInfo
+    {
+        private string? _name;
+        public override string Name => _name ??= Path.GetFileName(FullPath);
+        public override bool Exists => Attributes != (FileAttributes)(-1);
+        public override void Delete() => throw new NotSupportedException();
+
+        internal void SetPath(string path, string? name = null)
+        {
+            OriginalPath = FullPath = path;
+            _name = name;
+        }
+    }
+
+    [ThreadStatic] private static ParentProbe? _spareProbe;
+
     // For very deep names keep strings instead of a DirectoryInfo per prefix.
-    // Only the first missing directory needs a reusable metadata probe.
+    // Attributes asks for the last component even on a miss. Keep it
+    // only for the first missing directory, which we refresh on every call.
     private sealed class CompactParents(int count)
     {
         internal readonly string?[] Paths = new string?[count];
-        internal DirectoryInfo? Missing;
+        internal string? MissingName;
         private int _remaining = ParentPathBudget - CompactOverhead - ArraySlot * count;
 
         internal void Add(int index, string path)
@@ -122,7 +141,7 @@ internal sealed partial class RefStore
             Paths[index] = path;
         }
 
-        internal void RememberMissing(int index, DirectoryInfo directory)
+        internal void RememberMissing(int index, string name)
         {
             // Descendants of a missing directory can give up their space.
             for (int j = index + 1; j < Paths.Length && Paths[j] is { } path; j++)
@@ -130,7 +149,7 @@ internal sealed partial class RefStore
                 _remaining += StringCost(path.Length);
                 Paths[j] = null;
             }
-            if (_remaining >= DirectoryOverhead) Missing = directory;
+            if (_remaining >= StringCost(name.Length)) MissingName = name;
         }
     }
 
@@ -702,35 +721,46 @@ internal sealed partial class RefStore
 
         private static bool CheckCompactParents(CompactParents parents, ref int linkChecks, int offset, string leaf, int levels)
         {
-            for (int i = 0; i < levels; i++)
+            // Borrow once per walk. Reentrant lookups get a separate probe.
+            var probe = _spareProbe ?? new ParentProbe();
+            _spareProbe = null;
+            try
             {
-                // Continue probing beyond the budget without retaining those paths.
-                bool cache = i < parents.Paths.Length;
-                var path = cache ? parents.Paths[i] : null;
-                if (path is null)
+                for (int i = 0; i < levels; i++)
                 {
-                    path = leaf[..leaf.IndexOf('/', offset + 1)];
-                    if (cache) parents.Add(i, path);
+                    bool cache = i < parents.Paths.Length;
+                    var path = cache ? parents.Paths[i] : null;
+                    if (path is null)
+                    {
+                        path = leaf[..leaf.IndexOf('/', offset + 1)];
+                        if (cache) parents.Add(i, path);
+                    }
+                    offset = path.Length;
+                    if (i < linkChecks)
+                    {
+                        probe.SetPath(path);
+                        if (CheckExistingDirectory(path, probe)) continue;
+                        linkChecks = i;
+                        parents.MissingName = null;
+                        return false;
+                    }
+                    probe.SetPath(path, parents.MissingName);
+                    probe.Refresh();
+                    if (Attributes(probe) == null)
+                    {
+                        if (cache && parents.MissingName is null) parents.RememberMissing(i, probe.Name);
+                        return false;
+                    }
+                    parents.MissingName = null;
+                    linkChecks = i + 1;
                 }
-                offset = path.Length;
-                if (i < linkChecks)
-                {
-                    if (CheckExistingDirectory(path, null)) continue;
-                    linkChecks = i;
-                    parents.Missing = null;
-                    return false;
-                }
-                var directory = parents.Missing ?? new DirectoryInfo(path);
-                directory.Refresh();
-                if (Attributes(directory) == null)
-                {
-                    if (cache && parents.Missing is null) parents.RememberMissing(i, directory);
-                    return false;
-                }
-                parents.Missing = null;
-                linkChecks = i + 1;
+                return true;
             }
-            return true;
+            finally
+            {
+                probe.SetPath(string.Empty);
+                _spareProbe = probe;
+            }
         }
 
         private string? ReadQualified(Qualified paths)

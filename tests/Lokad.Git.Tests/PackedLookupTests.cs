@@ -652,6 +652,47 @@ public sealed class PackedLookupTests
     }
 
     [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void DeepParentChecksStayIndependentAcrossRepositoriesAfterALinkError(bool sha256, bool full)
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        using var left = new ReaderFixture(sha256, true);
+        using var right = new ReaderFixture(sha256, true);
+        string suffix = new string('s', 113) + "/" + string.Concat(Enumerable.Repeat("x/", 63)) + "v1";
+        string name = "refs/tags/" + suffix;
+        string a = Path.Combine(left.DirectoryPath, name);
+        string b = Path.Combine(right.DirectoryPath, name);
+        string parent = Path.GetDirectoryName(a)!;
+        Directory.CreateDirectory(parent);
+        Directory.CreateDirectory(Path.GetDirectoryName(b)!);
+        File.WriteAllText(a, left.FirstCommitId + "\n");
+        File.WriteAllText(b, right.TipId + "\n");
+        var options = new RepositoryOptions { FullVerification = full };
+        var first = Repository.Open(left.DirectoryPath, options);
+        var second = Repository.Open(right.DirectoryPath, options);
+        var leftId = ObjectId.Parse(left.FirstCommitId);
+        var rightId = ObjectId.Parse(right.TipId);
+        Assert.NotEqual(leftId, rightId);
+
+        foreach (var lookup in new[] { name, suffix })
+        {
+            Assert.Equal(leftId, first.FindReference(lookup)?.Id);
+            Assert.Equal(rightId, second.FindReference(lookup)?.Id);
+            Directory.Move(parent, parent + "-saved");
+            Assert.Null(first.FindReference(lookup));
+            Directory.CreateSymbolicLink(parent, Path.GetDirectoryName(b)!);
+            Assert.Throws<NotSupportedException>(() => first.FindReference(lookup));
+            Assert.Equal(rightId, second.FindReference(lookup)?.Id);
+            File.Delete(parent);
+            Directory.Move(parent + "-saved", parent);
+            Assert.Equal(leftId, first.FindReference(lookup)?.Id);
+        }
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void DeepLookupsRejectLinksOnBothSidesOfTheCacheLimit(bool full)
