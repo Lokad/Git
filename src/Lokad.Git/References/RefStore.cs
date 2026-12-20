@@ -945,9 +945,18 @@ internal sealed partial class RefStore
 
     private sealed class PackedTable
     {
+        // Only the validated input is shared between opens. Lookup results,
+        // file stamps and probes belong to one repository.
+        internal sealed record Validated(string Path, GitObjectFormat Format, byte[] Bytes, int Start, int Count);
+
         internal sealed class Snapshot(byte[] bytes, Dictionary<string, GitReference>? references,
-            int sortedStart, GitObjectFormat format, int count = 0)
+            int sortedStart, GitObjectFormat format)
         {
+            private readonly Validated? _validated;
+
+            internal Snapshot(Validated table) : this(table.Bytes, null, table.Start, table.Format) =>
+                _validated = table;
+
             internal readonly byte[] Bytes = bytes;
             internal readonly Dictionary<string, GitReference>? References = references;
             internal readonly int SortedStart = sortedStart;
@@ -1005,7 +1014,7 @@ internal sealed partial class RefStore
 
             internal Dictionary<string, GitReference> Materialize(CancellationToken token)
             {
-                var result = new Dictionary<string, GitReference>(count, StringComparer.Ordinal);
+                var result = new Dictionary<string, GitReference>(_validated!.Count, StringComparer.Ordinal);
                 for (int position = SortedStart; position < Bytes.Length;)
                 {
                     token.ThrowIfCancellationRequested();
@@ -1247,14 +1256,39 @@ internal sealed partial class RefStore
             return table[from..to];
         }
 
+        // Keep two weak candidates for alternating repositories. Losing a
+        // race or collecting either table only costs another validating scan.
+        private static readonly WeakReference<Validated> Recent = new(null!);
+        private static readonly WeakReference<Validated> Other = new(null!);
+
+        private static Validated? FindValidated(string path, GitObjectFormat format)
+        {
+            if (Recent.TryGetTarget(out var table) && table.Path == path && table.Format == format)
+                return table;
+            return Other.TryGetTarget(out table) && table.Path == path && table.Format == format ? table : null;
+        }
+
         internal bool HasReplacements(string path, GitObjectFormat format)
         {
-            var bytes = MetadataFile.ReadSnapshot(path, MaxTableBytes, null, default);
+            var previous = FindValidated(path, format);
+            // ReadSnapshot returns the original array only after comparing
+            // every byte on one newly opened handle.
+            var bytes = MetadataFile.ReadSnapshot(path, MaxTableBytes, previous?.Bytes, default);
             if (bytes == null) return false;
+            if (previous != null && ReferenceEquals(bytes, previous.Bytes))
+            {
+                _last = new Snapshot(previous);
+                return false;
+            }
+
             int start = SortedStart(bytes);
             if (bytes.Length > 4096 && start != 0 && ValidateSorted(bytes, start, format, out int count))
             {
-                _last = new Snapshot(bytes, null, start, format, count);
+                var table = new Validated(path, format, bytes, start, count);
+                if (Recent.TryGetTarget(out var recent) && recent.Path != path)
+                    Other.SetTarget(recent);
+                Recent.SetTarget(table);
+                _last = new Snapshot(table);
                 return false;
             }
             return Parse(bytes, format, default).Keys.Any(name => name.StartsWith("refs/replace/", StringComparison.Ordinal));

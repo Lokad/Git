@@ -54,7 +54,7 @@ internal static partial class LibGit2Comparison
     }
 
     private static void Compare(Case item, string directory, ObjectId tip, ObjectId previous, bool smoke,
-        RepositoryOptions? options, GitPath[]? paths = null, ObjectId[]? ids = null)
+        RepositoryOptions? options, GitPath[]? paths = null, ObjectId[]? ids = null, string[]? cycle = null)
     {
         string label = item.Label;
         bool fresh = item.Fresh;
@@ -80,11 +80,24 @@ internal static partial class LibGit2Comparison
         try
         {
             byte[] buffer = new byte[item.Capacity];
+            // The two readers calibrate independently. Keep each cursor across
+            // batches so that even a batch of one visits all repositories.
+            int managedIndex = 0, nativeIndex = 0;
+            string Next(ref int index)
+            {
+                string current = cycle![index];
+                if (++index == cycle.Length) index = 0;
+                return current;
+            }
+
             int Managed(int count)
             {
                 int length = 0;
                 for (int i = 0; i < count; i++)
-                    length = Execute(warm ?? Repository.Open(directory, options), item, tip, previous, path, buffer, paths, ids);
+                {
+                    var repo = warm ?? Repository.Open(cycle == null ? directory : Next(ref managedIndex), options);
+                    length = Execute(repo, item, tip, previous, path, buffer, paths, ids);
+                }
                 return length;
             }
 
@@ -95,8 +108,19 @@ internal static partial class LibGit2Comparison
                 Query.EndpointPair => Query.Endpoints,
                 _ => query
             };
-            int Native(int count) =>
-                lokad_git_run(native, directory, nativeQuery, tipHex, baseHex, input, limit, buffer, buffer.Length, count);
+            int Native(int count)
+            {
+                if (cycle == null)
+                    return lokad_git_run(native, directory, nativeQuery, tipHex, baseHex, input, limit, buffer, buffer.Length, count);
+                int length = 0;
+                for (int i = 0; i < count; i++)
+                {
+                    length = lokad_git_run(native, Next(ref nativeIndex), nativeQuery, tipHex, baseHex,
+                        input, limit, buffer, buffer.Length, 1);
+                    if (length < 0) break;
+                }
+                return length;
+            }
 
             if (item.Fixture == Restored)
             {
@@ -132,6 +156,13 @@ internal static partial class LibGit2Comparison
             }
             Array.Fill(buffer, (byte)0xFF, 0, size);
             Validate(Native(1));
+            for (int i = 1; i < (cycle?.Length ?? 1); i++)
+            {
+                Array.Fill(buffer, (byte)0xFF, 0, size);
+                Validate(Managed(1));
+                Array.Fill(buffer, (byte)0xFF, 0, size);
+                Validate(Native(1));
+            }
             Console.WriteLine($"# verified {label} ({size} bytes)");
             if (smoke) return;
 

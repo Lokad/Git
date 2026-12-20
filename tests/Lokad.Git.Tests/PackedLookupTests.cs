@@ -58,6 +58,55 @@ public sealed class PackedLookupTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public void ReopeningChecksTheWholePackedTableEvenWithIdenticalFileMetadata(bool sha256)
+    {
+        using var fixture = new ReaderFixture(sha256, true);
+        string path = Path.Combine(fixture.DirectoryPath, "packed-refs");
+        string prefix = "# pack-refs with: sorted \n" +
+            string.Concat(Enumerable.Range(0, 2048).Select(i => $"{fixture.TipId} refs/remotes/origin/f{i:D4}\n"));
+        Assert.True(prefix.Length > 128 * 1024);
+        var stamp = new DateTime(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        void Write(string id)
+        {
+            File.WriteAllText(path, prefix + $"{id} refs/tags/last\n");
+            File.SetLastWriteTimeUtc(path, stamp);
+        }
+
+        Write(fixture.TipId);
+        var first = Repository.Open(fixture.DirectoryPath);
+        Assert.Equal(fixture.TipId, first.Resolve("last").ToString());
+        var second = Repository.Open(fixture.DirectoryPath);
+        Assert.Equal(fixture.TipId, second.Resolve("last").ToString());
+        Write(new string('0', fixture.TipId.Length));
+        Assert.Throws<InvalidDataException>(() => Repository.Open(fixture.DirectoryPath));
+        Write(fixture.FirstCommitId);
+        var changed = Repository.Open(fixture.DirectoryPath);
+        Assert.Equal(fixture.FirstCommitId, changed.Resolve("last").ToString());
+        Assert.Equal(fixture.TipId, changed.Resolve("origin/f0000").ToString());
+        Assert.Equal(fixture.TipId, changed.Resolve("origin/f2047").ToString());
+        GC.KeepAlive(first);
+        GC.KeepAlive(second);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ReopeningValidatesPackedIdsAgainstTheCurrentObjectFormat(bool sha256)
+    {
+        using var fixture = new ReaderFixture(sha256, true);
+        using var other = new ReaderFixture(!sha256, true, empty: true);
+        string path = Path.Combine(fixture.DirectoryPath, "packed-refs");
+        File.WriteAllText(path, "# pack-refs with: sorted \n" +
+            string.Concat(Enumerable.Range(0, 128).Select(i => $"{fixture.TipId} refs/tags/v{i:D3}\n")));
+        var first = Repository.Open(fixture.DirectoryPath);
+        File.Copy(Path.Combine(other.DirectoryPath, "config"), Path.Combine(fixture.DirectoryPath, "config"), true);
+        Assert.Throws<InvalidDataException>(() => Repository.Open(fixture.DirectoryPath));
+        GC.KeepAlive(first);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public void FreshPairRechecksDirectIdsAndPeelsBeforeEnumeration(bool sha256)
     {
         using var fixture = new ReaderFixture(sha256, true);
@@ -205,8 +254,10 @@ public sealed class PackedLookupTests
         Assert.Throws<InvalidDataException>(() => repo.Resolve("branch001"));
     }
 
-    [Fact]
-    public async Task ShortNamePairsUseOneVersionAcrossDistantRecords()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ShortNamePairsUseOneVersionAcrossDistantRecords(bool reopen)
     {
         using var fixture = new ReaderFixture(false, true);
         string path = Path.Combine(fixture.DirectoryPath, "packed-refs");
@@ -228,7 +279,8 @@ public sealed class PackedLookupTests
         {
             for (int i = 0; i < 128; i++)
             {
-                var (a, b) = repo.ReadCommitPair("alpha", "beta");
+                var reader = reopen ? Repository.Open(fixture.DirectoryPath) : repo;
+                var (a, b) = reader.ReadCommitPair("alpha", "beta");
                 Assert.Equal(a.Id, b.Id);
             }
         }

@@ -17,6 +17,7 @@ internal static partial class LibGit2Comparison
     private const string LongMissing = "refs10000-long-missing";
     private const string Partial2 = "refs10000-long-partial2";
     private const string Partial63 = "refs10000-long-partial63";
+    private const string Rotating = "refs10000-rotate3";
     private static readonly string[] ReferenceLayouts =
         ["refs10", "refs10000", PrunedRefs, NoHeads, NoTags, Restored, NestedPresent, NestedMissing,
             DepthPresent, DepthMissing, LongPresent, LongMissing, Partial2, Partial63];
@@ -79,6 +80,8 @@ internal static partial class LibGit2Comparison
         foreach (var layout in RangePacks.Layouts.Append("standard"))
             yield return new("repack", "compression-" + layout, "compression-" + layout, Query.Range, true);
 
+        yield return new("refs", Rotating, Rotating, Query.Open, true);
+        yield return new("refs", Rotating, Rotating + "-full-tag", Query.Reference, true, "refs/tags/v1");
         foreach (var layout in ReferenceLayouts)
         {
             if (TagsFor(layout) is { Length: > 0 } tags)
@@ -250,6 +253,20 @@ internal static partial class LibGit2Comparison
                             }
                         }
                         break;
+                    case "refs" when group.Key == Rotating:
+                        using (var first = new ReaderFixture(false, true))
+                        using (var second = new ReaderFixture(false, true))
+                        using (var third = new ReaderFixture(false, true))
+                        {
+                            PrepareRefs(first, Rotating, 0);
+                            PrepareRefs(second, Rotating, 1);
+                            PrepareRefs(third, Rotating, 2);
+                            string[] cycle = [first.DirectoryPath, second.DirectoryPath, third.DirectoryPath];
+                            foreach (var item in group)
+                                Compare(item, first.DirectoryPath, ObjectId.Parse(first.TipId),
+                                    ObjectId.Parse(first.TaggedCommitId), smoke, options, cycle: cycle);
+                        }
+                        break;
                     case "refs":
                         using (var fixture = new ReaderFixture(false, true))
                         {
@@ -316,7 +333,7 @@ internal static partial class LibGit2Comparison
         finally { history?.Cleanup(); }
     }
 
-    private static void PrepareRefs(ReaderFixture fixture, string layout)
+    private static void PrepareRefs(ReaderFixture fixture, string layout, int changedRemote = -1)
     {
         int count = layout == "refs10" ? 10 : 10_000;
         var tags = TagsFor(layout);
@@ -332,7 +349,10 @@ internal static partial class LibGit2Comparison
             writer.WriteLine($"{fixture.FirstCommitId} refs/heads/topic");
             int remotes = count - (nested ? 6 : 4) - tags.Length;
             for (int i = 0; i < remotes; i++)
-                writer.WriteLine($"{fixture.TipId} refs/remotes/origin/feature{i:D6}");
+            {
+                string id = i == changedRemote ? fixture.FirstCommitId : fixture.TipId;
+                writer.WriteLine($"{id} refs/remotes/origin/feature{i:D6}");
+            }
             writer.WriteLine($"{fixture.FirstCommitId} refs/tags/light");
             if (nested) writer.WriteLine($"{fixture.FirstCommitId} refs/tags/release/2026/v1");
             foreach (var (_, name) in tags)

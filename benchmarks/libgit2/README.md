@@ -97,6 +97,14 @@ Measure open alone and a qualified tag with both table sizes. With
 10,000 names, also measure short and qualified branches, the short
 tag, a loose override, a miss and a pair of endpoints on fresh readers.
 
+The usual fresh cases reopen the same directory. The two
+`refs10000-rotate3-*` cases cycle through three independent directories
+with different packed remote IDs. This exceeds the two slots for reusing
+validated reference data. The runner checks each directory against libgit2
+before timing. Each operation opens one repository, with a single native
+call per operation to select the directory. All cases use warm filesystem
+pages.
+
 The four `refs10000-pruned-*` cases keep all 10,000 names packed and
 remove the empty `refs/heads` and `refs/tags` directories. They check
 direct lookups of the same branch and tag by short and full name.
