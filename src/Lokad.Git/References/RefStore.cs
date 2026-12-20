@@ -1018,11 +1018,19 @@ internal sealed partial class RefStore
             private byte[]? _bytes = bytes;
             private bool _published = bytes.Length < LargeTableBytes;
 
-            internal byte[]? Publish()
+            internal byte[]? Publish(bool reading)
             {
                 lock (this)
                 {
+                    if (_published) return _bytes;
                     _published = true;
+                    if (reading)
+                    {
+                        int reads = Volatile.Read(ref _skipRecycling);
+                        if (reads < MaxSkippedOpens)
+                            Interlocked.CompareExchange(ref _skipRecycling, reads + 1, reads);
+                    }
+                    if (_bytes != null) Remember(this);
                     return _bytes;
                 }
             }
@@ -1195,9 +1203,7 @@ internal sealed partial class RefStore
             lock (this)
             {
                 if (_unread is not { } table) return _last;
-                int reads = Volatile.Read(ref _skipRecycling);
-                if (reads < MaxSkippedOpens) Interlocked.CompareExchange(ref _skipRecycling, reads + 1, reads);
-                if (table.Publish() is { } bytes)
+                if (table.Publish(reading: true) is { } bytes)
                     _last = new Snapshot(table, bytes);
                 else if (lookup && Files.HasTable(table.Path, cached: true))
                 {
@@ -1372,16 +1378,52 @@ internal sealed partial class RefStore
             return table[from..to];
         }
 
-        // Keep two weak candidates for alternating repositories. Losing a
-        // race or collecting either table only costs another validating scan.
+        // Keep the two most recent tables eligible for buffer reuse until
+        // publication. A race or collection can cost another validating scan.
         private static readonly WeakReference<Validated> Recent = new(null!);
         private static readonly WeakReference<Validated> Other = new(null!);
+
+        // Published buffers are immutable. More readers can share them
+        // without delaying reuse of unclaimed buffers on unrelated opens.
+        private static readonly WeakReference<Validated>[] Published =
+            Enumerable.Range(0, 16).Select(_ => new WeakReference<Validated>(null!)).ToArray();
+
+        private static void Remember(Validated table)
+        {
+            // Replace the same path or fill a collected slot first. When
+            // full, eviction by path hash avoids flushing the whole set
+            // when cycling through one more repository than fits.
+            int home = table.Path.GetHashCode() & (Published.Length - 1);
+            int vacant = -1;
+            for (int i = 0; i < Published.Length; i++)
+            {
+                int slot = (home + i) & (Published.Length - 1);
+                if (!Published[slot].TryGetTarget(out var existing))
+                {
+                    if (vacant < 0) vacant = slot;
+                }
+                else if (existing.Path == table.Path && existing.Format == table.Format)
+                {
+                    Published[slot].SetTarget(table);
+                    return;
+                }
+            }
+            Published[vacant < 0 ? home : vacant].SetTarget(table);
+        }
 
         private static Validated? FindValidated(string path, GitObjectFormat format)
         {
             if (Recent.TryGetTarget(out var table) && table.Path == path && table.Format == format)
                 return table;
-            return Other.TryGetTarget(out table) && table.Path == path && table.Format == format ? table : null;
+            if (Other.TryGetTarget(out table) && table.Path == path && table.Format == format)
+                return table;
+            int home = path.GetHashCode() & (Published.Length - 1);
+            for (int i = 0; i < Published.Length; i++)
+            {
+                var weak = Published[(home + i) & (Published.Length - 1)];
+                if (weak.TryGetTarget(out table) && table.Path == path && table.Format == format) return table;
+            }
+            return null;
         }
 
         private static Validated? ValidateTable(string path, GitObjectFormat format, byte[] bytes)
@@ -1414,30 +1456,29 @@ internal sealed partial class RefStore
         internal bool HasReplacements(string path, GitObjectFormat format)
         {
             var previous = FindValidated(path, format);
-            var published = previous?.Publish();
+            var published = previous?.Publish(reading: false);
             // ReadSnapshot returns the original array only after comparing
             // every byte on one newly opened handle.
             var bytes = MetadataFile.ReadSnapshot(path, MaxTableBytes, published, default,
                 reuse: published == null ? TakeUnused : null);
             if (bytes == null) return false;
-            if (previous != null && ReferenceEquals(bytes, published))
-            {
-                _last = new Snapshot(previous, bytes);
-                return false;
-            }
+            var table = ReferenceEquals(bytes, published) ? previous : ValidateTable(path, format, bytes);
+            if (table == null)
+                return Parse(bytes, format, default).Keys.Any(name => name.StartsWith("refs/replace/", StringComparison.Ordinal));
 
-            if (ValidateTable(path, format, bytes) is { } table)
+            // File stamps and lookup results belong to a single reader.
+            // Delay their allocation until the first read of a large table.
+            if (bytes.Length < LargeTableBytes)
+                _last = new Snapshot(table, bytes);
+            else
+                _unread = table;
+            if (table != previous)
             {
-                if (bytes.Length < LargeTableBytes)
-                    _last = new Snapshot(table, bytes);
-                else
-                    _unread = table;
                 if (Recent.TryGetTarget(out var recent) && recent.Path != path)
                     Other.SetTarget(recent);
                 Recent.SetTarget(table);
-                return false;
             }
-            return Parse(bytes, format, default).Keys.Any(name => name.StartsWith("refs/replace/", StringComparison.Ordinal));
+            return false;
         }
 
         // Keep the AVX2 ID check separate from the precompiled span helpers.

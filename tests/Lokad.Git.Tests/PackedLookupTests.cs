@@ -406,6 +406,101 @@ public sealed class PackedLookupTests
         Assert.Throws<InvalidDataException>(() => third.FindReference(name));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ReopenedReadersRecheckPublishedTablesAfterRotation(bool sha256)
+    {
+        using var a = new ReaderFixture(sha256, true);
+        using var b = new ReaderFixture(sha256, true);
+        using var c = new ReaderFixture(sha256, true);
+        const string target = "refs/remotes/topic0001";
+        string path = Path.Combine(a.DirectoryPath, "packed-refs");
+        WriteLargeTable(a.DirectoryPath, a.TipId);
+        var original = Repository.Open(a.DirectoryPath);
+        Assert.Equal(a.TipId, original.FindReference(target)!.Id.ToString());
+        string data = File.ReadAllText(path);
+        var stamp = File.GetLastWriteTimeUtc(path);
+
+        void Rotate(string bId, string cId)
+        {
+            WriteLargeTable(b.DirectoryPath, bId);
+            WriteLargeTable(c.DirectoryPath, cId);
+            Assert.Equal(bId, Repository.Open(b.DirectoryPath).FindReference(target)!.Id.ToString());
+            Assert.Equal(cId, Repository.Open(c.DirectoryPath).FindReference(target)!.Id.ToString());
+        }
+
+        void Rewrite(string name, string id)
+        {
+            string edited = data.Replace($"{a.TipId} {name}\n", $"{id} {name}\n", StringComparison.Ordinal);
+            Assert.NotEqual(data, edited);
+            Assert.Equal(data.Length, edited.Length);
+            File.WriteAllText(path, edited);
+            File.SetLastWriteTimeUtc(path, stamp);
+        }
+
+        Rotate(b.FirstCommitId, c.TaggedCommitId);
+        var delayed = Repository.Open(a.DirectoryPath);
+        Rewrite(target, a.FirstCommitId);
+        var current = Repository.Open(a.DirectoryPath);
+        Assert.Equal(a.FirstCommitId, current.FindReference(target)!.Id.ToString());
+        Assert.Equal(a.FirstCommitId, delayed.FindReference(target)!.Id.ToString());
+        var full = Repository.Open(a.DirectoryPath, new RepositoryOptions { FullVerification = true });
+        Assert.Equal(full.EnumerateReferences(), current.EnumerateReferences());
+
+        Rotate(b.TaggedCommitId, c.TipId);
+        data = File.ReadAllText(path);
+        Rewrite("refs/remotes/topic2047", new string('0', a.TipId.Length));
+        Assert.Throws<InvalidDataException>(() => Repository.Open(a.DirectoryPath));
+        GC.KeepAlive(original);
+        GC.KeepAlive(current);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ConcurrentReadersKeepPublishedBytesSeparateAfterEviction(bool sha256)
+    {
+        var fixtures = new List<ReaderFixture>();
+        try
+        {
+            var readers = new List<Repository>();
+            const string tag = "refs/tags/version";
+            for (int i = 0; i < 19; i++)
+            {
+                var fixture = new ReaderFixture(sha256, true);
+                fixtures.Add(fixture);
+                string id = i % 2 == 0 ? fixture.TipId : fixture.FirstCommitId;
+                string prefix = $"refs/remotes/team{i:D2}/";
+                string table = "# pack-refs with: peeled sorted \n" +
+                    string.Concat(Enumerable.Range(0, 1536).Select(n => $"{id} {prefix}{n:D4}\n")) +
+                    $"{fixture.TagId} {tag}\n^{fixture.TaggedCommitId}\n";
+                File.WriteAllText(Path.Combine(fixture.DirectoryPath, "packed-refs"), table);
+                var repo = Repository.Open(fixture.DirectoryPath);
+                Assert.Equal(id, repo.FindReference(prefix + "0000")!.Id.ToString());
+                readers.Add(repo);
+            }
+            Parallel.For(0, fixtures.Count * 3, n =>
+            {
+                int i = n % fixtures.Count;
+                var fixture = fixtures[i];
+                string own = $"refs/remotes/team{i:D2}/1535";
+                string other = $"refs/remotes/team{(i + 1) % fixtures.Count:D2}/1535";
+                var fresh = Repository.Open(fixture.DirectoryPath);
+                foreach (var reader in new[] { readers[i], fresh })
+                {
+                    Assert.Equal(i % 2 == 0 ? fixture.TipId : fixture.FirstCommitId, reader.FindReference(own)!.Id.ToString());
+                    Assert.Null(reader.FindReference(other));
+                    Assert.Equal(ObjectId.Parse(fixture.TaggedCommitId), reader.FindReference(tag)!.PeeledId);
+                }
+            });
+        }
+        finally
+        {
+            foreach (var fixture in fixtures) fixture.Dispose();
+        }
+    }
+
     private static void WriteLargeTable(string directory, string id)
     {
         string text = "# pack-refs with: sorted \n" +

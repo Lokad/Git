@@ -99,8 +99,12 @@ tag, a loose override, a miss and a pair of endpoints on fresh readers.
 
 The usual fresh cases reopen the same directory. The
 `refs10000-rotate3-*` cases cycle through three independent directories,
-exceeding the two slots for reusing validated tables. Each layout measures
-open alone and open followed by a qualified tag lookup.
+exceeding the two slots that can recycle unclaimed buffers. Each layout
+measures open alone and open followed by a qualified tag lookup. The
+lookup makes the table immutable. Up to 16 published tables can be
+found through weak references and reused after a full byte comparison.
+These cases release readers between operations, so collection can
+affect both timings and allocations.
 
 | Layout | Remote names | ID pattern |
 | --- | --- | --- |
