@@ -1465,14 +1465,9 @@ internal sealed partial class RefStore
         private static bool IsCommonName(ReadOnlySpan<byte> name) =>
             name.StartsWith("refs/remotes/"u8) || name.StartsWith("refs/heads/"u8) || name.StartsWith("refs/tags/"u8);
 
-        // Check a short name and find its newline in one pass. Include the
-        // last slash of refs/tags/ so an empty first component is visible.
-        private static bool TrySimpleLength(ReadOnlySpan<byte> line, out int length)
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+        private static uint SimpleStopMask(Vector256<byte> bytes)
         {
-            length = 0;
-            const int start = 9;
-            if (!Vector256.IsHardwareAccelerated || line.Length < start + Vector256<byte>.Count) return false;
-            var bytes = Vector256.Create(line.Slice(start, Vector256<byte>.Count));
             var folded = bytes | Vector256.Create((byte)0x20);
             var letters = Vector256.LessThanOrEqual(folded - Vector256.Create((byte)'a'), Vector256.Create((byte)25));
             var digits = Vector256.LessThanOrEqual(bytes - Vector256.Create((byte)'0'), Vector256.Create((byte)9));
@@ -1483,10 +1478,65 @@ internal sealed partial class RefStore
             // Stop at the first other byte or second consecutive slash.
             // Bytes from the following record cannot affect that position.
             uint slashes = separators.ExtractMostSignificantBits();
-            uint stop = ~(letters | digits | marks | separators).ExtractMostSignificantBits() | (slashes & (slashes << 1));
+            return ~(letters | digits | marks | separators).ExtractMostSignificantBits() | (slashes & (slashes << 1));
+        }
+
+        // Check a short name and find its newline in one pass. Include the
+        // last slash of refs/tags/ so an empty first component is visible.
+        // Inlining this into the scan slows fixed-width runs on .NET 10.
+#if NET10_0
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+#endif
+        private static bool TrySimpleLength(ReadOnlySpan<byte> line, out int length)
+        {
+            length = 0;
+            const int start = 9;
+            if (!Vector256.IsHardwareAccelerated || line.Length < start + Vector256<byte>.Count) return false;
+            var bytes = Vector256.Create(line.Slice(start, Vector256<byte>.Count));
+            uint stop = SimpleStopMask(bytes);
             if (stop == 0) return false;
             length = start + System.Numerics.BitOperations.TrailingZeroCount(stop);
             return line[length] == '\n' && line[length - 1] != '/' && IsCommonName(line);
+        }
+
+        // Cover the longest common namespace, refs/remotes/. Include
+        // its final byte in the scan so a doubled slash cannot straddle it.
+        private const int PrefixLength = 13;
+        private const int ScanStart = PrefixLength - 1;
+        private const int ScanBytes = ScanStart + 32;
+
+        private static bool ConsumeUneven(ref ReadOnlySpan<byte> remaining, GitObjectFormat format, int width,
+            ref int end, ref int count)
+        {
+            int start = width + 1;
+            var previous = remaining[start..];
+            var prefix = previous[..PrefixLength];
+            var prior = Vector256.Create(previous.Slice(ScanStart, Vector256<byte>.Count));
+            while (remaining.Length - end - 1 >= start + ScanBytes)
+            {
+                var next = remaining[(end + 1)..];
+                var line = next[start..];
+                if (line[end - start] == '\n' || next[0] < '0' || next[0] == '^' || next[width] != ' ' ||
+                    !line[..PrefixLength].SequenceEqual(prefix)) break;
+                var bytes = Vector256.Create(line.Slice(ScanStart, Vector256<byte>.Count));
+                uint stop = SimpleStopMask(bytes);
+                if (stop == 0) break;
+                int length = ScanStart + System.Numerics.BitOperations.TrailingZeroCount(stop);
+                if (line[length] != '\n' || line[length - 1] == '/') break;
+                ValidateId(next[..width], format);
+
+                // LF sorts before every simple name byte. If the names
+                // match up to the new LF, the new name is equal or shorter.
+                uint diff = ~Vector256.Equals(bytes, prior).ExtractMostSignificantBits();
+                int first = System.Numerics.BitOperations.TrailingZeroCount(diff) + ScanStart;
+                if (first >= length || line[first] <= previous[first]) return false;
+                remaining = next;
+                previous = line;
+                prior = bytes;
+                end = start + length;
+                count++;
+            }
+            return true;
         }
 
         // Two simple names match up to their last eight bytes. Leave remaining
@@ -1566,6 +1616,13 @@ internal sealed partial class RefStore
                     end = width + 1 + simpleLength;
                     name = remaining[(width + 1)..end];
                     if (name.SequenceCompareTo(previous) <= 0) return false;
+                    // Leave equal lengths to the fixed-width run above.
+                    if (simpleLength >= PrefixLength && remaining.Length - end - 1 >= width + 1 + ScanBytes &&
+                        remaining[2 * end + 1] != '\n')
+                    {
+                        if (!ConsumeUneven(ref remaining, format, width, ref end, ref count)) return false;
+                        name = remaining[(width + 1)..end];
+                    }
                     previousSimple = true;
                 }
                 else

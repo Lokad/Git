@@ -139,6 +139,65 @@ public sealed class PackedLookupTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void UnevenRunsComparePrefixesAndResumeAfterPeeledRecords(bool sha256)
+    {
+        using var fixture = new ReaderFixture(sha256, true);
+        const string prefix = "refs/tags/abc";
+        string[] names = Enumerable.Range(0, 32).Select(n => prefix + new string('a', n))
+            .Concat(Enumerable.Range(0, 80).Select(i => $"{prefix}b/{i:D3}/{new string('x', i % 23 + 1)}"))
+            .ToArray();
+        string[] records = names.Select((name, i) =>
+            $"{(i % 2 == 0 ? fixture.TipId : fixture.FirstCommitId)} {name}").ToArray();
+        records[46] = $"{fixture.TagId} {names[46]}\n^{fixture.TaggedCommitId}";
+        records[58] += "\r";
+        records[67] += ".v1";
+        Check();
+
+        // A shorter prefix after its child requires the unsorted parser.
+        (records[24], records[25]) = (records[25], records[24]);
+        Check();
+
+        void Check()
+        {
+            File.WriteAllText(Path.Combine(fixture.DirectoryPath, "packed-refs"),
+                "# pack-refs with: peeled sorted \n" + string.Join('\n', records) + "\n");
+            var repo = Repository.Open(fixture.DirectoryPath);
+            var full = Repository.Open(fixture.DirectoryPath, new RepositoryOptions { FullVerification = true });
+            foreach (string name in names.Append(names[67] + ".v1"))
+                Assert.Equal(full.FindReference(name), repo.FindReference(name));
+            Assert.Equal(ObjectId.Parse(fixture.TaggedCommitId), repo.FindReference(names[46])?.PeeledId);
+            Assert.Equal(full.EnumerateReferences(), repo.EnumerateReferences());
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void UnevenRunsRejectInvalidRecordsAtOpen(bool sha256)
+    {
+        using var fixture = new ReaderFixture(sha256, true);
+        string id = fixture.TipId;
+        const string prefix = "refs/remotes/";
+        string[] records = Enumerable.Range(0, 96).Select(i =>
+            $"{id} {prefix}{i:D3}/{new string('a', i % 21 + 1)}").ToArray();
+        string name = prefix + "034/longer-name";
+        foreach (string invalid in new[]
+        {
+            $"{id[..^1]}g {name}", $"{id}\t{name}", $"{id} {prefix}034//a",
+            $"{id} {prefix}034/b/", $"{id} {prefix}034/.a", records[33],
+            $"{id} {name}\n^{new string('0', id.Length)}"
+        })
+        {
+            records[34] = invalid;
+            File.WriteAllText(Path.Combine(fixture.DirectoryPath, "packed-refs"),
+                "# pack-refs with: sorted \n" + string.Join('\n', records) + "\n");
+            Assert.Throws<InvalidDataException>(() => Repository.Open(fixture.DirectoryPath));
+        }
+    }
+
+    [Theory]
     [InlineData(false, false)]
     [InlineData(false, true)]
     [InlineData(true, false)]
