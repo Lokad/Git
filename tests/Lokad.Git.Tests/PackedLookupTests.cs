@@ -5,6 +5,30 @@ namespace Lokad.Git.Tests;
 public sealed class PackedLookupTests
 {
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AQualifiedHitDoesNotDependOnTheSortHeaderButAMissDoes(bool sha256)
+    {
+        using var fixture = new ReaderFixture(sha256, true);
+        string path = Path.Combine(fixture.DirectoryPath, "packed-refs");
+        string id = fixture.TipId;
+        string table = "# pack-refs with: sorted \n" + $"{id} refs/heads/main\n" +
+            string.Concat(Enumerable.Range(0, 128).Select(i => $"{id} refs/remotes/f{i:D3}\n"));
+        File.WriteAllText(path, table);
+        var repo = Repository.Open(fixture.DirectoryPath);
+        var strict = Repository.Open(fixture.DirectoryPath, new RepositoryOptions { FullVerification = true });
+
+        // Keep all offsets unchanged. The direct hit remains conclusive,
+        // but a binary search can no longer establish absence.
+        File.WriteAllText(path, table.Replace("sorted", "      ").Replace(
+            $"{id} refs/remotes/f050", $"{new string('0', id.Length)} refs/remotes/f050"));
+        Assert.Equal(id, repo.FindReference("refs/heads/main")!.Id.ToString());
+        Assert.Throws<InvalidDataException>(() => repo.FindReference("refs/tags/absent"));
+        Assert.Throws<InvalidDataException>(() => repo.FindReference("main"));
+        Assert.Throws<InvalidDataException>(() => strict.FindReference("refs/heads/main"));
+    }
+
+    [Theory]
     [InlineData(false, "\n")]
     [InlineData(true, "\r\n")]
     public void FreshLookupsAndEnumerationAgreeOnLargeSortedTables(bool sha256, string newline)

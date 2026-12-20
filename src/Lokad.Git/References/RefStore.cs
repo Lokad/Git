@@ -1084,12 +1084,12 @@ internal sealed partial class RefStore
             // On an unsorted table only exact hits are conclusive.
             // Both qualified endpoints can hit on the same handle.
             // Short names still need proof that other spellings are absent.
-            int records = cached.SortedStart;
-            if (first.Length == 1 && second.IsEmpty && cached.References != null) records = 0;
-            else if (records == 0 && (first.Length != 1 || second.Length != 1)) return null;
+            bool single = first.Length == 1 && second.IsEmpty;
+            int records = single && cached.References != null ? 0 : cached.SortedStart;
+            if (records == 0 && !single && (first.Length != 1 || second.Length != 1)) return null;
             Span<(int Start, int End)> ranges = stackalloc (int, int)[1 + first.Length + second.Length];
             int count = 0;
-            if (records != 0) ranges[count++] = (0, records);
+            if (records != 0 && !single) ranges[count++] = (0, records);
             for (int i = 0; i < first.Length + second.Length; i++)
             {
                 var candidate = i < first.Length ? first[i] : second[i - first.Length];
@@ -1098,6 +1098,8 @@ internal sealed partial class RefStore
                 var record = FindRecord(table, name, 2 * format.ByteLength(), records, out int offset, out bool hit);
                 if (record.IsEmpty || record.Length > 1024 || (!hit && cached.References?.ContainsKey(name) == true))
                     return null;
+                // Only absence needs the sorted header for a single qualified name.
+                if (single && !hit) ranges[count++] = (0, records);
                 int end = offset + record.Length;
                 // Adjacent candidates often occupy the very same records.
                 int j = 0;
