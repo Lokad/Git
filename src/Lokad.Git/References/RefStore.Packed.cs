@@ -2,7 +2,7 @@ namespace Lokad.Git;
 
 internal sealed partial class RefStore
 {
-    private sealed partial class PackedTable
+    private sealed partial class PackedTable(TimeProvider clock)
     {
         internal sealed class Snapshot(byte[] bytes, Dictionary<string, GitReference>? references,
             int sortedStart, GitObjectFormat format)
@@ -17,7 +17,7 @@ internal sealed partial class RefStore
             internal readonly int SortedStart = sortedStart;
             internal volatile Stamp? Stamp;
             internal SnapshotPaths? Paths;
-            internal long Retry = Environment.TickCount64 + StampLifetime;
+            internal long Retry;
             internal int Lookups;
 
             // A lookup can try five spellings per endpoint. Keep a bounded
@@ -87,17 +87,15 @@ internal sealed partial class RefStore
             internal readonly DirectoryInfo Parent = new(directory);
         }
 
-        private const int StampLifetime = 1000;
-
         // File creation times can match even after replacement. Git's
         // rename also changes the timestamp of the containing directory.
         internal sealed record Stamp(DateTime Written, DateTime Created, DateTime DirectoryTime, long Expires);
 
-        private static bool IsStable(Snapshot cached, string path, string directory, CancellationToken token)
+        private bool IsStable(Snapshot cached, string path, string directory, CancellationToken token)
         {
             if (!OperatingSystem.IsLinux() || cached.SortedStart == 0) return false;
             var stamp = cached.Stamp;
-            long now = Environment.TickCount64;
+            long now = clock.GetTimestamp();
             if (stamp == null)
             {
                 if (now < Volatile.Read(ref cached.Retry)) return false;
@@ -128,16 +126,17 @@ internal sealed partial class RefStore
             return ConfirmStamp(cached, path, token, stamp, now, written, created, parent);
         }
 
-        private static bool ConfirmStamp(Snapshot cached, string path, CancellationToken token, Stamp? stamp,
+        private bool ConfirmStamp(Snapshot cached, string path, CancellationToken token, Stamp? stamp,
             long now, DateTime written, DateTime created, DateTime parent)
         {
             // Recheck the relevant records while a table is changing.
             // Avoid a full comparison per request on a busy repository.
-            Volatile.Write(ref cached.Retry, now + StampLifetime);
+            long expires = now + clock.TimestampFrequency;
+            Volatile.Write(ref cached.Retry, expires);
             Interlocked.Exchange(ref cached.Lookups, 0);
             cached.Stamp = null;
             if (stamp != null) return false;
-            var cutoff = DateTime.UtcNow.AddMilliseconds(-StampLifetime);
+            var cutoff = clock.GetUtcNow().UtcDateTime.AddSeconds(-1);
             if (written >= cutoff || created >= cutoff || parent >= cutoff ||
                 parent.Ticks % TimeSpan.TicksPerSecond == 0) return false;
 
@@ -145,11 +144,18 @@ internal sealed partial class RefStore
             // them for a future lookup. A rename can race this read.
             if (MetadataFile.ReadSnapshot(path, MaxTableBytes, cached.Bytes, token, compareOnly: true) == null)
                 return false;
-            cached.Stamp = new Stamp(written, created, parent, now + StampLifetime);
+            cached.Stamp = new Stamp(written, created, parent, expires);
             return true;
         }
 
         private volatile Snapshot? _last;
+
+        private void Remember(Snapshot? snapshot)
+        {
+            if (snapshot != null) snapshot.Retry = clock.GetTimestamp() + clock.TimestampFrequency;
+            _last = snapshot;
+        }
+
         internal bool HasSnapshot => _last != null;
 
         // Readers may share immutable validated bytes, never stamps or lookup results.
@@ -187,7 +193,7 @@ internal sealed partial class RefStore
                 int slot = Interlocked.Increment(ref _nextTable) & (Tables.Length - 1);
                 Tables[slot].SetTarget(table);
             }
-            _last = new Snapshot(table);
+            Remember(new Snapshot(table));
             return false;
         }
 
@@ -364,13 +370,13 @@ internal sealed partial class RefStore
             {
                 if (cached.References != null) return cached.References;
                 var all = cached.Materialize(token);
-                _last = new Snapshot(bytes, all, cached.SortedStart, format);
+                Remember(new Snapshot(bytes, all, cached.SortedStart, format));
                 return all;
             }
             if (cached?.References != null && bytes.Length == cached.Bytes.Length &&
                 TryUpdateIds(cached, bytes, format, token) is { } updated)
             {
-                _last = new Snapshot(bytes, updated, cached.SortedStart, format);
+                Remember(new Snapshot(bytes, updated, cached.SortedStart, format));
                 return updated;
             }
             return Parse(bytes, format, token);
@@ -412,7 +418,7 @@ internal sealed partial class RefStore
                     throw new InvalidDataException("Private or duplicate packed reference.");
             }
             // Bound both the UTF-8 data and the number of decoded entries.
-            _last = CacheableTable(format, bytes.Length, result.Count) ? new Snapshot(bytes, result, records, format) : null;
+            Remember(CacheableTable(format, bytes.Length, result.Count) ? new Snapshot(bytes, result, records, format) : null);
             return result;
         }
 

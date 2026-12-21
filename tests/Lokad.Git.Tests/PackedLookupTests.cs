@@ -496,17 +496,30 @@ public sealed class PackedLookupTests
         Assert.Equal(new GitReference(local, packed.Id, main), repo.FindReference(local));
     }
 
+    // Advance both the age of the filesystem metadata and the reader's
+    // monotonic expiry deadline, without relying on the test runner's speed.
+    private sealed class RefClock : TimeProvider
+    {
+        private readonly DateTimeOffset _start = DateTimeOffset.UtcNow;
+        private long _seconds;
+        public override long GetTimestamp() => _seconds * TimestampFrequency;
+        public override DateTimeOffset GetUtcNow() => _start.AddSeconds(_seconds);
+        internal void Advance() => _seconds += 2;
+        internal Repository Open(string path) => new(RepositoryLayout.Open(path), this);
+    }
+
     [Fact]
-    public async Task RepeatedFullNamesTrackHitsAndMissesAcrossPackedTableReplacement()
+    public void RepeatedFullNamesTrackHitsAndMissesAcrossPackedTableReplacement()
     {
         if (!OperatingSystem.IsLinux()) return;
+        var clock = new RefClock();
         using var fixture = new ReaderFixture(false, true);
         const string oldName = "refs/tags/light", newName = "refs/tags/other";
         string path = Path.Combine(fixture.DirectoryPath, "packed-refs");
         string table = File.ReadAllText(path);
         var timestamp = File.GetLastWriteTimeUtc(path);
-        var oldReader = Repository.Open(fixture.DirectoryPath);
-        var newReader = Repository.Open(fixture.DirectoryPath);
+        var oldReader = clock.Open(fixture.DirectoryPath);
+        var newReader = clock.Open(fixture.DirectoryPath);
         var id = ObjectId.Parse(fixture.FirstCommitId);
 
         var original = new GitReference(oldName, id);
@@ -521,7 +534,7 @@ public sealed class PackedLookupTests
         }
 
         Check(original, null);
-        await Task.Delay(1100);
+        clock.Advance();
         Check(original, null);
 
         string loose = Path.Combine(fixture.DirectoryPath, newName);
@@ -609,10 +622,11 @@ public sealed class PackedLookupTests
     }
 
     [Fact]
-    public async Task SettledShortNamesTrackDirectOverridesByValueAndSpelling()
+    public void SettledShortNamesTrackDirectOverridesByValueAndSpelling()
     {
+        var clock = new RefClock();
         using var fixture = new ReaderFixture(false, true);
-        var repo = Repository.Open(fixture.DirectoryPath);
+        var repo = clock.Open(fixture.DirectoryPath);
         var tip = ObjectId.Parse(fixture.TipId);
         var first = ObjectId.Parse(fixture.FirstCommitId);
         string branch = Path.Combine(fixture.DirectoryPath, "refs/heads/topic");
@@ -621,7 +635,7 @@ public sealed class PackedLookupTests
         var timestamp = File.GetLastWriteTimeUtc(branch);
         var topic = new GitReference("refs/heads/topic", tip);
         Assert.Equal(topic, repo.FindReference("topic"));
-        if (OperatingSystem.IsLinux()) await Task.Delay(1100);
+        clock.Advance();
         for (int i = 0; i < 3; i++) Assert.Equal(topic, repo.FindReference("topic"));
 
         File.WriteAllText(branch, first + "\n");
@@ -657,17 +671,18 @@ public sealed class PackedLookupTests
     }
 
     [Fact]
-    public async Task SettledShortNamesRecheckSymbolsRemoteHeadsAndNewPackedSpellings()
+    public void SettledShortNamesRecheckSymbolsRemoteHeadsAndNewPackedSpellings()
     {
+        var clock = new RefClock();
         using var fixture = new ReaderFixture(false, true);
         string path = Path.Combine(fixture.DirectoryPath, "packed-refs");
         string table = File.ReadAllText(path).Replace("refs/tags/light", "refs/tags/also", StringComparison.Ordinal);
         File.WriteAllText(path, table);
         var timestamp = File.GetLastWriteTimeUtc(path);
-        var repo = Repository.Open(fixture.DirectoryPath);
+        var repo = clock.Open(fixture.DirectoryPath);
         var main = new GitReference("refs/heads/main", ObjectId.Parse(fixture.TipId));
         Assert.Equal(main, repo.FindReference("main"));
-        if (OperatingSystem.IsLinux()) await Task.Delay(1100);
+        clock.Advance();
         for (int i = 0; i < 3; i++) Assert.Equal(main, repo.FindReference("main"));
 
         string branch = Path.Combine(fixture.DirectoryPath, main.Name);
@@ -1007,18 +1022,19 @@ public sealed class PackedLookupTests
     }
 
     [Fact]
-    public async Task SettledTableSeesRenamesOverridesAndLinksAndRechecksPreservedTimes()
+    public void SettledTableSeesRenamesOverridesAndLinksAndRechecksPreservedTimes()
     {
         if (!OperatingSystem.IsLinux()) return;
+        var clock = new RefClock();
         using var fixture = new ReaderFixture(false, true);
         string path = Path.Combine(fixture.DirectoryPath, "packed-refs");
         var stamp = File.GetLastWriteTimeUtc(path);
         string branch = Path.Combine(fixture.DirectoryPath, "refs", "heads", "main");
         string previous = File.ReadAllText(path);
-        var repo = Repository.Open(fixture.DirectoryPath);
+        var repo = clock.Open(fixture.DirectoryPath);
         var full = Repository.Open(fixture.DirectoryPath, new RepositoryOptions { FullVerification = true });
         Assert.Equal(fixture.TipId, repo.ResolveCommit("main").ToString());
-        await Task.Delay(1100);
+        clock.Advance();
         Assert.Equal(fixture.TipId, repo.ResolveCommit("main").ToString());
         Assert.Null(repo.FindReference("refs/heads/absent"));
         Assert.Null(repo.FindReference("refs/heads/absent"));
@@ -1035,10 +1051,10 @@ public sealed class PackedLookupTests
         File.WriteAllText(path, previous.Replace(fixture.TipId, fixture.FirstCommitId, StringComparison.Ordinal));
         File.SetLastWriteTimeUtc(path, stamp);
         Assert.Equal(fixture.FirstCommitId, full.ResolveCommit("main").ToString());
-        await Task.Delay(1100);
+        clock.Advance();
         Assert.Equal(fixture.FirstCommitId, repo.ResolveCommit("main").ToString());
         Assert.Equal(fixture.FirstCommitId, repo.ResolveCommit("refs/heads/main").ToString());
-        await Task.Delay(1100);
+        clock.Advance();
         Assert.Equal(fixture.FirstCommitId, repo.ResolveCommit("main").ToString());
         Assert.Equal(fixture.FirstCommitId, repo.ResolveCommit("refs/heads/main").ToString());
         File.WriteAllText(path + ".lock", previous);

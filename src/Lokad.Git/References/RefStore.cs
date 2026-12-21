@@ -3,7 +3,7 @@ namespace Lokad.Git;
 internal sealed partial class RefStore
 {
     private const int MaxTableBytes = 32 * 1024 * 1024;
-    private readonly PackedTable _table = new();
+    private readonly PackedTable _table;
 
     private readonly RepositoryLayout _layout;
     private readonly string _packedPath;
@@ -54,8 +54,9 @@ internal sealed partial class RefStore
             Volatile.Write(ref _other, prev);
     }
 
-    internal RefStore(RepositoryLayout layout)
+    internal RefStore(RepositoryLayout layout, TimeProvider? clock = null)
     {
+        _table = new PackedTable(clock ?? TimeProvider.System);
         _layout = layout;
         _packedPath = Path.Combine(layout.CommonDirectory, "packed-refs");
         if (layout.ReferenceStorage == GitReferenceStorage.Reftable)

@@ -17,10 +17,10 @@ public sealed partial class Repository
     private sealed record CommitBytes(ObjectId Id, byte[] Data, ObjectId Source);
     private CommitBytes? _peeled;
 
-    private Repository(RepositoryLayout layout)
+    internal Repository(RepositoryLayout layout, TimeProvider? clock = null)
     {
         _layout = layout;
-        _refs = new RefStore(layout);
+        _refs = new RefStore(layout, clock);
         _refs.CheckHistoryOverrides();
         string objects = Path.Combine(layout.CommonDirectory, "objects");
         if (File.Exists(Path.Combine(objects, "info", "alternates")))
