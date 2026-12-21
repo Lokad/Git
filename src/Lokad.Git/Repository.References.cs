@@ -29,18 +29,30 @@ public sealed partial class Repository
     internal Dictionary<ObjectId, GitObjectKind> VisitObjects(IEnumerable<ObjectId> roots,
         IReadOnlySet<ObjectId>? shallow, Action<GitObject>? visit, CancellationToken token,
         Dictionary<ObjectId, GitObjectKind>? visited = null, PackStore? quarantine = null,
-        bool allowMissingRoots = false)
+        bool excludeAdvertised = false)
     {
         var kinds = visited ?? new Dictionary<ObjectId, GitObjectKind>(ObjectId.DigestComparer.Instance);
         var pending = new Stack<(ObjectId Id, GitObjectKind? Expected)>();
         foreach (var id in roots) pending.Push((id, null));
+        // For push exclusions, finish all advertised snapshots before
+        // walking older commits. A tip can itself be another tip's ancestor.
+        bool tipsOnly = excludeAdvertised && !_layout.FullVerification;
+        Stack<(ObjectId, GitObjectKind?)> parents = tipsOnly ? new() : pending;
         using var cursor = new PackStore.Cursor(_packs);
         using var incoming = quarantine == null ? null : new PackStore.Cursor(quarantine);
-        while (pending.TryPop(out var item))
+        while (pending.Count != 0 || parents.Count != 0)
         {
             token.ThrowIfCancellationRequested();
+            bool ancestor = !pending.TryPop(out var item);
+            if (ancestor) item = parents.Pop();
             if (!kinds.TryGetValue(item.Id, out var kind))
             {
+                // A shared tree already names the blobs the receiver owns.
+                if (tipsOnly && item.Expected == GitObjectKind.Blob)
+                {
+                    kinds.Add(item.Id, GitObjectKind.Blob);
+                    continue;
+                }
                 CheckFormat(item.Id);
                 using var obj = incoming?.TryReadCurrent(item.Id, token) ?? incoming?.TryRead(item.Id, token) ??
                     _loose.TryRead(item.Id, token) ??
@@ -48,9 +60,9 @@ public sealed partial class Repository
                     cursor.TryRead(item.Id, token, retainSnapshot: false);
                 if (obj == null)
                 {
-                    // Only advertised tips may be absent. Edges from a known
-                    // object always have an expected kind and must resolve.
-                    if (allowMissingRoots && item.Expected == null) continue;
+                    // A remote tip can be absent locally. Every edge
+                    // followed from a known object has an expected kind.
+                    if (excludeAdvertised && item.Expected == null) continue;
                     throw new GitObjectNotFoundException(item.Id);
                 }
                 kind = obj.Kind;
@@ -61,8 +73,8 @@ public sealed partial class Repository
                         var commit = new GitCommit(item.Id, Metadata(obj, kind, token));
                         if (shallow == null) break;
                         if (!shallow.Contains(item.Id))
-                            foreach (var parent in commit.Parents) pending.Push((parent, GitObjectKind.Commit));
-                        pending.Push((commit.TreeId, GitObjectKind.Tree));
+                            foreach (var parent in commit.Parents) parents.Push((parent, GitObjectKind.Commit));
+                        if (!ancestor) pending.Push((commit.TreeId, GitObjectKind.Tree));
                         break;
                     case GitObjectKind.Tree when shallow != null:
                         var tree = new GitTree(new TreeData(Metadata(obj, kind, token)), Format);

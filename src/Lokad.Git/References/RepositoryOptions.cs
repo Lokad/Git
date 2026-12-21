@@ -21,6 +21,8 @@ public sealed class RepositoryOptions
     /// outside the repository. Local ref updates verify the full reachable
     /// history under lock when enabled. By default they verify the new
     /// targets and tag chains. Commit also verifies the new snapshot.
+    /// Network pushes with full verification read shared trees and blobs
+    /// even when the receiver already has them.
     /// </summary>
     public bool FullVerification { get; init; }
 

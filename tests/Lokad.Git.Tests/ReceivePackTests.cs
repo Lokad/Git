@@ -78,6 +78,39 @@ public sealed class ReceivePackTests
     [GitTheory]
     [InlineData(false)]
     [InlineData(true)]
+    public async Task OnlySharedBlobsMayBeAbsentFromTheSender(bool sha256)
+    {
+        using var source = new ReaderFixture(sha256, false);
+        using var target = new ReaderFixture(sha256, false);
+        var repo = Repository.Open(source.DirectoryPath);
+        var remote = Repository.Open(target.DirectoryPath);
+        var shared = ObjectId.Parse(source.BlobId);
+        var added = repo.WriteObject(GitObjectKind.Blob, "added"u8);
+        var tree = repo.WriteTree([
+            new(new GitPath("copy"), GitFileMode.Regular, shared),
+            new(new GitPath("new"), GitFileMode.Regular, added)
+        ]);
+        var next = repo.WriteCommit(tree, [repo.Resolve("main")], Author, Actor, "next\n"u8);
+        void Remove(string id) => File.Delete(Path.Combine(repo.CommonDirectory, "objects", id[..2], id[2..]));
+        Task<GitPushResult> Push(Repository sender) => sender.PushOverProtocolAsync(
+            new GitCliConnection(target.DirectoryPath, "receive-pack"), [new(Branch, next)], true, default);
+
+        Remove(source.BlobId);
+        var full = Repository.Open(source.DirectoryPath, new() { FullVerification = true });
+        Assert.Equal(shared, (await Assert.ThrowsAsync<GitObjectNotFoundException>(() => Push(full))).Id);
+        Remove(added.ToString());
+        Assert.Equal(added, (await Assert.ThrowsAsync<GitObjectNotFoundException>(() => Push(repo))).Id);
+        Assert.Null(remote.FindReference(Branch));
+        repo.WriteObject(GitObjectKind.Blob, "added"u8);
+        var result = await Push(repo);
+        Assert.Equal(3, result.PackedObjects);
+        Assert.Equal(next, remote.Resolve(Branch));
+        await GitCli.RunAsync(target.DirectoryPath, "fsck", "--strict");
+    }
+
+    [GitTheory]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task ServerEnforcesExpectedOldValueAndAtomicity(bool sha256)
     {
         using var source = new ReaderFixture(sha256, false);

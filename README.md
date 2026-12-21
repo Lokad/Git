@@ -243,6 +243,9 @@ foreach (var update in result.Updates)
 `Push` accepts local paths and file URLs through the configured remote.
 Choose `DestinationIndex` when `PushUrls` contains several entries.
 Network pushes require status reports and, when requested, atomic support.
+The sender skips blobs named by the remote's advertised snapshots and
+walks older shared commits without reading their trees. `FullVerification`
+also checks those shared trees and blobs locally.
 
 Branches normally fast-forward. Use `Lease: new(expectedId)` to replace
 a known tip, `Lease: new(null)` to require absence or `Force: true` to

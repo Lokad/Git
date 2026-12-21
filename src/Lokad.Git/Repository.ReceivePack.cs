@@ -60,7 +60,7 @@ public sealed partial class Repository
             // including divergent branches and tags. Walk outgoing objects
             // once, stopping at that shared history.
             var shared = VisitObjects(refs.Values.Distinct(), _refs.ReadShallow(token), null, token,
-                allowMissingRoots: true);
+                excludeAdvertised: true);
             using var pack = new PackWriter(request, Format, leaveOpen: true);
             VisitObjects(roots, new HashSet<ObjectId>(), obj => pack.Add(obj, token), token, shared);
             pack.Finish(token);
