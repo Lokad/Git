@@ -287,8 +287,12 @@ repo.UpdateReferences([
 ], actor, "publish build");
 ```
 
-The batch locks refs, checks expected values and verifies reachable
-objects. `GitLockException` means a lock is busy. `GitReferenceConflictException`
+The batch locks refs and checks expected values. While holding the locks,
+it verifies every object reachable from the new targets, including blobs
+in older revisions. Even one branch update can read the entire history
+back to any shallow boundaries.
+
+`GitLockException` means a lock is busy. `GitReferenceConflictException`
 means a precondition failed. Cancellation stops at the first publication.
 One reftable stack changes atomically. Readers can observe intermediate
 states across files or stacks. Failed renames trigger a rollback attempt.

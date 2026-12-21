@@ -5,7 +5,9 @@ public sealed partial class Repository
     /// <summary>Checks all expected values under lock and publishes the batch with Git reflogs.
     /// A null expected value requires absence. A null replacement deletes the named ref.
     /// Cancellation is honored until publication starts.</summary>
-    /// <remarks>Each file changes by rename. Concurrent readers can observe different files
+    /// <remarks>While holding the locks, the batch verifies all objects reachable from the
+    /// new targets, including blobs in older revisions. History stops at shallow boundaries.
+    /// Each file changes by rename. Concurrent readers can observe different files
     /// at different stages. A failed publication attempts to restore every changed file.</remarks>
     public void UpdateReferences(IReadOnlyList<GitReferenceUpdate> updates, GitIdentity committer,
         string message, CancellationToken cancellationToken = default)
