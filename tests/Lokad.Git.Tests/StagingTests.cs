@@ -49,6 +49,26 @@ public sealed class StagingTests : IDisposable
     }
 
     [Fact]
+    public void UnstagedChangesAndPatchesAreIndependentOfHead()
+    {
+        var repo = Repository.Init(Root);
+        Put("a", "initial\n");
+        Put("b", "remove\n");
+        repo.StageAll();
+        Put("a", "changed\n");
+        File.Delete(At("b"));
+        Put(".git/refs/heads/main", new string('1', 40) + "\n");
+
+        var changes = repo.CompareUnstaged();
+        Assert.Equal([GitChangeKind.Modified, GitChangeKind.Deleted], changes.Select(c => c.Kind));
+        var patches = repo.DiffUnstaged().ToArray();
+        Assert.Equal(changes, patches.Select(p => p.Change));
+        Assert.Equal(1, patches[0].Additions);
+        Assert.Equal(0, patches[1].Additions);
+        Assert.Throws<GitObjectNotFoundException>(() => repo.CompareStaged());
+    }
+
+    [Fact]
     public void StagingHashesEmptySmallAndStreamedFilesExactly()
     {
         var repo = Repository.Init(Root);

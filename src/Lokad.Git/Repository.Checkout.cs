@@ -37,7 +37,7 @@ public sealed partial class Repository
         var repo = WorkingCopy(false, null);
         transaction.Reserve(IndexPath);
         repo.CheckNoIntegration();
-        var head = repo.FindReference("HEAD") ?? throw new InvalidDataException("Missing HEAD.");
+        var head = repo.RequireHead(token);
         if (mixed)
         {
             int version = repo.ReadIndexForUpdate(token).Version;
@@ -95,7 +95,7 @@ public sealed partial class Repository
         transaction.Reserve(indexPath);
         repo.CheckNoIntegration();
         var (entries, version) = repo.ReadIndexForUpdate(token);
-        var head = repo.FindReference("HEAD") ?? throw new InvalidDataException("Missing HEAD.");
+        var head = repo.RequireHead(token);
         var updates = HeadUpdates(head, reset);
         ObjectId target;
 

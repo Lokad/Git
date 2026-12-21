@@ -220,7 +220,7 @@ public sealed partial class Repository
         }
     }
 
-    private static GitChangeKind Classify(GitTreeEntry? left, GitTreeEntry? right)
+    internal static GitChangeKind Classify(GitTreeEntry? left, GitTreeEntry? right)
     {
         if (left is not { } a) return GitChangeKind.Added;
         if (right is not { } b) return GitChangeKind.Deleted;

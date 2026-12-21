@@ -55,7 +55,7 @@ public sealed partial class Repository
             throw new GitCheckoutConflictException(name);
         var reader = new WorktreeReader(repo, paths, files, cancellationToken);
         bool modified = repo.HeadEntry(path, cancellationToken) != file;
-        bool dirty = reader.Read(name, file, false, cancellationToken) != file;
+        bool dirty = reader.Read(name, file, write: false) != file;
         if (cached ? modified && dirty : modified || dirty && kind != DiskKind.Missing)
             throw new GitCheckoutConflictException(name);
         repo.ReplaceIndexEntry(index, paths, version, entries, path, null, cancellationToken);
@@ -97,7 +97,7 @@ public sealed partial class Repository
 
     private GitTreeEntry? HeadEntry(GitPath path, CancellationToken token)
     {
-        var head = FindReference("HEAD") ?? throw new InvalidDataException("Missing HEAD.");
+        var head = RequireHead(token);
         return head.Id is { } id ? FindEntry(id, path, token) : null;
     }
 

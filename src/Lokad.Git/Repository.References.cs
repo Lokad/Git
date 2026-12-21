@@ -16,6 +16,9 @@ public sealed partial class Repository
         _refs.Update(this, updates, committer, message, cancellationToken);
     }
 
+    private GitReference RequireHead(CancellationToken token) =>
+        FindReference("HEAD", token) ?? throw new InvalidDataException("Missing HEAD.");
+
     // Validate the reachable object graph from current storage. A cached
     // decoded commit must not hide a missing tree, parent or blob. Gitlinks
     // belong to a different object store. Shallow commits still need trees.

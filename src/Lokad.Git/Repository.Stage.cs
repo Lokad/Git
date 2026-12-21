@@ -44,20 +44,12 @@ public sealed partial class Repository
         var conflicts = entries.Where(e => e.Stage != 0).Select(e => e.Path).ToHashSet();
         var files = new WorktreeReader(repo, paths, index, cancellationToken);
         var changes = new Dictionary<GitPath, GitStatusEntry>();
-        foreach (var staged in repo.StagedChanges(entries, cancellationToken))
+        foreach (var staged in repo.StagedChanges(entries, repo.RequireHead(cancellationToken), cancellationToken))
             changes.Add(staged.Path, new(staged.Path, staged, null, false, false));
-        foreach (var (name, entry) in index)
-        {
-            if (conflicts.Contains(entry.Path))
-            {
-                changes[entry.Path] = new(entry.Path, null, null, false, true);
-                continue;
-            }
-            var disk = files.Read(name, entry, false, cancellationToken);
-            if (disk == entry) continue;
-            var unstaged = new GitChange(Classify(entry, disk), entry, disk);
-            changes[entry.Path] = new(entry.Path, changes.GetValueOrDefault(entry.Path)?.Staged, unstaged, false, false);
-        }
+        foreach (var path in conflicts)
+            changes[path] = new(path, null, null, false, true);
+        foreach (var change in files.Changes(conflicts))
+            changes[change.Path] = new(change.Path, changes.GetValueOrDefault(change.Path)?.Staged, change, false, false);
         if (includeUntracked)
             foreach (var path in repo.Untracked(paths, index, false, cancellationToken))
                 changes[path] = new(path, changes.GetValueOrDefault(path)?.Staged, null, true, false);
@@ -66,15 +58,24 @@ public sealed partial class Repository
 
     /// <summary>Compares HEAD to resolved index entries without reading working files.</summary>
     public IReadOnlyList<GitChange> CompareStaged(CancellationToken cancellationToken = default) =>
-        StagedChanges(ReadIndex(cancellationToken), cancellationToken).ToArray();
+        StagedChanges(ReadIndex(cancellationToken), RequireHead(cancellationToken), cancellationToken).ToArray();
 
     /// <summary>Compares resolved index entries to working files, excluding untracked files.</summary>
     public IReadOnlyList<GitChange> CompareUnstaged(CancellationToken cancellationToken = default) =>
-        Status(false, cancellationToken).Select(e => e.Unstaged).OfType<GitChange>().ToArray();
+        ResolvedWorktree(cancellationToken).Changes().ToArray();
 
-    private IEnumerable<GitChange> StagedChanges(IReadOnlyList<GitIndexEntry> index, CancellationToken token)
+    private WorktreeReader ResolvedWorktree(CancellationToken token)
     {
-        var head = FindReference("HEAD") ?? throw new InvalidDataException("Missing HEAD.");
+        token.ThrowIfCancellationRequested();
+        var repo = WorkingCopy(false, null);
+        var paths = new WorktreePaths(repo);
+        var index = paths.Validate(repo.ReadIndex(token).Where(e => e.Stage == 0).Select(e => e.File), token);
+        return new WorktreeReader(repo, paths, index, token);
+    }
+
+    private IEnumerable<GitChange> StagedChanges(IReadOnlyList<GitIndexEntry> index, GitReference head,
+        CancellationToken token)
+    {
         IEnumerable<GitTreeEntry> files = head.Id is { } id ? EnumerateFiles(id, token) : [];
         using var tree = files.GetEnumerator();
         bool more = tree.MoveNext();
@@ -148,7 +149,7 @@ public sealed partial class Repository
         foreach (var name in names)
         {
             GitTreeEntry? previous = tracked.TryGetValue(name, out var old) ? old : null;
-            if (reader.Read(name, previous, true, token) is { } file) result.Add(new(file));
+            if (reader.Read(name, previous, write: true) is { } file) result.Add(new(file));
         }
         paths.Validate(result.DistinctBy(e => e.Path).Select(e => e.File), token);
         return result.OrderBy(e => e.Path).ThenBy(e => e.Stage).ToArray();

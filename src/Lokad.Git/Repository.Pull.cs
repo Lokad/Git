@@ -22,7 +22,7 @@ public sealed partial class Repository
         if (!Enum.IsDefined(mode)) throw new ArgumentOutOfRangeException(nameof(mode));
         cancellationToken.ThrowIfCancellationRequested();
         CheckNoIntegration();
-        var before = FindReference("HEAD") ?? throw new InvalidDataException("Missing HEAD.");
+        var before = RequireHead(cancellationToken);
         if (IsBare || before.SymbolicTarget == null || before.Id == null ||
             !before.SymbolicTarget.StartsWith(HeadsPrefix, StringComparison.Ordinal))
             throw new InvalidOperationException("Pull requires a checked-out local branch.");

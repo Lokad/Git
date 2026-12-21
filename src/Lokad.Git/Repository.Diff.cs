@@ -24,17 +24,12 @@ public sealed partial class Repository
     public IEnumerable<GitPatch> DiffUnstaged(int contextLines = 3, CancellationToken cancellationToken = default)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(contextLines);
-        cancellationToken.ThrowIfCancellationRequested();
-        var repo = WorkingCopy(false, null);
-        var paths = new WorktreePaths(repo);
-        var index = paths.Validate(repo.ReadIndex(cancellationToken).Where(e => e.Stage == 0).Select(e => e.File), cancellationToken);
-        var reader = new WorktreeReader(repo, paths, index, cancellationToken);
-        foreach (var (name, entry) in index)
+        var files = ResolvedWorktree(cancellationToken);
+        byte[]? content = null;
+        foreach (var change in files.Changes(inspect: s => content = TextBytes(s, cancellationToken)))
         {
-            byte[]? content = null;
-            var disk = reader.Read(name, entry, false, cancellationToken, s => content = TextBytes(s, cancellationToken));
-            if (disk != entry)
-                yield return Patch(new(Classify(entry, disk), entry, disk), content, contextLines, cancellationToken);
+            yield return Patch(change, content, contextLines, cancellationToken);
+            content = null;
         }
     }
 

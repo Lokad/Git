@@ -4,11 +4,22 @@ namespace Lokad.Git;
 
 // Read the bytes Git would store, independent of stat cache timestamps.
 internal sealed class WorktreeReader(Repository repo, WorktreePaths paths,
-    Dictionary<string, GitTreeEntry> index, CancellationToken cancellationToken)
+    Dictionary<string, GitTreeEntry> index, CancellationToken token)
 {
-    private readonly WorktreeAttributes _attributes = new(repo, paths, index, cancellationToken, preferWorking: true);
+    private readonly WorktreeAttributes _attributes = new(repo, paths, index, token, preferWorking: true);
 
-    internal GitTreeEntry? Read(string name, GitTreeEntry? previous, bool write, CancellationToken token,
+    internal IEnumerable<GitChange> Changes(HashSet<GitPath>? conflicts = null,
+        Func<Stream, byte[]>? inspect = null)
+    {
+        foreach (var (name, entry) in index)
+        {
+            if (conflicts?.Contains(entry.Path) == true) continue;
+            var disk = Read(name, entry, false, inspect);
+            if (disk != entry) yield return new GitChange(Repository.Classify(entry, disk), entry, disk);
+        }
+    }
+
+    internal GitTreeEntry? Read(string name, GitTreeEntry? previous, bool write,
         Func<Stream, byte[]>? inspect = null)
     {
         token.ThrowIfCancellationRequested();

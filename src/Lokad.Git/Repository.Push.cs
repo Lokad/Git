@@ -86,7 +86,7 @@ public sealed partial class Repository
                     throw new GitReferenceConflictException("config");
                 if (!repo.IsBare)
                 {
-                    var head = repo.FindReference("HEAD") ?? throw new InvalidDataException("Missing HEAD.");
+                    var head = repo.RequireHead(token);
                     if (group.Any(r => r.Name == head.SymbolicTarget)) throw new GitReferenceConflictException("HEAD");
                     changes.Add(new("HEAD", head.Value, head.Value));
                 }

@@ -45,7 +45,7 @@ public sealed partial class Repository
         var branch = repo.FindReference(source) ?? throw new KeyNotFoundException("Missing local branch.");
         if (branch.SymbolicTarget != null || branch.Id == null)
             throw new NotSupportedException("Expected a direct local branch.");
-        var head = repo.FindReference("HEAD") ?? throw new InvalidDataException("Missing HEAD.");
+        var head = repo.RequireHead(token);
         bool current = head.SymbolicTarget == source;
         if (current) CheckNoIntegration();
         if (destination == null && current) throw new InvalidOperationException("Cannot delete the current branch.");

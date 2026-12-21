@@ -67,10 +67,11 @@ public sealed partial class Repository
         var repo = WorkingCopy(abort, expectedOrigin);
         files.Reserve(IndexPath);
         var paths = new WorktreePaths(repo);
-        var head = repo.FindReference("HEAD") ?? throw new InvalidDataException("Missing HEAD.");
+        var head = repo.RequireHead(token);
         if (head.Id is not { } original) throw new InvalidOperationException("Integration requires an existing commit.");
         if (head.SymbolicTarget != null) repo.CheckOtherWorktrees(head.SymbolicTarget, token);
         var (current, version) = repo.ReadIndexForUpdate(token);
+        var staged = paths.Validate(current.DistinctBy(e => e.Path).Select(e => e.File), token);
         string statePath = Path.Combine(GitDirectory, IntegrationState.FileName);
         string messagePath = Path.Combine(GitDirectory, IntegrationState.MessageFile);
         files.Reserve(statePath);
@@ -78,9 +79,12 @@ public sealed partial class Repository
         Transition? plan;
         if (start != null)
         {
-            CheckNoIntegration();
-            if (repo.Status(false, token).FirstOrDefault() is { } dirty)
+            repo.CheckNoIntegration();
+            foreach (var entry in current)
+                if (entry.Stage != 0) throw new GitCheckoutConflictException(entry.Path.ToString());
+            if (repo.StagedChanges(current, head, token).FirstOrDefault() is { } dirty)
                 throw new GitCheckoutConflictException(dirty.Path.ToString());
+            CheckUnstaged();
             plan = start(repo, head);
         }
         else
@@ -90,8 +94,7 @@ public sealed partial class Repository
             else
             {
                 if (current.Any(e => e.Stage != 0)) throw new InvalidOperationException("Unresolved index entries.");
-                if (repo.CompareUnstaged(token).FirstOrDefault() is { } dirty)
-                    throw new GitCheckoutConflictException(dirty.Path.ToString());
+                CheckUnstaged();
                 files.Reserve(messagePath);
                 using var input = File.OpenRead(messagePath);
                 byte[] message = TextBytes(input, token);
@@ -100,7 +103,6 @@ public sealed partial class Repository
         }
         if (plan == null) return new(GitIntegrationStatus.UpToDate, original, []);
 
-        var staged = paths.Validate(current.DistinctBy(e => e.Path).Select(e => e.File), token);
         var next = paths.Validate(plan.Snapshot.Files, token);
         using var changes = new WorktreeChanges(repo, paths, token);
         changes.PrepareFiles(staged, next, abort);
@@ -138,6 +140,13 @@ public sealed partial class Repository
         }
         catch (Exception error) when (changed.Count > 0) { throw new GitWorktreeException(changed, error); }
         return new(plan.Status, plan.Head, plan.Snapshot.Conflicts);
+
+        void CheckUnstaged()
+        {
+            var reader = new WorktreeReader(repo, paths, staged, token);
+            if (reader.Changes().FirstOrDefault() is { } dirty)
+                throw new GitCheckoutConflictException(dirty.Path.ToString());
+        }
     }
 
     private MergeSnapshot Snapshot(ObjectId commit, CancellationToken token)
