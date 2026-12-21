@@ -1,11 +1,11 @@
 using System.Text;
 using Lokad.Git.Fixtures;
+using static Lokad.Git.Tests.TestCommits;
 
 namespace Lokad.Git.Tests;
 
 public sealed class UploadPackTests
 {
-    private static readonly GitIdentity Actor = new("Ada", "ada@example.org", DateTimeOffset.FromUnixTimeSeconds(1700001100));
 
     [GitTheory]
     [InlineData(true)]
@@ -17,7 +17,7 @@ public sealed class UploadPackTests
         var repo = Repository.Open(target.DirectoryPath);
         repo.AddRemote("origin", "https://example.invalid/repository");
         Task<GitFetchResult> Fetch() => repo.FetchOverProtocolAsync(new GitCliConnection(source.DirectoryPath, "upload-pack"),
-            repo.FindRemote("origin")!, Actor, new() { Prune = true }, null, default);
+            repo.FindRemote("origin")!, Ada, new() { Prune = true }, null, default);
         var result = await Fetch();
         Assert.Equal(3, result.Updates.Count);
         Assert.Equal(source.TagId, repo.Resolve("v1").ToString());
@@ -43,7 +43,7 @@ public sealed class UploadPackTests
         repo.AddRemote("origin", "ssh://example.invalid/repository");
         var tip = ObjectId.Parse(source.TipId);
         Task<GitFetchResult> Fetch(GitFetchOptions options) => repo.FetchOverProtocolAsync(
-            new GitCliConnection(source.DirectoryPath, "upload-pack"), repo.FindRemote("origin")!, Actor, options, null, default);
+            new GitCliConnection(source.DirectoryPath, "upload-pack"), repo.FindRemote("origin")!, Ada, options, null, default);
         var first = await Fetch(new() { ExactCommit = tip, Depth = 1 });
         Assert.Equal(tip, first.FetchHead);
         Assert.True(repo.IsShallow(tip));

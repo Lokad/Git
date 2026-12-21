@@ -20,7 +20,7 @@ public sealed class ReftableCodecTests : IDisposable
         var first = new Reftable.Batch();
         first.Refs["HEAD"] = new("HEAD", null, "refs/heads/main");
         first.Refs["refs/heads/main"] = new("refs/heads/main", id);
-        first.Logs[new("HEAD", 1)] = Reftable.Entry(null, id, AuthorTests.Actor, "initial");
+        first.Logs[new("HEAD", 1)] = Reftable.Entry(null, id, TestCommits.Actor, "initial");
         for (int i = 0; i < 2048; i++)
         {
             string key = $"refs/tags/été-{i:D4}";
@@ -40,7 +40,7 @@ public sealed class ReftableCodecTests : IDisposable
         Assert.Empty(table.Logs);
         Assert.DoesNotContain("refs/heads/main", table.Refs.Keys);
         var logs = new Reftable.Batch();
-        logs.Logs[new("HEAD", 3)] = Reftable.Entry(id, null, AuthorTests.Actor, "détaché");
+        logs.Logs[new("HEAD", 3)] = Reftable.Entry(id, null, TestCommits.Actor, "détaché");
         table.Add(Write(logs), default);
         Assert.Equal(id, Assert.Single(table.Logs).Value.Old);
         var fresh = new Reftable(format, true);
@@ -78,7 +78,7 @@ public sealed class ReftableCodecTests : IDisposable
         var table = new Reftable(GitObjectFormat.Sha1, true);
         var batch = new Reftable.Batch();
         var id = ObjectId.Parse(new string('1', 40));
-        var entry = Reftable.Entry(null, id, AuthorTests.Actor, new string('x', 64 * 1024));
+        var entry = Reftable.Entry(null, id, TestCommits.Actor, new string('x', 64 * 1024));
         for (int i = 0; i < 256; i++)
             batch.Logs[new($"refs/heads/log-{i:D4}", 1)] = entry;
         using var output = new MemoryStream();

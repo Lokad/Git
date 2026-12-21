@@ -1,10 +1,10 @@
 using Lokad.Git.Fixtures;
+using static Lokad.Git.Tests.TestCommits;
 
 namespace Lokad.Git.Tests;
 
 public sealed class MirrorTests : IDisposable
 {
-    private static readonly GitIdentity Actor = new("Ada", "ada@example.org", DateTimeOffset.FromUnixTimeSeconds(1700001100));
     private readonly DirectoryInfo _root = Directory.CreateTempSubdirectory("lokad-mirror-");
     private string Mirror => Path.Combine(_root.FullName, "mirror");
     public void Dispose() => _root.Delete(recursive: true);
@@ -40,9 +40,9 @@ public sealed class MirrorTests : IDisposable
             Force = true, Prune = true, RefSpecs = scoped ? ["+refs/heads/*:refs/build/*"] : ["*:*"],
             Tags = scoped ? GitFetchTags.None : GitFetchTags.All, WriteFetchHead = !scoped
         };
-        repo.Fetch("origin", Actor, options);
+        repo.Fetch("origin", Ada, options);
         var tip = ObjectId.Parse(source.TipId);
-        if (scoped) repo.UpdateReferences([new("refs/pins/keep", null, new(tip))], Actor, "pin");
+        if (scoped) repo.UpdateReferences([new("refs/pins/keep", null, new(tip))], Ada, "pin");
         for (int i = 0; i < 6; i++)
         {
             ObjectId old = repo.Resolve(branch);
@@ -67,7 +67,7 @@ public sealed class MirrorTests : IDisposable
                     .Except(System.Text.Encoding.ASCII.GetString(present).Split('\n')).Count();
             }
             bool observedPack = false;
-            var update = repo.FetchLocal(repo.FindRemote("origin")!, Actor, options, default, afterPack: () =>
+            var update = repo.FetchLocal(repo.FindRemote("origin")!, Ada, options, default, afterPack: () =>
             {
                 Assert.Equal(old, repo.Resolve(branch));
                 Assert.Equal(id, repo.ReadCommit(id).Id);
@@ -103,7 +103,7 @@ public sealed class MirrorTests : IDisposable
             var bytes = new byte[ReaderFixture.FileContent.Length];
             blob.ReadExactly(bytes);
             Assert.Equal(ReaderFixture.FileContent, bytes);
-            Assert.Equal(0, repo.Fetch("origin", Actor, options).ReceivedObjects);
+            Assert.Equal(0, repo.Fetch("origin", Ada, options).ReceivedObjects);
             Assert.Equal(id, repo.Resolve(branch));
         }
         if (git) await GitCli.RunAsync(Mirror, "fsck", "--strict");
@@ -114,7 +114,7 @@ public sealed class MirrorTests : IDisposable
             var fresh = Repository.Open(Mirror);
             Assert.Equal(before, fresh.EnumerateReferences().Select(r => (r.Name, r.Id)));
             foreach (var (_, id) in before) Assert.NotEmpty(fresh.WalkHistory(id!.Value));
-            Assert.Equal(0, fresh.Fetch("origin", Actor, options).ReceivedObjects);
+            Assert.Equal(0, fresh.Fetch("origin", Ada, options).ReceivedObjects);
         }
 
         Repository Create()
@@ -152,17 +152,17 @@ public sealed class MirrorTests : IDisposable
         {
             bool topic = requested == next;
             UpdateSource(source, requested, topic);
-            mirror.Fetch("origin", Actor, settings);
+            mirror.Fetch("origin", Ada, settings);
             File.WriteAllText(Path.Combine(work, ReaderFixture.FilePath), "edited");
             File.WriteAllText(Path.Combine(work, ".gitignore"), "outputs/\n");
             Directory.CreateDirectory(Path.Combine(work, "outputs"));
             File.WriteAllText(Path.Combine(work, "outputs", "stale"), "artifact");
-            clone.HardReset(clone.Resolve("HEAD"), Actor, Mirror);
+            clone.HardReset(clone.Resolve("HEAD"), Ada, Mirror);
             clone.Clean(new() { Delete = true, ExpectedOrigin = Mirror, Directories = true, IncludeIgnored = true });
-            clone.Fetch("origin", Actor, new() { Prune = true, Tags = GitFetchTags.None });
+            clone.Fetch("origin", Ada, new() { Prune = true, Tags = GitFetchTags.None });
             Assert.Equal(topic, clone.FindReference("refs/remotes/origin/topic") != null);
             Assert.Equal(requested, clone.Resolve("origin/main"));
-            clone.Checkout(requested.ToString(), Actor);
+            clone.Checkout(requested.ToString(), Ada);
             Assert.Null(clone.FindReference("HEAD")?.SymbolicTarget);
             var fresh = Path.Combine(_root.FullName, "fresh-" + requested);
             await GitCli.RunAsync(_root.FullName, "clone", "--no-local", "-c",
@@ -190,7 +190,7 @@ public sealed class MirrorTests : IDisposable
         UpdateSource(source, id, true);
         using var stop = new CancellationTokenSource();
         int publishes = 0;
-        void Attempt() => repo.FetchLocal(repo.FindRemote("origin")!, Actor, options, stop.Token, () =>
+        void Attempt() => repo.FetchLocal(repo.FindRemote("origin")!, Ada, options, stop.Token, () =>
         {
             if (cancel) stop.Cancel();
         }, (step, _) =>
@@ -204,7 +204,7 @@ public sealed class MirrorTests : IDisposable
         Assert.False(File.Exists(Path.Combine(Mirror, "FETCH_HEAD")));
         Assert.Empty(Directory.GetFiles(Mirror, "*.lock", SearchOption.AllDirectories));
         Assert.Empty(Directory.GetDirectories(Path.Combine(Mirror, "objects"), "incoming-*"));
-        Assert.Equal(0, reopened.Fetch("origin", Actor, options).ReceivedObjects);
+        Assert.Equal(0, reopened.Fetch("origin", Ada, options).ReceivedObjects);
         var fresh = Repository.Clone(source.DirectoryPath, Path.Combine(_root.FullName, "fresh"), bare: true);
         Assert.Equal(fresh.EnumerateReferences(), reopened.EnumerateReferences());
     }

@@ -1,10 +1,10 @@
 using Lokad.Git.Fixtures;
+using static Lokad.Git.Tests.TestCommits;
 
 namespace Lokad.Git.Tests;
 
 public sealed class ShallowFetchTests : IDisposable
 {
-    private static readonly GitIdentity Actor = new("Ada", "ada@example.org", DateTimeOffset.FromUnixTimeSeconds(1700001100));
     private readonly DirectoryInfo _root = Directory.CreateTempSubdirectory("lokad-shallow-");
     private string Target => Path.Combine(_root.FullName, "copy");
     private string At(string name) => Path.Combine(Target, name);
@@ -27,7 +27,7 @@ public sealed class ShallowFetchTests : IDisposable
         var tip = ObjectId.Parse(source.TipId);
         var parent = ObjectId.Parse(source.TaggedCommitId);
         var first = ObjectId.Parse(source.FirstCommitId);
-        var result = repo.Fetch("origin", Actor, new() { ExactCommit = tip, Depth = 1 });
+        var result = repo.Fetch("origin", Ada, new() { ExactCommit = tip, Depth = 1 });
         Assert.Equal(tip, result.FetchHead);
         Assert.Empty(result.Updates);
         Assert.Empty(repo.EnumerateReferences());
@@ -35,16 +35,16 @@ public sealed class ShallowFetchTests : IDisposable
         Assert.True(repo.IsShallow(tip));
         Assert.Throws<GitObjectNotFoundException>(() => repo.ReadObject(parent));
         Assert.Throws<ShallowHistoryException>(() => repo.Resolve("FETCH_HEAD~1"));
-        Assert.Equal(tip, repo.Checkout("FETCH_HEAD", Actor));
+        Assert.Equal(tip, repo.Checkout("FETCH_HEAD", Ada));
         Assert.Null(repo.FindReference("HEAD")?.SymbolicTarget);
         Assert.Equal(ReaderFixture.FileContent, File.ReadAllBytes(At(ReaderFixture.FilePath)));
-        var deeper = repo.Fetch("origin", Actor, new() { ExactCommit = tip, Deepen = 1 });
+        var deeper = repo.Fetch("origin", Ada, new() { ExactCommit = tip, Deepen = 1 });
         Assert.True(deeper.ReceivedObjects > 0);
         Assert.False(repo.IsShallow(tip));
         Assert.True(repo.IsShallow(parent));
         Assert.Equal(parent, repo.Resolve("HEAD~1"));
         Assert.Throws<GitObjectNotFoundException>(() => repo.ReadObject(first));
-        repo.Fetch("origin", Actor, new() { ExactCommit = tip, Unshallow = true });
+        repo.Fetch("origin", Ada, new() { ExactCommit = tip, Unshallow = true });
         Assert.False(File.Exists(At(".git/shallow")));
         Assert.Equal(first, repo.Resolve("HEAD~2"));
         Assert.Equal([tip, parent, first], repo.WalkHistory(tip).Select(c => c.Id));
@@ -56,13 +56,13 @@ public sealed class ShallowFetchTests : IDisposable
         using var source = new ReaderFixture(false, false);
         var repo = Create(source);
         var exact = ObjectId.Parse(source.TaggedCommitId);
-        repo.Fetch("origin", Actor, new() { ExactCommit = exact, Depth = 1 });
-        repo.Checkout("FETCH_HEAD", Actor);
+        repo.Fetch("origin", Ada, new() { ExactCommit = exact, Depth = 1 });
+        repo.Checkout("FETCH_HEAD", Ada);
         File.WriteAllText(At("old.txt"), "mine");
         var prior = File.ReadAllBytes(At(".git/FETCH_HEAD"));
         foreach (var request in new[] { source.BlobId, source.TagId, new string('1', 40) })
             Assert.Throws<GitFetchRejectedException>(() =>
-                repo.Fetch("origin", Actor, new() { ExactCommit = ObjectId.Parse(request), Depth = 1 }));
+                repo.Fetch("origin", Ada, new() { ExactCommit = ObjectId.Parse(request), Depth = 1 }));
         Assert.Equal(prior, File.ReadAllBytes(At(".git/FETCH_HEAD")));
         Assert.Equal("mine", File.ReadAllText(At("old.txt")));
         Assert.Equal(exact, repo.Resolve("HEAD"));
@@ -78,11 +78,11 @@ public sealed class ShallowFetchTests : IDisposable
         var repo = Create(source);
         File.WriteAllText(At(".git/FETCH_HEAD.lock"), "busy");
         var options = new GitFetchOptions { Depth = 1, Tags = GitFetchTags.None };
-        Assert.Throws<GitLockException>(() => repo.Fetch("origin", Actor, options));
+        Assert.Throws<GitLockException>(() => repo.Fetch("origin", Ada, options));
         Assert.False(File.Exists(At(".git/shallow")));
         Assert.Empty(repo.EnumerateReferences());
         File.Delete(At(".git/FETCH_HEAD.lock"));
-        var result = repo.Fetch("origin", Actor, options);
+        var result = repo.Fetch("origin", Ada, options);
         var tip = ObjectId.Parse(source.TipId);
         Assert.Equal(tip, repo.Resolve("origin/main"));
         Assert.True(repo.IsShallow(tip));
@@ -106,7 +106,7 @@ public sealed class ShallowFetchTests : IDisposable
         async Task Compare(string flag, GitFetchOptions options)
         {
             await GitCli.RunAsync(native, "fetch", "--no-tags", flag, "origin", source.TipId);
-            repo.Fetch("origin", Actor, options);
+            repo.Fetch("origin", Ada, options);
             await GitCli.RunAsync(Target, "fsck", "--strict");
             await Equal("rev-parse", "--is-shallow-repository", "FETCH_HEAD");
             await Equal("rev-list", "--objects", "FETCH_HEAD");

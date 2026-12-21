@@ -1,7 +1,6 @@
 using System.Text;
 using Lokad.Git.Fixtures;
-using static Lokad.Git.Tests.AuthorTests;
-using static Lokad.Git.Tests.TreeMergeTests;
+using static Lokad.Git.Tests.TestCommits;
 
 namespace Lokad.Git.Tests;
 

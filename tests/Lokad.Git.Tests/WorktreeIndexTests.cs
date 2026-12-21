@@ -7,8 +7,6 @@ namespace Lokad.Git.Tests;
 
 public sealed class WorktreeIndexTests
 {
-    internal static int Version(string path) => BinaryPrimitives.ReadInt32BigEndian(File.ReadAllBytes(path).AsSpan(4));
-
     [Theory]
     [InlineData(2, GitObjectFormat.Sha1)]
     [InlineData(3, GitObjectFormat.Sha1)]
@@ -21,10 +19,10 @@ public sealed class WorktreeIndexTests
         var root = Directory.CreateTempSubdirectory("lokad-index-");
         try
         {
-            var actor = AuthorTests.Actor;
+            var actor = TestCommits.Actor;
             var repo = Repository.Init(root.FullName, new() { Format = format });
             var path = Path.Combine(repo.GitDirectory, "index");
-            void CheckVersion() => Assert.Equal(version, Version(path));
+            void CheckVersion() => Assert.Equal(version, GitChecks.IndexVersion(path));
             string file = Path.Combine(root.FullName, "one");
             File.WriteAllText(file, "initial\n");
             repo.SetConfigValues("index", null, "version", [version.ToString()]);

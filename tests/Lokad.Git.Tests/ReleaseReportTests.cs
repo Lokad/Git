@@ -75,10 +75,10 @@ public sealed class ReleaseReportTests
             foreach (var commit in commits.Append(repo.ReadCommit(release)))
             {
                 ObjectId? parent = commit.Parents.Count == 0 ? null : commit.Parents[0];
-                await RenameTests.AssertRaw(graph.Fixture, repo, parent, commit.Id, null, "--no-renames");
-                await RenameTests.AssertRaw(graph.Fixture, repo, parent, commit.Id,
+                await GitChecks.AssertRawDiff(graph.Fixture, repo, parent, commit.Id, null, "--no-renames");
+                await GitChecks.AssertRawDiff(graph.Fixture, repo, parent, commit.Id,
                     new GitCompareOptions { Renames = GitRenameDetection.Exact }, "-M100%");
-                await RenameTests.AssertRaw(graph.Fixture, repo, parent, commit.Id,
+                await GitChecks.AssertRawDiff(graph.Fixture, repo, parent, commit.Id,
                     new GitCompareOptions { Renames = GitRenameDetection.Similarity }, "-M50%");
             }
         }

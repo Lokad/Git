@@ -152,9 +152,9 @@ public sealed class StagingTests : IDisposable
         Put("fixture/HEAD", "ref: refs/heads/main\n");
         Assert.Throws<GitCheckoutConflictException>(() => repo.Status());
 
-        var tip = TreeMergeTests.Commit(repo, [], ("fixture/HEAD", "ref: refs/heads/main\n"),
+        var tip = TestCommits.Commit(repo, [], ("fixture/HEAD", "ref: refs/heads/main\n"),
             ("fixture/objects/example", "data"), ("fixture/refs/example", "ref"));
-        repo.MixedReset(tip, AuthorTests.Actor);
+        repo.MixedReset(tip, TestCommits.Actor);
         Assert.Empty(repo.Status());
         Put("fixture/objects/example", "edit");
         Put("fixture/other", "private");
@@ -163,7 +163,7 @@ public sealed class StagingTests : IDisposable
         Assert.Empty(repo.Clean(new() { Directories = true, IncludeIgnored = true, Delete = true }));
         Assert.True(File.Exists(At("fixture/other")));
         Assert.Throws<GitCheckoutConflictException>(() => repo.StageAll());
-        Assert.Throws<GitCheckoutConflictException>(() => repo.HardReset(tip, AuthorTests.Actor));
+        Assert.Throws<GitCheckoutConflictException>(() => repo.HardReset(tip, TestCommits.Actor));
         Assert.Equal("edit", File.ReadAllText(At("fixture/objects/example")));
 
         Directory.CreateDirectory(At("fixture/.git"));
@@ -260,7 +260,7 @@ public sealed class StagingTests : IDisposable
         var change = Assert.Single(repo.CompareUnstaged());
         Assert.Equal("added.txt", change.Path.ToString());
         repo.Stage(new("added.txt"));
-        Assert.Equal(4, WorktreeIndexTests.Version(At(".git/index")));
+        Assert.Equal(4, GitChecks.IndexVersion(At(".git/index")));
         Assert.Empty(await GitCli.RunAsync(Root, "diff", "--name-only"));
         Assert.Empty(repo.CompareUnstaged());
         Assert.Contains(repo.CompareStaged(), c => c.Kind == GitChangeKind.Deleted);

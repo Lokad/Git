@@ -1,14 +1,11 @@
 using System.Text;
 using Lokad.Git.Fixtures;
+using static Lokad.Git.Tests.TestCommits;
 
 namespace Lokad.Git.Tests;
 
 public sealed class AuthorTests : IDisposable
 {
-    internal static readonly GitIdentity Author = new("A. Writer", "writer@example.org",
-        DateTimeOffset.FromUnixTimeSeconds(1700001100).ToOffset(TimeSpan.FromMinutes(-210)));
-    internal static readonly GitIdentity Actor = new("C. Editor", "editor@example.org",
-        DateTimeOffset.FromUnixTimeSeconds(1700001500).ToOffset(TimeSpan.FromMinutes(345)));
     private readonly DirectoryInfo _root = Directory.CreateTempSubdirectory("lokad-author-");
     private string Root => _root.FullName;
     private string At(string name) => Path.Combine(Root, name);

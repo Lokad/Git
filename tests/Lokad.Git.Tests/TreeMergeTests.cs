@@ -1,6 +1,6 @@
 using System.Text;
 using Lokad.Git.Fixtures;
-using static Lokad.Git.Tests.AuthorTests;
+using static Lokad.Git.Tests.TestCommits;
 
 namespace Lokad.Git.Tests;
 
@@ -9,13 +9,6 @@ public sealed class TreeMergeTests : IDisposable
     private readonly DirectoryInfo _root = Directory.CreateTempSubdirectory("lokad-merge-");
     private string Root => _root.FullName;
     public void Dispose() => _root.Delete(true);
-
-    internal static ObjectId Commit(Repository repo, ObjectId[] parents, params (string Name, string Data)[] files)
-    {
-        var entries = files.Select(f => new GitTreeEntry(new GitPath(f.Name), GitFileMode.Regular,
-            repo.WriteObject(GitObjectKind.Blob, Encoding.UTF8.GetBytes(f.Data)))).ToArray();
-        return repo.WriteCommit(repo.WriteTree(entries), parents, Author, Actor, "subject\n"u8);
-    }
 
     [Theory]
     [InlineData("a\nb\nc\n", "A\nb\nc\n", "a\nb\nC\n", "A\nb\nC\n", false)]

@@ -1,10 +1,10 @@
 using Lokad.Git.Fixtures;
+using static Lokad.Git.Tests.TestCommits;
 
 namespace Lokad.Git.Tests;
 
 public sealed class PathEditTests : IDisposable
 {
-    private static readonly GitIdentity Actor = new("Ada", "ada@example.org", DateTimeOffset.FromUnixTimeSeconds(1700001100));
     private readonly DirectoryInfo _root = Directory.CreateTempSubdirectory("lokad-edit-");
     private string Root => _root.FullName;
     private string At(string name) => Path.Combine(Root, name);
@@ -46,16 +46,16 @@ public sealed class PathEditTests : IDisposable
     {
         using var source = new ReaderFixture(false, false);
         var repo = Repository.Clone(source.DirectoryPath, Root);
-        var id = repo.Checkout("v1", Actor);
+        var id = repo.Checkout("v1", Ada);
         var tip = repo.ResolveCommit("main");
         byte[] index = File.ReadAllBytes(At(".git/index"));
         File.WriteAllText(At(".git/HEAD.lock"), "busy");
-        Assert.Throws<GitLockException>(() => repo.MixedReset(tip, Actor));
+        Assert.Throws<GitLockException>(() => repo.MixedReset(tip, Ada));
         Assert.Equal(index, File.ReadAllBytes(At(".git/index")));
         Assert.Equal(id, repo.Resolve("HEAD"));
         Assert.False(File.Exists(At(".git/ORIG_HEAD")));
         File.Delete(At(".git/HEAD.lock"));
-        repo.SoftReset(tip, Actor);
+        repo.SoftReset(tip, Ada);
         Assert.Equal(id, repo.Resolve("ORIG_HEAD"));
         Assert.Null(repo.FindReference("HEAD")?.SymbolicTarget);
         Assert.Equal(tip, repo.Resolve("HEAD"));
@@ -72,17 +72,17 @@ public sealed class PathEditTests : IDisposable
         var tip = repo.ResolveCommit("main");
         var target = repo.ResolveCommit("v1");
         File.WriteAllText(At("run.sh"), "dirty");
-        repo.SoftReset(target, Actor);
+        repo.SoftReset(target, Ada);
         Assert.Equal(tip, repo.Resolve("ORIG_HEAD"));
         Assert.Equal(target, repo.Resolve("main"));
         Assert.Equal(repo.EnumerateFiles(tip), repo.ReadIndex().Select(e => e.File));
         Assert.NotEmpty(await GitCli.RunAsync(Root, "diff", "--cached", "--name-only"));
-        repo.MixedReset(target, Actor);
+        repo.MixedReset(target, Ada);
         Assert.Equal(repo.EnumerateFiles(target), repo.ReadIndex().Select(e => e.File));
         Assert.Empty(await GitCli.RunAsync(Root, "diff", "--cached", "--name-only"));
         Assert.Equal("dirty", File.ReadAllText(At("run.sh")));
         await GitCli.RunAsync(Root, "read-tree", tip.ToString());
-        repo.HardReset(tip, Actor, source.DirectoryPath);
+        repo.HardReset(tip, Ada, source.DirectoryPath);
         Assert.Equal(target, repo.Resolve("ORIG_HEAD"));
         Assert.Empty(await GitCli.RunAsync(Root, "status", "--porcelain"));
         await GitCli.RunAsync(Root, "fsck", "--strict");

@@ -1,10 +1,10 @@
 using Lokad.Git.Fixtures;
+using static Lokad.Git.Tests.TestCommits;
 
 namespace Lokad.Git.Tests;
 
 public sealed class FetchTests : IDisposable
 {
-    private static readonly GitIdentity Actor = new("Ada", "ada@example.org", DateTimeOffset.FromUnixTimeSeconds(1700001100));
     private readonly DirectoryInfo _root = Directory.CreateTempSubdirectory("lokad-fetch-");
     private string Target => Path.Combine(_root.FullName, "copy");
     private string At(string name) => Path.Combine(Target, name);
@@ -42,7 +42,7 @@ public sealed class FetchTests : IDisposable
             Tags = GitFetchTags.None, WriteFetchHead = false, Prune = true,
             RefSpecs = ["+refs/heads/*:refs/builds/*", "^refs/heads/private"]
         };
-        var first = repo.Fetch("origin", Actor, settings);
+        var first = repo.Fetch("origin", Ada, settings);
         Assert.True(first.ReceivedBytes > 0);
         Assert.Equal(source.Objects.Count - 1, first.ReceivedObjects);
         Assert.Equal(2, first.Updates.Count);
@@ -53,10 +53,10 @@ public sealed class FetchTests : IDisposable
         Assert.False(File.Exists(At("FETCH_HEAD")));
 
         var pin = new GitReferenceValue(ObjectId.Parse(source.TaggedCommitId));
-        repo.UpdateReferences([new("refs/pins/keep", null, pin), new("refs/builds/private", null, pin)], Actor, "pin");
+        repo.UpdateReferences([new("refs/pins/keep", null, pin), new("refs/builds/private", null, pin)], Ada, "pin");
         Put(source, "heads/other", null);
         Put(source, "heads/main", source.FirstCommitId);
-        var update = repo.Fetch("origin", Actor, settings);
+        var update = repo.Fetch("origin", Ada, settings);
         Assert.Equal(0, update.ReceivedObjects);
         Assert.Equal(0, update.ReceivedBytes);
         Assert.Equal(2, update.Updates.Count);
@@ -64,7 +64,7 @@ public sealed class FetchTests : IDisposable
         Assert.Equal(source.FirstCommitId, repo.Resolve("refs/builds/main").ToString());
         Assert.Equal(pin.Id, repo.Resolve("refs/pins/keep"));
         Assert.Equal(pin.Id, repo.Resolve("refs/builds/private"));
-        Assert.Empty(repo.Fetch("origin", Actor, settings).Updates);
+        Assert.Empty(repo.Fetch("origin", Ada, settings).Updates);
         Assert.Single(Directory.GetFiles(At("objects/pack"), "*.pack"));
     }
 
@@ -87,7 +87,7 @@ public sealed class FetchTests : IDisposable
         Put(source, "heads/main", next);
         Put(source, "tags/new", next);
         File.WriteAllText(At("run.sh"), "dirty");
-        var result = repo.Fetch("origin", Actor);
+        var result = repo.Fetch("origin", Ada);
         Assert.Equal(1, result.ReceivedObjects);
         Assert.Equal(id, result.FetchHead);
         Assert.Equal(id, repo.Resolve("FETCH_HEAD"));
@@ -103,9 +103,9 @@ public sealed class FetchTests : IDisposable
         var actual = new byte[ReaderFixture.FileContent.Length];
         blob.ReadExactly(actual);
         Assert.Equal(ReaderFixture.FileContent, actual);
-        Assert.Empty(repo.Fetch("origin", Actor).Updates);
+        Assert.Empty(repo.Fetch("origin", Ada).Updates);
         Assert.Throws<GitFetchRejectedException>(() =>
-            repo.Fetch("origin", Actor, new() { RefSpecs = ["+refs/heads/main:refs/heads/main"] }));
+            repo.Fetch("origin", Ada, new() { RefSpecs = ["+refs/heads/main:refs/heads/main"] }));
         Assert.Equal(old, repo.Resolve("HEAD"));
     }
 
@@ -116,24 +116,24 @@ public sealed class FetchTests : IDisposable
         var repo = Mirror(source);
         GitFetchOptions normal = new() { RefSpecs = ["*:*"], Prune = true };
         GitFetchOptions forced = new() { RefSpecs = ["+*:*"], Prune = true };
-        repo.Fetch("origin", Actor, normal);
+        repo.Fetch("origin", Ada, normal);
         var refs = repo.EnumerateReferences().ToArray();
         byte[] fetchHead = File.ReadAllBytes(At("FETCH_HEAD"));
         Put(source, "heads/main", source.FirstCommitId);
         Put(source, "tags/light", null);
-        Assert.Throws<GitFetchRejectedException>(() => repo.Fetch("origin", Actor, normal));
+        Assert.Throws<GitFetchRejectedException>(() => repo.Fetch("origin", Ada, normal));
         Put(source, "heads/main", source.TipId);
         Put(source, "tags/v1", source.TipId);
-        Assert.Throws<GitFetchRejectedException>(() => repo.Fetch("origin", Actor, normal));
+        Assert.Throws<GitFetchRejectedException>(() => repo.Fetch("origin", Ada, normal));
         Put(source, "heads/main", source.TaggedCommitId);
         File.WriteAllText(At("refs/tags/v1.lock"), "busy");
-        Assert.Throws<GitLockException>(() => repo.Fetch("origin", Actor, forced));
+        Assert.Throws<GitLockException>(() => repo.Fetch("origin", Ada, forced));
         Assert.Equal("busy", File.ReadAllText(At("refs/tags/v1.lock")));
         File.Delete(At("refs/tags/v1.lock"));
         Assert.Equal(refs, repo.EnumerateReferences());
         Assert.Equal(fetchHead, File.ReadAllBytes(At("FETCH_HEAD")));
         Assert.Empty(Directory.GetFiles(Target, "*.lock", SearchOption.AllDirectories));
-        repo.Fetch("origin", Actor, forced);
+        repo.Fetch("origin", Ada, forced);
         Assert.Equal(source.TaggedCommitId, repo.Resolve("main").ToString());
         Assert.Equal(source.TipId, repo.Resolve("v1").ToString());
         Assert.Null(repo.FindReference("refs/tags/light"));
@@ -147,11 +147,11 @@ public sealed class FetchTests : IDisposable
         var repo = Mirror(source);
         var wrong = Repository.Init(At("other"), new() { Bare = true, Format = GitObjectFormat.Sha256 });
         wrong.AddRemote("origin", source.DirectoryPath);
-        Assert.Throws<NotSupportedException>(() => wrong.Fetch("origin", Actor));
-        Assert.Throws<OperationCanceledException>(() => repo.Fetch("origin", Actor, cancellationToken: new(true)));
-        Assert.Throws<GitFetchRejectedException>(() => repo.Fetch("origin", Actor, new() { RefSpecs = ["refs/heads/nope"] }));
+        Assert.Throws<NotSupportedException>(() => wrong.Fetch("origin", Ada));
+        Assert.Throws<OperationCanceledException>(() => repo.Fetch("origin", Ada, cancellationToken: new(true)));
+        Assert.Throws<GitFetchRejectedException>(() => repo.Fetch("origin", Ada, new() { RefSpecs = ["refs/heads/nope"] }));
         File.Delete(Path.Combine(source.DirectoryPath, "objects", source.BlobId[..2], source.BlobId[2..]));
-        Assert.Throws<GitObjectNotFoundException>(() => repo.Fetch("origin", Actor));
+        Assert.Throws<GitObjectNotFoundException>(() => repo.Fetch("origin", Ada));
         Assert.Empty(repo.EnumerateReferences());
         Assert.Empty(Directory.GetFiles(At("objects/pack")));
         Assert.Empty(Directory.GetDirectories(At("objects"), "incoming-*"));
@@ -180,7 +180,7 @@ public sealed class FetchTests : IDisposable
             // Explicit API refspecs replace configured mappings, including
             // Git's opportunistic updates of remote-tracking branches.
             await GitCli.RunAsync(other, "fetch", "--refmap=", "--tags", "--prune", "--force", "origin", "*:*");
-            repo.Fetch("origin", Actor, options);
+            repo.Fetch("origin", Ada, options);
             await GitCli.RunAsync(Target, "fsck", "--strict");
             var expected = System.Text.Encoding.UTF8.GetString(await GitCli.RunAsync(other, "show-ref", "--dereference"));
             var actual = System.Text.Encoding.UTF8.GetString(await GitCli.RunAsync(Target, "show-ref", "--dereference"));

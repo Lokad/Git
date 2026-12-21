@@ -2,12 +2,12 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Text;
 using Lokad.Git.Fixtures;
+using static Lokad.Git.Tests.TestCommits;
 
 namespace Lokad.Git.Tests;
 
 public sealed class TransferTests
 {
-    private static readonly GitIdentity Actor = new("Ada", "ada@example.org", DateTimeOffset.FromUnixTimeSeconds(1700001100));
     private const string SshUrl = "builder@host.example:team/it's mine.git";
     private const string HttpsUrl = "https://host.example/team/project.git";
 
@@ -110,13 +110,13 @@ public sealed class TransferTests
         var repo = Repository.Open(local.DirectoryPath);
         repo.SetConfigValues("url", "builder@host.example:", "insteadof", ["corp:"]);
         repo.AddRemote("origin", "corp:team/it's mine.git");
-        await Assert.ThrowsAsync<NotSupportedException>(() => repo.FetchAsync("origin", Actor));
+        await Assert.ThrowsAsync<NotSupportedException>(() => repo.FetchAsync("origin", Ada));
         Assert.Empty(Directory.GetFiles(Path.Combine(local.DirectoryPath, "objects/pack")));
         var server = new Script(remote);
         var session = new Session(new ShortStream(server.All));
         var provider = new Provider(session);
         var settings = new GitTransferOptions { SshTransport = provider };
-        var result = await repo.FetchAsync("origin", Actor, transfer: settings);
+        var result = await repo.FetchAsync("origin", Ada, transfer: settings);
         Assert.Equal(remote.TipId, result.FetchHead?.ToString());
         Assert.Equal(remote.TipId, repo.Resolve("origin/main").ToString());
         Assert.Equal("team/it's mine.git", provider.Request?.Path);
@@ -141,7 +141,7 @@ public sealed class TransferTests
         repo.AddRemote("origin", SshUrl);
         var session = new Session(new MemoryStream(truncate ? [] : new Script(source).All), status);
         var provider = new Provider(session);
-        Task Fetch() => repo.FetchAsync("origin", Actor, transfer: new() { SshTransport = provider });
+        Task Fetch() => repo.FetchAsync("origin", Ada, transfer: new() { SshTransport = provider });
         if (status != 0) Assert.Equal(status, (await Assert.ThrowsAsync<GitSshExitException>(Fetch)).ExitStatus);
         else await Assert.ThrowsAsync<EndOfStreamException>(Fetch);
         Assert.True(session.Disposed);
@@ -158,7 +158,7 @@ public sealed class TransferTests
         using var cancel = new CancellationTokenSource();
         var blocked = new BlockedStream();
         var session = new Session(blocked);
-        var fetch = repo.FetchAsync("origin", Actor, transfer: new() { SshTransport = new Provider(session) },
+        var fetch = repo.FetchAsync("origin", Ada, transfer: new() { SshTransport = new Provider(session) },
             cancellationToken: cancel.Token);
         await blocked.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
         cancel.Cancel();
@@ -182,12 +182,12 @@ public sealed class TransferTests
         var options = new GitTransferOptions { Credentials = secrets, HttpHandler = handler };
         if (reject)
         {
-            await Assert.ThrowsAsync<GitAuthenticationException>(() => repo.FetchAsync("origin", Actor, transfer: options));
+            await Assert.ThrowsAsync<GitAuthenticationException>(() => repo.FetchAsync("origin", Ada, transfer: options));
             Assert.Empty(repo.EnumerateReferences());
         }
         else
         {
-            await repo.FetchAsync("origin", Actor, transfer: options);
+            await repo.FetchAsync("origin", Ada, transfer: options);
             Assert.Equal(source.TipId, repo.Resolve("origin/main").ToString());
         }
         Assert.Equal(challenge ? 1 : 0, secrets.Gets);
@@ -218,7 +218,7 @@ public sealed class TransferTests
         byte[] response = truncate ? [] : status.Finish().ToArray();
         var session = new Session(new ShortStream([.. Advertisement(atomic), .. response]));
         var provider = new Provider(session);
-        Task<GitPushResult> Push() => repo.PushAsync("deploy", [new("refs/heads/main", repo.Resolve("main"))], Actor,
+        Task<GitPushResult> Push() => repo.PushAsync("deploy", [new("refs/heads/main", repo.Resolve("main"))], Ada,
             new() { Atomic = true }, new() { SshTransport = provider });
         if (!atomic)
         {
@@ -250,7 +250,7 @@ public sealed class TransferTests
         using var handler = new SmartPush(drop);
         var secrets = new Credentials();
         var options = new GitTransferOptions { Credentials = secrets, HttpHandler = handler };
-        var result = await repo.PushAsync("publish", [new("refs/heads/main", repo.Resolve("main"))], Actor, transfer: options);
+        var result = await repo.PushAsync("publish", [new("refs/heads/main", repo.Resolve("main"))], Ada, transfer: options);
         Assert.Equal(1, handler.Posts);
         Assert.Equal(1, secrets.Gets);
         Assert.Equal(drop ? 0 : 1, secrets.Stores);
