@@ -93,24 +93,41 @@ public sealed class ReferenceUpdateTests
     }
 
     [Fact]
-    public void MissingHistoryOrABlobPreventsPublicationEvenAfterAWarmRead()
+    public void OnlyFullVerificationWalksHistoryAndTreesDuringRefUpdates()
     {
         using var fixture = new ReaderFixture(false, false);
-        var repo = Repository.Open(fixture.DirectoryPath);
+        var repo = Repository.Open(fixture.DirectoryPath, new() { FullVerification = true });
+        var normal = Repository.Open(fixture.DirectoryPath);
         var tip = Id(fixture.TipId);
         void Publish() => repo.UpdateReferences([new(Topic, null, tip)], Actor, "connect");
         Assert.Equal(3, repo.WalkHistory(tip.Id!.Value).Count());
         Assert.Equal("Documentation\nSecond edition.\n", repo.ReadText(tip.Id.Value, new GitPath(ReaderFixture.FilePath)));
         void Delete(string id) => File.Delete(Path.Combine(repo.CommonDirectory, "objects", id[..2], id[2..]));
         Delete(fixture.FirstCommitId);
+        normal.CreateBranch("partial", tip.Id!.Value, Actor);
+        Assert.Equal(tip, normal.FindReference("refs/heads/partial")!.Value);
         Assert.Equal(fixture.FirstCommitId, Assert.Throws<GitObjectNotFoundException>(Publish).Id.ToString());
         File.WriteAllText(Path.Combine(repo.CommonDirectory, "shallow"), fixture.TaggedCommitId + "\n");
         Delete(fixture.BlobId);
+        normal.CreateTag("snapshot", tip.Id.Value, Actor);
         Assert.Equal(fixture.BlobId, Assert.Throws<GitObjectNotFoundException>(Publish).Id.ToString());
         Assert.Null(repo.FindReference(Topic));
         repo.WriteObject(GitObjectKind.Blob, ReaderFixture.FileContent);
         Publish();
         Assert.Equal(tip, repo.FindReference(Topic)!.Value);
+    }
+
+    [Fact]
+    public void ATagMustStillResolveToAnExistingTarget()
+    {
+        using var fixture = new ReaderFixture(false, false);
+        var repo = Repository.Open(fixture.DirectoryPath);
+        var id = fixture.TaggedCommitId;
+        File.Delete(Path.Combine(repo.CommonDirectory, "objects", id[..2], id[2..]));
+        var error = Assert.Throws<GitObjectNotFoundException>(() =>
+            repo.CreateTag("copy", ObjectId.Parse(fixture.TagId), Actor));
+        Assert.Equal(id, error.Id.ToString());
+        Assert.Null(repo.FindReference("refs/tags/copy"));
     }
 
     [Fact]

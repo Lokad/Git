@@ -62,6 +62,18 @@ public sealed class PushTests : IDisposable
     }
 
     [Fact]
+    public void ReceiverRechecksExistingObjectsAfterPackPublication()
+    {
+        var (repo, remote, _, next, _) = Setup();
+        var id = remote.WriteObject(GitObjectKind.Blob, "one"u8).ToString();
+        var error = Assert.Throws<GitObjectNotFoundException>(() =>
+            repo.PushLocal(remote.GitDirectory, [new(Main, next)], Actor, true, default,
+                () => File.Delete(At($"remote/objects/{id[..2]}/{id[2..]}"))));
+        Assert.Equal(id, error.Id.ToString());
+        Assert.Null(remote.FindReference(Main));
+    }
+
+    [Fact]
     public void ConcurrentPublicationInvalidatesLeaseUnderLock()
     {
         var (repo, remote, first, next, tag) = Setup();

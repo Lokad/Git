@@ -83,7 +83,8 @@ public sealed partial class Repository
 
         if (input.Branch == null)
             changes.Add(new("HEAD", clone.FindReference("HEAD")!.Value, new(selected!.Value)));
-        clone._refs.Update(clone, changes, null, "", cancellationToken);
+        clone._refs.Update(clone, changes, null, "", cancellationToken,
+            boundaries: clone._refs.ReadShallow(cancellationToken));
         if (!bare && selected is { } tip) WorktreeWriter.Populate(clone, tip, cancellationToken);
         return stage.Publish(cancellationToken);
     }

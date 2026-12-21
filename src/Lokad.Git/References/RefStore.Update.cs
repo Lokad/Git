@@ -7,10 +7,11 @@ internal sealed partial class RefStore
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
 
     internal void Update(Repository repo, IReadOnlyList<GitReferenceUpdate> changes, GitIdentity? actor,
-        string message, CancellationToken token, Action<ReferenceWriteStep, string>? before = null)
+        string message, CancellationToken token, Action<ReferenceWriteStep, string>? before = null,
+        IReadOnlySet<ObjectId>? boundaries = null)
     {
         using var transaction = new ReferenceFiles(before);
-        StageUpdates(transaction, repo, changes, actor, message, token);
+        StageUpdates(transaction, repo, changes, actor, message, token, boundaries);
         transaction.Publish(token);
     }
 
@@ -77,8 +78,11 @@ internal sealed partial class RefStore
             if (oldHead != newHead) logs.Add("HEAD", (oldHead, newHead));
         }
 
+        // Transfers supply the published shallow boundaries. Local ref edits
+        // only need their direct targets unless a full check was requested.
+        if (_layout.FullVerification) boundaries ??= ReadShallow(token);
         var targets = repo.VisitObjects(logs.Values.Where(v => v.New.HasValue).Select(v => v.New!.Value),
-            boundaries ?? ReadShallow(token), null, token);
+            boundaries, null, token);
         foreach (var (name, value) in logs)
         {
             token.ThrowIfCancellationRequested();

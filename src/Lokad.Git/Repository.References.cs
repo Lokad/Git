@@ -5,8 +5,9 @@ public sealed partial class Repository
     /// <summary>Checks all expected values under lock and publishes the batch with Git reflogs.
     /// A null expected value requires absence. A null replacement deletes the named ref.
     /// Cancellation is honored until publication starts.</summary>
-    /// <remarks>While holding the locks, the batch verifies all objects reachable from the
-    /// new targets, including blobs in older revisions. History stops at shallow boundaries.
+    /// <remarks>The batch verifies the new targets and follows annotated tags.
+    /// With <see cref="RepositoryOptions.FullVerification"/> it also verifies all
+    /// reachable objects under lock, stopping history at shallow boundaries.
     /// Each file changes by rename. Concurrent readers can observe different files
     /// at different stages. A failed publication attempts to restore every changed file.</remarks>
     public void UpdateReferences(IReadOnlyList<GitReferenceUpdate> updates, GitIdentity committer,
@@ -24,8 +25,9 @@ public sealed partial class Repository
     // Validate the reachable object graph from current storage. A cached
     // decoded commit must not hide a missing tree, parent or blob. Gitlinks
     // belong to a different object store. Shallow commits still need trees.
+    // A null boundary set checks only ref targets and their tag chains.
     internal Dictionary<ObjectId, GitObjectKind> VisitObjects(IEnumerable<ObjectId> roots,
-        IReadOnlySet<ObjectId> shallow, Action<GitObject>? visit, CancellationToken token,
+        IReadOnlySet<ObjectId>? shallow, Action<GitObject>? visit, CancellationToken token,
         Dictionary<ObjectId, GitObjectKind>? visited = null, PackStore? quarantine = null)
     {
         var kinds = visited ?? new Dictionary<ObjectId, GitObjectKind>(ObjectId.DigestComparer.Instance);
@@ -49,11 +51,12 @@ public sealed partial class Repository
                 {
                     case GitObjectKind.Commit:
                         var commit = new GitCommit(item.Id, Metadata(obj, kind, token));
+                        if (shallow == null) break;
                         if (!shallow.Contains(item.Id))
                             foreach (var parent in commit.Parents) pending.Push((parent, GitObjectKind.Commit));
                         pending.Push((commit.TreeId, GitObjectKind.Tree));
                         break;
-                    case GitObjectKind.Tree:
+                    case GitObjectKind.Tree when shallow != null:
                         var tree = new GitTree(new TreeData(Metadata(obj, kind, token)), Format);
                         while (tree.Next(token) is { } entry)
                             if (entry.Mode != GitFileMode.GitLink) pending.Push((entry.Id, entry.Kind));

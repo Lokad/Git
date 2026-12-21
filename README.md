@@ -287,10 +287,14 @@ repo.UpdateReferences([
 ], actor, "publish build");
 ```
 
-The batch locks refs and checks expected values. While holding the locks,
-it verifies every object reachable from the new targets, including blobs
-in older revisions. Even one branch update can read the entire history
-back to any shallow boundaries.
+The batch locks refs, checks expected values and verifies the new targets,
+following annotated tags. By default, a branch update can succeed even
+when an older revision is incomplete. `Commit` also verifies the new tree
+and its files.
+
+With `FullVerification`, updates check every reachable object under lock,
+including historical blobs, up to shallow boundaries. Clone, fetch and
+local push receivers always check connectivity before publishing refs.
 
 `GitLockException` means a lock is busy. `GitReferenceConflictException`
 means a precondition failed. Cancellation stops at the first publication.

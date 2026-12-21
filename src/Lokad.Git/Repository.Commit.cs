@@ -165,8 +165,7 @@ public sealed partial class Repository
             entries = repo.StageFiles(entries, null, null, false, true, cancellationToken);
             transaction.Stage(IndexPath, s => WorktreeIndex.Write(s, Format, entries, cancellationToken, version), cancellationToken);
         }
-        // The index is already sorted and resolved. StageUpdates checks
-        // the entire tree under the ref locks before publishing the commit.
+        // The index is already sorted and resolved.
         var tree = repo.BuildTree(entries.Select(e => e.File).ToArray(), cancellationToken);
         IReadOnlyList<ObjectId> parents = previous == null ? [] : options.Amend ? previous.Parents : [previous.Id];
         if (!options.AllowEmpty && (parents.Count == 0 && entries.Length == 0 ||
@@ -175,8 +174,11 @@ public sealed partial class Repository
         var commit = repo.WriteCommit(tree, parents, author, committer, message, options.EncodingName, cancellationToken);
         string action = options.Amend ? "commit (amend)" : previous == null ? "commit (initial)" : "commit";
         string subject = repo.ReadCommit(commit, cancellationToken).Subject.Replace('\r', ' ');
+        // Check the entire new snapshot under lock. Stop at this commit
+        // unless the caller also requested verification of its history.
         repo._refs.StageUpdates(transaction, repo, HeadUpdates(head, commit), committer,
-            $"{action}: {subject}", cancellationToken);
+            $"{action}: {subject}", cancellationToken,
+            boundaries: _layout.FullVerification ? null : new HashSet<ObjectId> { commit });
         transaction.Publish(cancellationToken);
         return commit;
     }

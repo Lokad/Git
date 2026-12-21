@@ -90,7 +90,7 @@ public sealed partial class Repository
                     if (group.Any(r => r.Name == head.SymbolicTarget)) throw new GitReferenceConflictException("HEAD");
                     changes.Add(new("HEAD", head.Value, head.Value));
                 }
-                repo._refs.StageUpdates(transaction, repo, changes, actor, "push", token);
+                repo._refs.StageUpdates(transaction, repo, changes, actor, "push", token, repo._refs.ReadShallow(token));
                 transaction.Publish(token);
                 foreach (var result in group) batch.Accept(result.Name);
             }

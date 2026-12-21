@@ -1,6 +1,6 @@
 namespace Lokad.Git;
 
-/// <summary>Controls repository discovery and reads.</summary>
+/// <summary>Controls repository discovery, reads and reference verification.</summary>
 public sealed class RepositoryOptions
 {
     /// <summary>
@@ -18,7 +18,9 @@ public sealed class RepositoryOptions
     /// every pack scan, including known misses in unchanged directories.
     /// Full verification rejects filesystem links in parent directories
     /// of loose refs. Default lookups follow those links, which can lead
-    /// outside the repository.
+    /// outside the repository. Local ref updates verify the full reachable
+    /// history under lock when enabled. By default they verify the new
+    /// targets and tag chains. Commit also verifies the new snapshot.
     /// </summary>
     public bool FullVerification { get; init; }
 

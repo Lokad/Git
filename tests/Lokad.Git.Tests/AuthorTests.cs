@@ -90,6 +90,25 @@ public sealed class AuthorTests : IDisposable
     }
 
     [Fact]
+    public void OnlyFullVerificationRequiresBlobsFromPreviousSnapshots()
+    {
+        var repo = Repository.Init(Root);
+        Put("file", "old");
+        repo.StageAll();
+        var first = repo.Commit(Author, Actor, "first"u8);
+        var id = Assert.Single(repo.ReadIndex()).File.Id.ToString();
+        Put("file", "new");
+        repo.StageAll();
+        File.Delete(At($".git/objects/{id[..2]}/{id[2..]}"));
+        var full = Repository.Open(Root, new() { FullVerification = true });
+        var error = Assert.Throws<GitObjectNotFoundException>(() => full.Commit(Author, Actor, "next"u8));
+        Assert.Equal(id, error.Id.ToString());
+        Assert.Equal(first, repo.Resolve("HEAD"));
+        var next = repo.Commit(Author, Actor, "next"u8);
+        Assert.Equal("new", repo.ReadText(next, new GitPath("file")));
+    }
+
+    [Fact]
     public void TreeOrderingPreservesRawBytesAndRejectsDirectoryOverlap()
     {
         var repo = Repository.Init(Root, new() { Bare = true });
