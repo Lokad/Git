@@ -74,6 +74,25 @@ public sealed class AuthorTests : IDisposable
     }
 
     [Fact]
+    public void MissingStagedBlobPreventsStandaloneTreeAndCommitPublication()
+    {
+        var repo = Repository.Init(Root);
+        Put("file", "staged");
+        repo.StageAll();
+        var entry = Assert.Single(repo.ReadIndex()).File;
+        var tree = repo.WriteIndexTree();
+        var id = entry.Id.ToString();
+        File.Delete(At($".git/objects/{id[..2]}/{id[2..]}"));
+        Assert.Throws<GitObjectNotFoundException>(() => repo.WriteTree([entry]));
+        Assert.Throws<GitObjectNotFoundException>(() => repo.WriteIndexTree());
+        Assert.Throws<GitObjectNotFoundException>(() => repo.Commit(Author, Actor, "missing"u8));
+        Assert.Null(repo.FindReference("HEAD")?.Id);
+        Assert.Equal(entry, Assert.Single(repo.ReadIndex()).File);
+        Assert.Equal(entry.Id, repo.WriteObject(GitObjectKind.Blob, "staged"u8));
+        Assert.Equal(tree, repo.WriteIndexTree());
+    }
+
+    [Fact]
     public void TreeOrderingPreservesRawBytesAndRejectsDirectoryOverlap()
     {
         var repo = Repository.Init(Root, new() { Bare = true });

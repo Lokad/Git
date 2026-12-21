@@ -24,11 +24,20 @@ public sealed partial class Repository
     {
         ArgumentNullException.ThrowIfNull(files);
         cancellationToken.ThrowIfCancellationRequested();
-        var ordered = files.OrderBy(f => f.Path).ToArray();
-        int i = 0;
-        var root = DirectoryTree(default, 0);
+        return WriteVerifiedTree(files.OrderBy(f => f.Path).ToArray(), cancellationToken);
+    }
+
+    private ObjectId WriteVerifiedTree(GitTreeEntry[] ordered, CancellationToken cancellationToken)
+    {
+        var root = BuildTree(ordered, cancellationToken);
         VisitObjects([root], new HashSet<ObjectId>(), null, cancellationToken);
         return root;
+    }
+
+    private ObjectId BuildTree(GitTreeEntry[] files, CancellationToken cancellationToken)
+    {
+        int i = 0;
+        return DirectoryTree(default, 0);
 
         // A path-sorted index already places a directory at its Git tree
         // sort position, including the implied '/' after its basename.
@@ -38,10 +47,10 @@ public sealed partial class Repository
             using var body = new MemoryStream();
             Span<byte> id = stackalloc byte[Format.ByteLength()];
             var names = new HashSet<GitPath>();
-            while (i < ordered.Length && ordered[i].Path.Bytes.StartsWith(prefix))
+            while (i < files.Length && files[i].Path.Bytes.StartsWith(prefix))
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                var file = ordered[i];
+                var file = files[i];
                 var rest = file.Path.Bytes[prefix.Length..];
                 int slash = rest.IndexOf((byte)'/');
                 var name = slash < 0 ? file.Path.FileName : new GitPath(rest[..slash]);
@@ -89,7 +98,7 @@ public sealed partial class Repository
     private ObjectId IndexTree(IReadOnlyList<GitIndexEntry> entries, CancellationToken token)
     {
         if (entries.Any(e => e.Stage != 0)) throw new InvalidOperationException("The index contains unresolved conflicts.");
-        return WriteTree(entries.Select(e => e.File).ToArray(), token);
+        return WriteVerifiedTree(entries.Select(e => e.File).ToArray(), token);
     }
 
     /// <summary>Writes a commit from an explicit tree and ordered parents without moving a ref.
@@ -156,7 +165,9 @@ public sealed partial class Repository
             entries = repo.StageFiles(entries, null, null, false, true, cancellationToken);
             transaction.Stage(IndexPath, s => WorktreeIndex.Write(s, Format, entries, cancellationToken, version), cancellationToken);
         }
-        var tree = repo.IndexTree(entries, cancellationToken);
+        // The index is already sorted and resolved. StageUpdates checks
+        // the entire tree under the ref locks before publishing the commit.
+        var tree = repo.BuildTree(entries.Select(e => e.File).ToArray(), cancellationToken);
         IReadOnlyList<ObjectId> parents = previous == null ? [] : options.Amend ? previous.Parents : [previous.Id];
         if (!options.AllowEmpty && (parents.Count == 0 && entries.Length == 0 ||
             parents.Count == 1 && repo.ReadCommit(parents[0], cancellationToken).TreeId == tree))
