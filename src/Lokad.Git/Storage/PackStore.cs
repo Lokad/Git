@@ -183,7 +183,6 @@ internal sealed partial class PackStore(string objectsDirectory, GitObjectFormat
     {
         private Probe? _probe;
         private IEnumerator<(PackIndex Index, PackReader Pack, long Offset)>? _active;
-        private PackReader? _alternate;
         internal PackIndex? ActiveIndex => _active?.Current.Index;
         private Dictionary<ObjectId, (byte[] Bytes, int Depth)>? _bases;
         private int _baseCost;
@@ -246,7 +245,6 @@ internal sealed partial class PackStore(string objectsDirectory, GitObjectFormat
                 }
                 else
                 {
-                    pack = pack.WindowFor(offset, ref _alternate);
                     pack.SeekCommit(offset, end);
                     int first = ReadByte(pack);
                     if (((first >> 4) & 7) != (int)GitObjectKind.Commit) return false;
@@ -342,8 +340,6 @@ internal sealed partial class PackStore(string objectsDirectory, GitObjectFormat
         {
             _probe?.Dispose();
             _probe = null;
-            _alternate?.Dispose();
-            _alternate = null;
             _active?.Dispose();
             _active = null;
             _bases = null;

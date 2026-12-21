@@ -92,9 +92,9 @@ Both modes verify the objects they read.
 `Repository` holds no open handles between operations. A history, tag or
 tree traversal can hold a pack open until its enumerator is disposed.
 While that pack is open, the traversal can reuse small, verified commit
-delta bases within an estimated 1 MiB budget. A two-dot range uses up
-to two 16 KiB read windows. Each can grow to 128 KiB for sequential
-reads or hold a whole pack of up to 4 MiB for scattered reads.
+delta bases within an estimated 1 MiB budget. A two-dot range uses a 16 KiB
+read window that can grow to 128 KiB for sequential reads or hold a
+whole pack of up to 4 MiB for scattered reads.
 Short ranges can also rent up to 4 MiB to read pack index columns
 together. The walk returns the buffers when it closes the pack.
 The repository caches up to 256 MiB of pack indexes, favoring indexes

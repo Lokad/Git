@@ -67,19 +67,6 @@ internal sealed class PackReader : Stream
             Fill((int)length, exact: true);
     }
 
-    // Interleaved branches can alternate between two distant regions.
-    // Both windows borrow the same open handle from the traversal.
-    internal PackReader WindowFor(long position, ref PackReader? alternate)
-    {
-        if (_file is null || Nearby(position)) return this;
-        if (alternate is null) return alternate = new PackReader(_file, Length);
-        if (alternate.Nearby(position)) return alternate;
-        // A jump outside both regions breaks both runs of nearby reads.
-        // The primary window resets its own counter in Fill.
-        alternate._nearbyReads = 0;
-        return this;
-    }
-
     private bool Nearby(long position) =>
         position >= _start - 4096 && position - _start <= _count + 4096;
 

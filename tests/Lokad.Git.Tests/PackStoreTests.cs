@@ -456,44 +456,6 @@ public sealed class PackStoreTests : IDisposable
         Verify(store, ObjectId.Parse(rows[^1].Id), final);
     }
 
-    [Fact]
-    public void InterleavedCommitWindowsHaveIndependentPositionsOnOneHandle()
-    {
-        var bytes = new byte[100000];
-        new Random(231).NextBytes(bytes);
-        string path = Path.Combine(_objects.FullName, "branches.pack");
-        File.WriteAllBytes(path, bytes);
-        using var file = File.OpenHandle(path);
-        using var primary = new PackReader(file, bytes.Length);
-        using var snapshot = new PackReader(bytes);
-        PackReader? other = null;
-        primary.SeekCommit(5000, 5100);
-        Assert.Same(snapshot, snapshot.WindowFor(85000, ref other));
-        Assert.Same(primary, primary.WindowFor(5100, ref other));
-        Assert.Null(other);
-        using (var second = primary.WindowFor(85000, ref other))
-        {
-            Assert.NotSame(primary, second);
-            Assert.Same(other, second);
-            second.SeekCommit(85000, 85100);
-            for (int i = 1; i <= 120; i++)
-            {
-                int a = 5000 + i * 320, b = 85000 - i * 140;
-                var forward = primary.WindowFor(a, ref other);
-                var backward = primary.WindowFor(b, ref other);
-                Assert.Same(primary, forward);
-                Assert.Same(second, backward);
-                forward.SeekCommit(a, a + 320);
-                backward.SeekCommit(b, b + 140);
-                Assert.True(forward.Peek(320).SequenceEqual(bytes.AsSpan(a, 320)));
-                Assert.True(backward.Peek(140).SequenceEqual(bytes.AsSpan(b, 140)));
-            }
-        }
-        Assert.False(file.IsClosed);
-        primary.SeekCommit(99000, bytes.Length);
-        Assert.True(primary.Peek(1000).SequenceEqual(bytes.AsSpan(99000)));
-    }
-
     [Theory]
     [InlineData(-1, false)]
     [InlineData(1, false)]
@@ -535,33 +497,6 @@ public sealed class PackStoreTests : IDisposable
         reader.SeekCommit(nextStart, nextStart + 300);
         Assert.True(reader.BufferedEntry(nextStart, nextStart + 300).SequenceEqual(bytes.AsSpan(nextStart, 300)));
         Assert.True(reader.BufferedEntry(100000, 100300).IsEmpty);
-    }
-
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void AlternateWindowGrowsOnlyWhileBothBranchesStayNearby(bool jump)
-    {
-        var bytes = new byte[1024 * 1024];
-        string path = Path.Combine(_objects.FullName, "branches.pack");
-        File.WriteAllBytes(path, bytes);
-        using var file = File.OpenHandle(path);
-        using var primary = new PackReader(file, bytes.Length);
-        PackReader? other = null;
-        int a = 50000, b = 600000;
-        primary.SeekCommit(a, a + 300);
-        using var second = primary.WindowFor(b, ref other);
-        second.SeekCommit(b, b + 300);
-        for (int i = 1; i <= 8; i++)
-        {
-            a = jump ? 50000 + 200000 * (i % 2) : a + 300;
-            b += i == 1 ? 300 : 16384;
-            Assert.Same(primary, primary.WindowFor(a, ref other));
-            primary.SeekCommit(a, a + 300);
-            Assert.Same(second, primary.WindowFor(b, ref other));
-            second.SeekCommit(b, b + 300);
-        }
-        Assert.Equal(jump, second.BufferedEntry(b + 65536, b + 65836).IsEmpty);
     }
 
     [Theory]
