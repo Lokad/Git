@@ -1,14 +1,17 @@
-# Compare the reader with libgit2
+# Compare Lokad.Git with libgit2
 
-This optional Linux benchmark calls libgit2 directly in C. Only the benchmark
-executables load the adapter, with `--compare-libgit2` or the separate
-[release replay](../Lokad.Git.Workloads/README.md#paired-release-report-on-linux). Both sides
-use the same deterministic bare SHA-1 repositories. The normal smoke test
-and BenchmarkDotNet jobs need no C compiler or native Git installation.
+This optional Linux runner calls the libgit2 C API on the same disposable
+bare SHA-1 repositories as Lokad.Git. The library and BenchmarkDotNet
+jobs use no native adapter. See the [current measurements](../../docs/libgit2-performance.md)
+or run the [moving release report](../Lokad.Git.Workloads/README.md#paired-release-report-on-linux).
 
-From the repository root, set `LIBGIT2_SOURCE` to an independent checkout of
-libgit2 v1.9.7. Install GCC, CMake, zlib development headers and the .NET
-11 SDK. Use the stable API and default collision-detecting SHA-1 provider.
+## Build and check the adapter
+
+Start a fresh Bash session in the repository root. Set `LIBGIT2_SOURCE`
+to an independent libgit2 v1.9.7 checkout. Install GCC, CMake, zlib
+development headers and the .NET 11 SDK. Keep libgit2's default SHA-1
+provider. Choose an idle CPU from the allowed affinity set with `CPU`
+(default 2). Use a quiet host and leave the filesystem cache warm.
 
 ```sh
 set -eu
@@ -19,6 +22,7 @@ dotnet restore Lokad.Git.slnx --locked-mode
 dotnet build "$bench" -c Release --no-restore
 cmake -S "$LIBGIT2_SOURCE" -B "$work/build" -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_INSTALL_PREFIX="$work/prefix" -DCMAKE_INSTALL_LIBDIR=lib \
+  -DCMAKE_INSTALL_RPATH_USE_LINK_PATH=ON \
   -DBUILD_TESTS=OFF -DBUILD_CLI=OFF -DUSE_SSH=OFF -DUSE_HTTPS=OFF \
   -DREGEX_BACKEND=regcomp -DUSE_NTLMCLIENT=OFF
 cmake --build "$work/build" --parallel
@@ -30,161 +34,98 @@ cc -O3 -std=c11 -Wall -Wextra -Werror -fPIC -shared \
 export HOME="$work/home" XDG_CONFIG_HOME="$work/home" TMPDIR="$work/tmp"
 export GIT_CONFIG_NOSYSTEM=1 DOTNET_EnableDiagnostics=0 DOTNET_TieredCompilation=0
 export DOTNET_gcServer=0 DOTNET_gcConcurrent=0
-compare() {
+compare_readers() {
   taskset -c "${CPU:-2}" dotnet "$bin/Lokad.Git.Benchmarks.dll" --compare-libgit2 "$@"
 }
-compare --smoke
-compare > "$work/pairs.csv"
+compare_readers --smoke
 ```
 
-Choose an idle CPU in the allowed affinity set. Keep temporary files on the
-filesystem under test. Leave the OS page cache warm. Run alone on the host.
-
-Use `--full-verification` to measure Lokad.Git with
-`RepositoryOptions.FullVerification` enabled. This checks older excluded
-ancestors during fresh ranges, validates whole pack indexes and compares
-the entire packed reference table before reuse, including short names
-and pairs. The native call stays the same. Keep these results
-separate from the default runs.
-
-- **Fresh** opens a repository for every operation, including native cleanup.
-  **Warm** reuses one repository per reader for that case. No process startup,
-  fixture generation, console output or destination buffer allocation is timed.
-- The adapter loops in C so there is one interop call per batch. For each
-  reader, calibrate independently to about 120 ms per batch, warm up three
-  batches and time 11 pairs, alternating which reader goes first.
-- Each fixture runs its existing result checks. Before calibration, compare
-  the two outputs byte for byte. Check the last result of every batch against
-  the same bytes outside the timed interval. Both readers write to the same
-  preallocated destination.
-- The CSV has comment lines starting with `#`. Times and managed thread
-  allocations are per operation. The ratio is Lokad.Git time divided by libgit2
-  time within a pair. Summarize the times, allocation and ratio independently
-  by their medians per case. A ratio above 1 means Lokad.Git took longer.
-
-| Query | Matched output |
-| --- | --- |
-| Open | Bare flag |
-| Commit | Commit ID, root tree ID and NUL-terminated raw message |
-| Find | Blob ID at the selected path |
-| Diff | Changed paths in Git order with NUL separators, without rename detection |
-| Walk | First-parent commit IDs in order, loading each commit through the object API |
-| Blob | Entire blob copied to the destination |
-| Release, ReleasePair | Commit data for the peeled v1 and main, tip file bytes, changed paths and first-parent IDs |
-
-Both release variants resolve the same two short names on every operation.
-`Release` uses separate `ResolveCommit` and `ReadCommit` calls for each.
-`ReleasePair` uses `ReadCommitPair` to share reference checks within the
-operation. Both call the same C function and require byte-identical output.
-
-The comparison includes each implementation's default verification and
-caching behavior. Lokad.Git verifies object hashes and returns seekable snapshots.
-libgit2 exposes a contiguous blob buffer. The benchmark measures the total
-time to deliver the bytes. It does not measure native allocation or isolate
-the cost of hashing and temporary I/O.
+Keep the same shell for the commands below. Temporary files, isolated
+configuration and reports live under `tmp/libgit2/`.
 
 ## Select and check cases
 
-Use `--suite baseline` (the default) for 28 loose and packed repository
-operations including release inspection, walks, trees and blobs.
-`--suite all` lists 92 cases. Filter by the job you care about. Each row
-should distinguish a public operation, a storage layout, a scale or a
-reader lifetime that can change a decision. A count of wins gives the
-same weight to a rare stress case and to a frequent request.
+Use `--suite all --list` to list all 92 cases. Listing needs neither Git
+nor the adapter. Filter by case-sensitive name or comma-separated patterns.
+Use the same selection for the manifest, smoke check and both runs.
 
-The `refs` suite compares open, branch lookup and paired endpoints at
-10 and 10,000 names. The larger fixture also covers short and qualified
-tags, peeling, a loose override, a miss and independent endpoint reads.
-Lookups return a presence byte and the direct ID on success. Resolution
-returns the peeled commit ID. Endpoint reads return both commit records.
-Nested tag and remote names exercise real namespace lookups. A 242-byte
-tag suffix with 64 existing parent directories measures the cost of
-checking every ancestor for links. Treat it as a stress case.
+```sh
+selection=(--suite all --filter 'packed-ReleasePair-*,refs10000-EndpointPair-*')
+compare_readers "${selection[@]}" --list > "$work/selected.txt"
+compare_readers "${selection[@]}" --smoke
+compare_readers "${selection[@]}" > "$work/pairs.csv"
+compare_readers "${selection[@]}" --reverse > "$work/repeat.csv"
+python3 benchmarks/libgit2/summarize.py --gaps "$work/selected.txt" "$work/pairs.csv" "$work/repeat.csv"
+```
 
-The `repack` suite requires an installed Git. It copies the generated history
-into three disposable repositories, then runs `git repack -adfF` with one
-thread. The level 1 and default-compression controls disable delta search.
-The third uses default compression and delta search. Setup checks the full
-object set, `git fsck --strict`, the ordered walk and the observed DEFLATE
-block types. The level 1 compressor can select different encodings on
-different systems. Use the same prepared packs for both runs.
+Choose cases that match your application. A win count gives a rare
+stress case and a frequent request equal weight.
 
-The other three `repack` cases (`--filter 'compression-*'`) return the
-last 100 commits of a 10,000-commit merge graph on fresh readers.
-The `level1` and `default` layouts disable delta search and accept the
-[managed runner's prepared packs](../Lokad.Git.Workloads/README.md)
-via `LOKAD_GIT_RANGE_PACKS`. The `standard` layout runs Git's default
-compression and delta search locally. Check the printed pack names and
-block counts across runs. Setup compares the ordered IDs with Git.
+| Suite | Coverage |
+| --- | --- |
+| `baseline` (default) | 28 loose and packed reads including opens, release reports, history, file lookup, diffs and streamed blobs. |
+| `refs` | Open, look up branches and read commit pairs with 10 and 10,000 names. The larger fixture adds tag peeling, overrides, misses and nested names. The 64-directory tag stresses link checks. |
+| `repack` | Git-generated compression and delta layouts for first-parent walks and short ranges. Requires Git. |
+| `graph` | First 100 or all commits, topological order and two-dot ranges. Compare linear and merged histories, 1,000 to 100,000 commits, reordered objects and a long fork in one or two packs. |
+| `trees` | First and last hits, a miss, 3,000 shuffled paths and equal, scattered or fully replaced trees of 10,000 files. |
+| `storage` | Copy 64 shuffled 2 KiB blobs across 1, 8 or 64 packs. Check an absent ID separately. |
+| `blobs` | Verified reads of text and high-entropy data from 64 KiB to 64 MiB. Delta cases include a single offset delta, mixed chains up to depth 50 and versions that spill to disk. |
+
+## Keep Git repacks reproducible
+
+Use the same pack bytes for both runs. Export the three walk layouts
+to a new directory before running a selection that includes `git-*`.
 
 ```sh
 dotnet "$bin/Lokad.Git.Benchmarks.dll" --prepare-packs "$work/packs"
 export LOKAD_GIT_BENCH_PACKS="$work/packs"
-compare --suite all --list > "$work/selected.txt"
-compare --suite all --smoke
-compare --suite all > "$work/all.csv"
-compare --suite all --reverse > "$work/repeat.csv"
-python3 benchmarks/libgit2/summarize.py --gaps "$work/selected.txt" "$work/all.csv" "$work/repeat.csv"
 ```
 
-Choose an empty export directory. Without `LOKAD_GIT_BENCH_PACKS`, repacking
-takes place during setup. Use `--filter 'git-*,history-Walk-fresh'` with
-`--suite all` for the four walk layouts. Apply the same case-sensitive
-patterns to `--list` and the timed run. Listing needs neither Git nor the
-adapter. The summary rejects missing, duplicate, unexpected, unverified
-or incomplete cases. It reports medians and the middle nine paired ratios.
+Without that variable the runner repacks during setup. It checks the
+object set, `git fsck --strict`, walk order and DEFLATE block types.
+Level 1 and default compression with delta search disabled serve as
+controls for the default Git repack. Compression output depends on Git
+and zlib versions.
 
-For all rows in a single run, use
+The three `compression-*` cases return 100 commits from a 10,000-commit
+merge history. The controls can reuse [prepared range packs](../Lokad.Git.Workloads/README.md#reuse-git-generated-packs)
+through `LOKAD_GIT_RANGE_PACKS`. The standard layout runs Git locally.
+Compare the reported pack names and block counts across runs.
+
+## Interpret the results
+
+**Fresh** includes repository open and native cleanup. **Warm** reuses
+one repository per reader for that case. Setup, process startup, output
+buffers and reporting are outside the timer. The adapter loops in C
+with one interop call per batch.
+
+The runner checks byte equality before calibration and checks the final
+result of each batch. Each reader calibrates to roughly 120 ms per batch.
+After three warmups it measures 11 pairs, alternating which reader starts.
+`--reverse` reverses the order of cases. The CSV reports time and managed
+thread allocations per operation. A series of reads counts as one operation.
+
+| Query | Compared output |
+| --- | --- |
+| Open, Commit, Find | Bare flag, commit ID with tree ID and raw message, or blob ID at the path |
+| Reference, Resolve | Presence and direct ID, or peeled commit ID |
+| Endpoints, EndpointPair | Both commit records, resolved separately or with `ReadCommitPair` |
+| Release, ReleasePair | Both commits plus tip file bytes, changed paths and first-parent IDs |
+| Walk, History, Range | Ordered IDs. Walk loads first parents via object APIs. History and Range compare decoded managed commits with native revwalk IDs. |
+| Diff, FullDiff | Git-ordered paths without rename detection. FullDiff also includes both modes and IDs. |
+| Blob, RawSeries | All bytes copied to the destination. Native allocations are unmeasured. |
+
+Each reader uses its own default caching and verification. Keep runs with
+`--full-verification` separate. That flag changes only [Lokad.Git’s checks](../../README.md#verification-and-freshness).
+
+For one run, use
 
 ```sh
-python3 benchmarks/libgit2/summarize.py "$work/selected.txt" "$work/all.csv" > "$work/all-summary.csv"
+python3 benchmarks/libgit2/summarize.py "$work/selected.txt" "$work/pairs.csv" > "$work/summary.csv"
 ```
 
-The `--gaps` report validates both files, counts cases within
-1.10 in both runs and shows the five largest remaining ratios plus
-every split decision. The geometric mean orders the rows. Each run
-must meet the limit independently. Keep the full CSVs for review.
-
-## Scaling cases
-
-The generator uses seed 1729. Each series is **one operation** and writes
-the entire ordered sequence into a preallocated destination. The same
-sequence repeats during calibration and measurement. Native failure codes
-and managed exception types must match the requested missing-object and
-missing-path outcomes. A successful empty diff has zero output bytes.
-
-- `graph` compares `WalkHistory` and `WalkRange` with libgit2's revwalk on
-  10,000 commits. There are linear histories and histories with a merge
-  every ten commits. Both use distinct increasing dates, varied messages
-  and a different tree per commit. Compare the first 100, a full walk
-  (200,000 output bytes), the last 100 by two-dot range and a topological
-  walk with time as the tiebreaker. Lokad.Git returns decoded commits while
-  revwalk yields IDs. Keep this separate from the object API `Walk`.
-  Use `--suite graph --filter 'merge*-Range-fresh'` for the same 100-result
-  range on 1,000, 10,000 and 100,000 commits. Each commit adds a tree
-  and a blob. Use `--suite graph --filter 'order-*'` to compare newest-first
-  with shuffled objects at 10,000 commits and a long fork in one or two packs.
-  The range excludes the merge of the two branches. Each request opens
-  a fresh reader and returns the same 100 IDs for its graph.
-- `trees` checks first and last reads from fresh opens, a warm
-  miss and 3,000 shuffled distinct paths among 10,000 files. This exceeds
-  the reader's 2,048-entry path limit. Compare an equal root with 100
-  scattered changes alternating between content and executable bits.
-  `replace10000` changes every entry. Its 12,500 changes include new
-  content, mode changes, regular files becoming symbolic links and
-  separate deletions and additions. Compare each side's mode, raw ID
-  and NUL-terminated path in order. A zero mode denotes an absent side.
-- `storage` splits the same 512 high-entropy 2 KiB blobs over 1, 8 or
-  64 packs. Read 64 shuffled objects with `ReadObject` and `git_odb_read`,
-  copying all 128 KiB. A separate query requests an absent ID. The
-  implementations differ in raw object caching and verification.
-- `blobs` uses verified raw reads of source-like text and seeded
-  high-entropy bytes from 64 KiB to 64 MiB. It includes a loose and packed
-  pair at 2 MiB. A single OFS delta changes one byte. Mixed OFS/REF
-  chains of depth 8, 32 and 50 include edits, inserts and deletes. A second 50-deep chain edits byte zero of a 256 KiB
-  binary file every time. An eight-deep chain edits 2 MiB versions that
-  use temporary storage. Each intermediate object is verified before
-  timing. Warm `ReadObject` calls can reuse a verified chain after
-  reopening storage and matching all encoded bytes. The smaller deltas
-  also have fresh `OpenBlob` comparisons. The [managed runner](../Lokad.Git.Workloads/README.md)
-  separates the first and second raw reads from subsequent reads.
+The summary rejects missing, duplicate, unexpected, unverified or
+incomplete cases. It reports medians and the middle nine paired ratios.
+Ratios above 1 mean Lokad.Git took longer. `--gaps` checks the 1.10 limit
+independently in each run, lists the largest ratios and flags cases that
+met the limit in only one run.

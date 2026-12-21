@@ -2,24 +2,22 @@
 
 ## What this means for an application
 
-A release report, a history walk and a tree diff all ran faster with
-Lokad.Git on these Linux inputs. Opening a repository with many packed
-references and querying individual names can cost more. The largest
-ratio comes from checking 64 nested directories for links. Use the
-request mix and absolute times for your application.
+On this Linux VM, a release report after publication took **175–180 µs**
+with Lokad.Git and **194–200 µs** with libgit2. Opening a repository with
+10,000 packed refs cost Lokad.Git about 27 µs extra. For a service that
+repeatedly queries the same repository, keep a reader open.
 
-The paired tables show the two runs’ medians as a range. A time ratio above
-1 means Lokad.Git took longer. Managed bytes are per request in the first
-run, rounded to the nearest byte. They exclude native allocations.
+The paired tables give the range of two run medians. A ratio above 1
+means Lokad.Git took longer. Managed bytes are per request in the first
+run, rounded to the nearest byte. Native allocations are unmeasured.
 
 ## Release reports
 
-Each [replay](../benchmarks/Lokad.Git.Workloads/README.md#paired-release-report-on-linux)
-starts with 10,000 commits. It adds a pack, moves the branch and retags
-every eighth request. Readers resolve both endpoints, describe the tip,
-walk the range, diff changes and locate the start of the current version.
-Each side maintains its own cache of version text. Publication time is
-excluded. The first request counts as one of the eight updates.
+The [replay](../benchmarks/Lokad.Git.Workloads/README.md#paired-release-report-on-linux)
+starts with 10,000 commits. Every eighth request, including the first,
+follows a new pack, branch update and retag. Each reader resolves both
+names, describes the tip, walks the range, diffs changes and finds the
+start of the current version. Publication time is excluded.
 
 | Request | Lokad.Git µs | libgit2 µs | Time ratio | Managed B |
 | --- | ---: | ---: | ---: | ---: |
@@ -106,38 +104,36 @@ has 11,282 commits and 2,254 files. Shuffled lookups cover up to 4,096
 paths per request. Blob reads copy the four largest distinct blobs up to
 8 MiB each.
 
-**Range shape matters.** The generated short ranges can stop once all
-paths reach the excluded tip. The real `HEAD~100..HEAD` ranges pull in
-side branches and return 243 and 321 commits respectively. Checking the
-excluded ancestry can cost almost as much as a full walk. Lokad.Git reads
-objects directly and does not use a commit graph. Timestamps alone cannot
-prove reachability. [Full verification](../README.md#inspect-a-release-without-a-checkout) also checks excluded
-history on a fresh walk when the short path would have sufficed.
+**Range shape matters.** The generated ranges can stop when all paths
+reach the excluded tip. The real `HEAD~100..HEAD` ranges cross side
+branches and return 243 and 321 commits respectively. Checking excluded
+ancestry can cost almost as much as a full walk. Lokad.Git reads objects
+directly without a commit graph. [Full verification](../README.md#verification-and-freshness)
+also checks excluded history on fresh walks that could otherwise stop early.
 
 ## Scaling reads across cores
 
-A local read runs on one thread. For independent requests, callers can
-share one repository across workers. In two runs, four workers sharing
-a reader delivered 348,000–351,000 disjoint reads per second. Two workers
-delivered 183,000–188,000. Each worker copied and checked 2,000 blobs of
-2 KiB across eight packs. These rates include checks and scheduling.
-Use `--parallel --samples 2000` on four dedicated CPUs. Results depend
-on the mix of repeated IDs, cache misses and storage latency.
+A local read runs on one thread. Sharing a repository across callers
+yielded **348,000–351,000 disjoint reads/s with four workers** and
+183,000–188,000 with two. Each worker copied and checked 2,000 blobs
+of 2 KiB across eight packs. Rates include checks and scheduling.
+Use `--parallel --samples 2000` on four dedicated CPUs.
 
 ## Scope and reproduction
 
 On 21 December 2026 the [paired runner](../benchmarks/libgit2/README.md)
-checked all 92 cases for byte equality. We timed the 23 individual cases
-above and the release replay twice with the starting order reversed.
-Each run used three warmups and 11 pairs with alternating order.
-Ratios are medians of paired ratios. The selection covers common reads
-and known gaps. It gives no overall parity percentage.
+checked all 92 cases for byte equality. Timings cover 23 individual cases
+and the release replay. Each run used three warmups and 11 pairs with
+alternating reader order. The repeat reversed case order for individual
+operations and the starting reader for replay. Ratios are medians of
+paired ratios.
 
-The quiet Ubuntu 24.04 x64 VM had four AMD EPYC 9V45 vCPUs, 16 GB of RAM
-and ext4 storage. Serial runs used CPU 2 and a warm filesystem cache.
-Release builds used .NET 11.0.0, workstation GC, background GC and tiering
-disabled, and libgit2 1.9.7 with its default SHA-1 provider. The native
-comparison uses SHA-1 and default verification. The
-[managed runner](../benchmarks/Lokad.Git.Workloads/README.md) also supports
-.NET 10 and SHA-256. Use its [snapshot mode](../benchmarks/Lokad.Git.Workloads/README.md#opt-in-local-snapshots)
-with a complete local repository and `--seed 731204 --samples 11`.
+The Ubuntu 24.04 x64 VM had four AMD EPYC 9V45 vCPUs, 16 GB of RAM and
+ext4 storage. Serial runs used CPU 2 and a warm filesystem cache. Release
+builds used .NET 11.0.0 with workstation GC, background GC and tiering
+disabled. Both readers used SHA-1 and default verification with libgit2
+1.9.7 as the native reference.
+
+For public repository measurements, run the
+[snapshot checks](../benchmarks/Lokad.Git.Workloads/README.md#opt-in-local-snapshots)
+on a complete repository with `--seed 731204 --samples 11`.

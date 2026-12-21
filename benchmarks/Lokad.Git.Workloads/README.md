@@ -1,12 +1,12 @@
-# Reader scenarios
+# Managed workloads
 
-This executable measures individual managed requests on .NET 10 and 11.
-It has no package dependencies. For the separate native comparison, see
-[the libgit2 adapter](../libgit2/README.md).
+Use this runner to measure a complete operation on .NET 10 or 11.
+It generates disposable repositories and verifies results before timing.
+Start with a user workflow such as checkout, a mirror refresh or a release
+report. Use [local snapshots](#opt-in-local-snapshots) to check how well
+the generated workload represents your repository.
 
-From the repository root, build Release once. Check reduced inputs with
-`--smoke` before measuring. The offline checks do not use Git or collect
-timings. Use a quiet machine for measurements.
+## Run from the repository root
 
 ```sh
 dotnet restore Lokad.Git.slnx --locked-mode
@@ -15,75 +15,73 @@ mkdir -p tmp/scenarios
 app=benchmarks/Lokad.Git.Workloads/bin/Release/net11.0/Lokad.Git.Workloads.dll
 dotnet "$app" --smoke
 dotnet "$app" --sha256 --smoke
-dotnet "$app" > tmp/scenarios/default.csv
-dotnet "$app" --large --filter 'refs-*,graph-*' --samples 5 > tmp/scenarios/large.csv
+dotnet "$app" --filter 'fetch-*,release-replay' > tmp/scenarios/reports.csv
+dotnet "$app" --large --filter 'checkout-4096,status-*-4096' > tmp/scenarios/worktree.csv
 dotnet "$app" --parallel --samples 2000 > tmp/scenarios/workers.csv
-# Use an installed Git for independent checks in disposable repositories.
-dotnet "$app" --git --filter 'release-replay,range-repeat' --samples 11 > tmp/scenarios/reports.csv
 ```
 
-Change `net11.0` to `net10.0` to compare runtimes. Use `--sha256` for the
-other object format and `--seed` for a different deterministic input.
-The default seed is 1729. Put private output under ignored `tmp/`.
-Specify a comma-separated case-sensitive `--filter` on workload names.
+Change `net11.0` to `net10.0` to switch runtimes. `--smoke` checks smaller
+inputs without timing them. `--git` enables extra checks and fixtures
+using an installed Git. The default format is SHA-1 and the default
+`--seed` is 1729. Keep generated reports under ignored `tmp/`.
 
-| Workload | Request and controls |
+## Select a workload
+
+`--filter` accepts comma-separated, case-sensitive patterns. It matches
+workload names before the runner expands them into individual CSV rows.
+For example, `--filter history-shapes` includes several ancestry queries.
+
+| Filter | Work measured |
 | --- | --- |
-| `release-replay` | Read 64 reports on one repository with a 10,000-commit merge history. Publish a pack, update main and move the annotated v1 every eighth request. Each update adds a release, a bump, a rename, a revert and a merge. Alternate tag targets between release and revert. Resolve both names separately, describe the tip, exclude merges from the two-dot range, diff each remaining commit and find the start of the current version run. The caller caches version text by blob ID across requests. |
-| `tags-10`, `tags-1000` | Describe the tip and enumerate merged tags matching a glob. Include nested annotations, a second tag on the same commit and an unreachable tag. |
-| `tags-competing` | Describe an untagged merge with 1,000 reachable tags on fresh and warm readers. Compare increasing dates with skew that pushes the longer branch outside the first ten candidates. Check the winning tag against Git with `--git`. |
-| `tags-annotated` | Repeat both merge histories with two additional annotations on each branch tip. Check that the newer annotation wins over the older annotation and the lightweight tag. |
-| `startup` | Launch a fresh copy of this runner per request on a prepared pack. Open, resolve and read main, then read a tracked file. Check its bytes and the tip ID. Elapsed time includes process startup, harness JIT, output and shutdown. Allocations cover the worker's read only. The last column gives the worker's peak RSS. |
-| `open-*` | Discover a bare repo, nested directory, gitfile or linked checkout. |
-| `write-init-*`, `write-blob-*`, `write-remote` | Initialize a bare or working repository. Publish 4 KiB or 2 MiB of high-entropy bytes as a new verified loose blob. Replace two URLs on a local remote. Include flushing and publication. Check HEAD, object bytes or settings and remove fixture output outside timing. |
-| `write-refs` | Alternate the checked-out branch and a remote-tracking ref between two packed commits. Include expected-value and connectivity checks, three reflogs, flushing and publication. Verify both refs and HEAD after each batch. |
-| `clone-bare`, `clone-working` | Clone a packed three-commit repository to an absent directory. Check HEAD, the annotated tag, origin and every object payload before discarding each copy outside the timer. |
-| `checkout-64`, `checkout-4096` | Alternate between two commits with a content or mode change every 100th path. Validate every file and executable bit. Use `--large` for the larger tree. |
-| `checkout-dirty` | Hard-reset an edited file, clean an ignored build directory and detach at the other commit. Recreate local edits outside the timer. |
-| `worktree-index-*` with `--large` | Alternate mixed resets between two 4,096-file commits on one reader. Check HEAD, the index version, all stages, paths, IDs and modes. Record on-disk bytes for versions 2, 3 and 4. With `--git`, compare both initial listings with `git ls-files --stage -z` outside timing. |
-| `status-clean-*`, `status-dirty-*` | Scan 64 or 4,096 tracked files, either clean or with an edit, deletion and untracked file. Use `--large` for the larger tree. |
-| `stage-all`, `commit-tracked` | Stage all three changes or commit just the tracked edit and deletion in the 64-file fixture. Check results and reset the index and branch outside the timer. |
-| `fetch-first`, `fetch-noop`, `fetch-incremental` | Refresh an empty mirror, a current mirror or one needing a single new commit. Use a fixed parent and force the branch update. Count compressed pack bytes including three preflight calls. |
-| `fetch-reader` | Release a reader and writer together on each cycle. Time 128 commit resolutions while the writer fetches one commit. Verify results against both permitted tips. Record process handles and managed bytes after full collections before and after the cycles. Use two cores. |
-| `push-first`, `push-noop`, `push-incremental` | Publish a branch and annotated tag atomically to a local bare repository, repeat unchanged, or replace one commit under a lease. Validate refs, peeled target and packed object count. Count pack bytes including three preflights. |
-| `bulk-clone`, `bulk-fetch`, `bulk-push` with `--large` | Transfer the same 8 MiB seeded binary file, tree and commit into an empty bare repository over a local path. Check refs, pack length, entry and every output byte. The runner reports payload and compressed pack bytes per request. Use a separate process for each workload to record peak RSS including setup and verification. |
-| `bulk-binary` with `--large` | Replace all 8 MiB of a seeded binary file. Compare paths and IDs alone, then classify the patch. Verify the binary result against Git with `--git`. |
-| `diff-hunks`, `merge-text`, `merge-conflict`, `rebase-one` | Compare two edits in 2,048 lines, merge separate or overlapping changes, or replay one commit. Verify counts, parents, resulting blob or conflict stages, then reset or abort outside the timer. |
-| `repack` | Consolidate a packed history with eight loose commits. Check every ID after retiring the old pack and preserving unreachable objects. |
-| `refs-prefix` | Resolve a unique four-digit prefix in a pack of 2,048 blobs. Check an ambiguous prefix separately, including the cost of the exception. |
-| `ref-storage-*` | Compare files and reftable with the same 10 or 10,000 names and packed object bytes. Open and resolve a short name, look it up warm, enumerate all refs, alternate two refs and three logs, then time the first lookup after each additional publication. Updates include periodic reftable compaction. Use 33 samples. |
-| `refs-live-10`, `refs-live-10000` | Look up a short branch on a warm reader. Compare a stable table with atomic replacement before each call. Alternate the branch ID while preserving length and timestamp. Exclude publication time and allocations. |
-| `refs-resident-*` with `--large` | Look up main once in each of 1, 8 or 32 open repositories with distinct tips and 10,000 packed refs each. Compare process handles and managed heap size after full collections before opening and after the first lookup in every reader. For retained memory use a fresh process for each size. Timings and allocations are per warm batch. |
-| `moves-*` | Compare two directories with 128 files, including 64 exact moves, 32 edited moves and 32 replacements. Check ordered raw paths, both modes, IDs and scores in each detection mode. Similarity scores 4,096 pairs after exact matching and reads 128 different blobs. |
-| `moves-limit` with `--large` | Compare 632 and 636 files, leaving 99,856 and 101,124 candidate pairs after exact matching. Check all changes with sufficient limits and confirm the exact blob budget first. Time successful similarity scoring or rejection before the first change at the default 100,000-pair limit. |
-| `history-shapes` | Fresh queries on a 2,048-commit stem, two children with older timestamps, independent merges of those children in opposite orders, and an unrelated root. Check positive and negative ancestry, both merge bases, symmetric range, first commit, complete time and topological order, and the visible sequence plus exception at a shallow boundary halfway down the stem. |
-| `shared-subtree` | Stop at the first recursive entry or look up the last file under a common 4,096-entry directory across 128 changing roots. Each sample starts with a fresh reader. |
-| `subtree-resident-*` with `--large` | Keep one reader and repeat the same lookup across 128 or 4,096 distinct roots sharing a 4,096-entry directory. Measure additional live managed memory between loading the pack index and finishing the first pass, including commits, directories and path cache. Use a fresh process for each size. |
-| `range-depth-*` with `--large` | Read the last 100 commits on a fresh repository with 1,000, 10,000 or 100,000 commits and regular merges. The pack holds three objects per commit. Check the entire ordered answer against generated IDs. Add `--git` to check Git’s answer before timing. |
-| `range-order-*` with `--large` | Read the last 100 commits of a 10,000-commit history. Keep IDs fixed across newest-first and shuffled packs. Check a long fork in one pack or split into two. Each request opens a fresh reader. Add `--git` to check the sequence with Git. |
-| `range-repack-*` with `--git` | Walk the last 100 commits by two-dot range on a fresh reader. Git repacks the same 10,000-commit merge history at level 1 and default compression with delta search disabled. Check each pack with Git, record the observed fixed and dynamic DEFLATE block counts and verify every ID in order. Setup and Git checks run outside timing. |
-| `range-repeat` with `--git` | Repack the same graph with Git's default compression and delta search. Compare a fresh reader with a repeated 100-commit request and an alternating 98/100-commit request sharing the left endpoint. Check both sequences against Git and record the actual pack encoding. |
-| `seek-*` | Read the first and last 64 bytes on a warm repository. Compare a 64 KiB blob with a 2 MiB blob that spills to disk. |
-| `raw-passes` with `--large` | Read 64 or 1,024 shuffled 2 KiB blobs from eight packs. Time the first, second and repeated passes separately. Open and prepare previous passes outside the timer. Verify every byte. |
-| `delta-mixed*` | Verify each intermediate object before measuring. Repeatedly read and copy a depth-50 text or binary delta chain or a depth-eight chain with 2 MiB versions. The binary chain repeatedly changes the first byte. Verify the spill path and every byte. |
-| `delta-stages-*` with `--large` | Measure first and second raw reads of the same chains separately. Open a new repository before each sample. For the second read, complete and check the first outside the timer. The second read includes retaining eligible verified bytes. Use `--large --filter 'delta-*'` to include warm repeats. |
-| `--large` | Add `graph-100000` (300,000 objects, full merge walk from fresh open) and `refs-100000` (remote lookup and full enumeration with a loose override). |
-| `concurrent-refs`, `concurrent-repack` with `--parallel --large` | Release a reader and writer together. Check 128 short lookups per atomic replacement of 10,000 packed refs with size and timestamp preserved, or 128 verified raw commit reads per consolidation of a 1,000-commit merge history with one new loose commit per cycle. Check the publication after each barrier and record process handles at both ends. |
-| `concurrent-spill` with `--parallel --large` | Four dedicated workers share a reader and each repeatedly verify and copy the same 2 MiB high-entropy blob from a private temporary file. Report throughput including byte checks, per-call allocations and process peak RSS. |
-| `concurrent-delta` with `--parallel --large` | The same four workers reconstruct the depth-eight mixed delta chain with 2 MiB versions. Each reader needs temporary files for both the current basis and its replacement. Check every returned byte. |
-| `concurrent-cancel` with `--parallel --large` | Three workers keep reading and checking the same 2 MiB blob. A controller waits 1 ms after a fourth reader signals its start, then calls `Cancel`. Measure from that call to catching cancellation. Allocations cover the fourth read through the exception. Count and check completions separately. Smoke checks only complete reads and pre-cancelled tokens. |
-| `--parallel` | Run the worker suite separately. Use 1, 2 and 4 dedicated threads reading either the same object or disjoint sets of 2 KiB blobs across eight packs. Use one worker as the control, then compare shared and private repositories with two and four workers. Give these runs a dedicated CPU set. |
+| `startup`, `open-*` | Start a new process and read a file, or discover a bare repository, nested path, gitfile or linked worktree. |
+| `write-*` | Initialize bare or working repositories, write blobs, publish conditional refs and reflogs or edit remotes. |
+| `clone-*`, `fetch-*`, `push-*` | Local clones and first, unchanged or incremental transfers. `fetch-reader` runs reads during publication. |
+| `checkout-*`, `status-*` | Switch commits, handle a dirty checkout or scan a clean or dirty tree. Add `--large` for 4,096 files. |
+| `stage-all`, `commit-tracked` | Stage a mixed set of changes or commit only tracked edits and deletions. |
+| `merge-*`, `rebase-one`, `diff-hunks` | Merge disjoint or overlapping edits, replay one commit or compute text hunks. |
+| `moves-*` | Compare exact and edited moves. `--large` includes scoring and rejecting requests near the candidate limit. |
+| `repack` | Consolidate packs and loose objects while preserving unreachable objects. |
+| `release-replay` | Read 64 reports over 10,000 commits. Publish a pack, advance main and move the annotated tag every eighth request. |
+| `history-shapes`, `tags-*` | Ancestry, merge bases, ordering under clock skew, shallow boundaries, merged tags and competing descriptions. |
+| `refs-prefix`, `refs-live-*` | Unique and ambiguous object prefixes, stable refs and atomic table replacements preserving length and timestamp. |
+| `ref-storage-*` | Compare files and reftable with 10 or 10,000 names. Use 33 samples to include periodic compaction. |
+| `shared-subtree`, `seek-*`, `delta-mixed*` | Reused directories, small reads at both ends of a blob and repeated delta reconstruction, including spills. |
 
-Choose the workload that matches the application. Start with release reports,
-checkout, status, transfers or a local snapshot. Use the other scenarios to
-isolate a cost such as cold startup, retained memory or contention. Keep
-format boundaries and corrupt inputs in correctness tests. For an in-process
-comparison with full verification, use the [libgit2 runner](../libgit2/README.md).
+| Extra flag | Filters | Work measured |
+| --- | --- | --- |
+| `--large` | `bulk-*`, `worktree-index-*` | Transfer or diff an 8 MiB binary file, or reset 4,096 files with index versions 2–4. |
+| `--large` | `refs-100000`, `refs-resident-*`, `subtree-resident-*` | Large ref sets and retained memory across readers or tree roots. Use one process per size. |
+| `--large` | `graph-100000`, `range-depth-*`, `range-order-*` | Full walks and fixed 100-result ranges across history sizes, pack orders and long forks. |
+| `--large` | `raw-passes`, `delta-stages-*` | First and second reads of shuffled blobs or delta chains. Setup and prior reads run outside timing. |
+| `--git` | `range-repack-*`, `range-repeat` | Git-generated compression layouts, repeated ranges and moving endpoints. |
+| `--parallel` | `private-*`, `shared-*` | Same or disjoint blobs across eight packs. Compare one worker with two or four using shared or private readers. |
+| `--parallel --large` | `concurrent-*` | Concurrent ref publication, repacking, spills, delta reads and cancellation. |
 
-Git and zlib versions can select different encodings at the same
-compression level. To compare machines or runtimes, prepare both
-hash formats once with the default seed in a new directory. Copy
-that directory unchanged to each machine.
+## Read the results
+
+Use a quiet machine with a warm filesystem cache. Serial requests normally
+run three checked warmups and 32 measured samples. `--samples` sets the
+count per worker in parallel runs. Use at least 1,000 requests for latency
+distributions. Give parallel runs a dedicated CPU set.
+
+CSV fields include nanoseconds, managed allocation in bytes, collection
+counts and process working set. Lines starting with `#` describe inputs
+and checks. Working set includes fixtures and the runtime. Only `startup`
+reports peak RSS and includes process startup in elapsed time. Worker
+throughput includes scheduling and verification. Individual latencies
+exclude checks.
+
+Replay uses a fixed sequence. The runner checks each update, then resets
+packs, reader and caller cache before timing. Exclude publication time
+and separate requests divisible by eight from unchanged requests. Add
+`--git` to verify the preflight ranges and paths.
+
+## Reuse Git-generated packs
+
+Git and zlib can choose different encodings at the same compression level.
+Prepare both formats once with the default seed in a new directory. Copy
+it unchanged between machines. Compare pack names and block counts.
+Smoke checks always repack smaller fixtures locally.
 
 ```sh
 dotnet "$app" --prepare-range-packs tmp/scenarios/range-packs
@@ -92,70 +90,38 @@ dotnet "$app" --git --filter 'range-repack-*' --samples 11
 dotnet "$app" --git --filter 'range-repack-*' --samples 11 --sha256
 ```
 
-Check the pack names and block counts in the output. A level 1 pack
-with dynamic blocks cannot serve as a fixed-block control. Each run
-checks the full object set against generated IDs. Smoke checks always
-repack the smaller fixture locally.
-
-The default is 32 requests after three checked warmups. `--samples` controls
-this count, per worker in parallel runs. Replay always uses its fixed
-sequence, preflights every update, then resets the packs, reader and caller
-cache before measuring. Publication, result checks and output are outside
-each timed interval. Split request numbers divisible by eight from the
-unchanged requests. Use `--git` to cross-check each preflight release range
-and its paths against an installed Git. It runs only in the generated
-repository. For workers, the reported elapsed throughput includes checks,
-thread scheduling and barrier release. Each worker records latency and
-allocated bytes on its own thread, with checks outside its request timer.
-
-The CSV includes comment lines starting with `#`. Time is in nanoseconds.
-GC columns count process collections during each serial request. Working
-set is a process sample in bytes after the request, including the fixture
-and runtime. Use a fresh process and one filter for peak RSS. Omit tail
-percentiles for short sequences. Use at least 1,000 individual requests for
-latency distributions. Keep OS page caches warm.
-
 ## Opt-in local snapshots
 
-`--snapshot /path/to/repository` needs Git and a trusted, complete repository.
-It checks the pinned first-parent order, reachable commit set and recursive
-tree against Git, including raw names, IDs and modes. It also checks up to
-4,096 shuffled file lookups and all bytes of the four largest distinct blobs
-at the tip that fit within 8 MiB each. When the tip has at least 100
-first-parent steps, `snapshot-range` checks the count and full set of
-commits in `HEAD~100..HEAD` against Git. Merges can add more commits
-to that range. The walks, range and enumeration include opening the
-repository. Path lookups and verified raw blob reads use a warm reader.
-The command records local tip and pack IDs, counts, object size distributions
-and delta depth. Keep the entire output local. Compare identical manifests,
-and report only aggregate shapes. Use a separate input or seed for a final
-check after tuning. No repository path is required by CI.
+Run `dotnet "$app" --snapshot /path/to/repository --samples 11` on a
+trusted, complete local repository with Git installed. The runner checks
+first-parent order, reachable IDs and recursive file entries against Git.
+When available, it also compares the full set in `HEAD~100..HEAD`.
+These requests include opening the repository.
+
+Warm reads check up to 4,096 shuffled paths and the four largest distinct
+blobs up to 8 MiB each. Compare identical manifests. Keep tip IDs, pack
+IDs and raw output private and report aggregate shapes only.
 
 ## Paired release report on Linux
 
-Build `liblokad_git_bench.so` as in the [adapter instructions](../libgit2/README.md)
-and put it beside the workload DLL or add its directory to `LD_LIBRARY_PATH`.
+Build the [libgit2 adapter](../libgit2/README.md) and put
+`liblokad_git_bench.so` beside the workload DLL or add its directory to
+`LD_LIBRARY_PATH`. Use the same CPU isolation and runtime settings.
 
 ```sh
 dotnet "$app" --compare-replay --git --smoke
 dotnet "$app" --compare-replay > tmp/scenarios/replay.csv
 dotnet "$app" --compare-replay --reverse > tmp/scenarios/repeat.csv
+python3 benchmarks/libgit2/replay.py tmp/scenarios/replay.csv tmp/scenarios/repeat.csv
 ```
 
-This separate SHA-1 comparison uses three warmup passes and 11 paired passes,
-alternating which reader runs first. The repeat starts with the other reader.
-Use the same isolation, CPU affinity and runtime settings as the adapter.
-Both readers keep a repository and caller-side version cache per pass. The
-C reader resolves the same names, uses describe with tags, time-ordered
-revwalk, tree diffs without rename detection and first-parent lookup. Each
-side writes the complete report to a reusable buffer. Check both endpoints,
-description, every commit and path, version run, text and cache size after
-each request. For each pass, sum the times separately for the eight updates
-and 56 unchanged reports. Divide by the corresponding count for per-request
-times. Compare the two totals for each group within the same pass, then take
-the median of those 11 ratios.
+Both readers resolve the branch and tag, describe the tip, diff non-merge
+commits in the range and locate the first commit in the current version
+run. Each has a separate cache of version text keyed by blob ID. The
+runner compares complete report bytes and cache sizes after each request.
 
-Use `python3 benchmarks/libgit2/replay.py replay.csv repeat.csv` with the
-paths to your two runs. In addition to all eight updates, it separates
-the first request on a new reader from the seven later updates. The low
-and high columns omit the most extreme ratio at each end.
+The SHA-1 comparison uses three warmup passes and 11 pairs, alternating
+which reader starts. The repeat reverses the order. The summary reports
+median paired ratios for eight updates and 56 unchanged requests and
+separates the first open from the seven later updates. Low and high omit
+the most extreme ratio at each end.
