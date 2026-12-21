@@ -87,7 +87,7 @@ public class BlobStreamBenchmarks
     [Benchmark]
     public void ReadBlob() => Copy(Stream.Null);
 
-    // Bypass the snapshot cache to measure the complete verified delta chain.
+    // Exercise the raw object API, including its checks for changed packed bytes.
     [Benchmark]
     public void VerifyAndCopyBlob() => CopyVerified(Stream.Null);
 

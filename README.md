@@ -502,7 +502,7 @@ received no pack. Hosted authentication, SSH and pushes remain unverified.
 ## Benchmarks
 
 The .NET 11 BenchmarkDotNet harness validates results outside timed regions.
-It measures hashing, opening a repository, reading a commit, comparing and
+It measures opening a repository, reading a commit, comparing and
 inspecting releases, streaming blobs and resolving a chain of 32 deltas.
 The generated history has 1,000 commits, a directory with 1,000 files,
 a path 32 directories deep and a one-file change. The history benchmarks

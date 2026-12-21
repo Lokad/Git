@@ -10,7 +10,6 @@ if (args is ["--prepare-packs", var destination])
 if (args is ["--compare-libgit2", ..])
     return LibGit2Comparison.Run(args[1..]);
 
-new BlobHashBenchmarks().Verify();
 if (args is ["--smoke"])
 {
     LibGit2Comparison.VerifyReferences();
@@ -43,7 +42,7 @@ if (args is ["--smoke"])
     var history = new HistoryBenchmarks();
     try { history.Setup(); }
     finally { history.Cleanup(); }
-    Console.WriteLine("Verified SHA-1 and SHA-256 blob IDs, loose and packed readers, blob streams and generated history.");
+    Console.WriteLine("Verified loose and packed SHA-1 and SHA-256 readers, blob streams and generated history.");
     return 0;
 }
 
