@@ -12,7 +12,6 @@ internal sealed partial class PackStore(string objectsDirectory, GitObjectFormat
     private const long CacheLimit = 256L * 1024 * 1024;
     private const int MaxChainLength = 4096;
     private const int MaxSpillToCache = 8 * Scratch.MemoryLimit;
-    private const int WholePackLimit = 4096;
     private readonly string _directory = Path.Combine(objectsDirectory, "pack");
     private readonly PackIndexCache _indexes = cache ?? new(CacheLimit);
     private readonly Lock _loadIndex = new();
@@ -78,11 +77,6 @@ internal sealed partial class PackStore(string objectsDirectory, GitObjectFormat
                 using var file = OpenCurrent(candidate!, known);
                 if (file != null)
                 {
-                    if (_delta is { Start: 0, Encoded: { } bytes, Payload: { } payload, SpillLength: 0 } range &&
-                        range.Id == id && range.Length == bytes.Length &&
-                        range.Index.TryGetTarget(out var prior) && prior == known && MatchesWholePack(file, bytes))
-                        return GitObject.CopyVerified(id, range.Kind, payload);
-
                     using var pack = new PackReader(file, RandomAccess.GetLength(file));
                     known.ValidatePack(pack);
                     return ReadRaw(known, pack, offset, id, cancellationToken);
@@ -96,15 +90,6 @@ internal sealed partial class PackStore(string objectsDirectory, GitObjectFormat
             throw new InvalidDataException("Truncated pack entry.", error);
         }
         return candidate == null ? null : loose?.TryRead(id, cancellationToken);
-    }
-
-    private static bool MatchesWholePack(SafeFileHandle file, ReadOnlySpan<byte> bytes)
-    {
-        // A short read or a longer file needs normal pack validation.
-        if (bytes.Length is 0 or > WholePackLimit) return false;
-        Span<byte> current = stackalloc byte[bytes.Length];
-        return RandomAccess.Read(file, current, 0) == current.Length && current.SequenceEqual(bytes) &&
-            RandomAccess.Read(file, current[..1], bytes.Length) == 0;
     }
 
     private GitObject ReadRaw(PackIndex index, PackReader pack, long offset, ObjectId id, CancellationToken token)
@@ -668,14 +653,6 @@ internal sealed partial class PackStore(string objectsDirectory, GitObjectFormat
         }
         if (standalone && current.Length <= MaxSpillToCache && limit - start <= Scratch.MemoryLimit)
         {
-            // If the chain spans a small pack, include the validated header
-            // and trailer in the bytes captured on the second read.
-            if (!fullVerification && pack.Length <= WholePackLimit &&
-                start == 12 && limit == pack.Length - format.ByteLength())
-            {
-                start = 0;
-                limit = pack.Length;
-            }
             _delta = new DeltaRange(current.Id, new(index), pack.Length, start, (int)(limit - start), current.Kind);
         }
         return current;

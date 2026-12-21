@@ -182,24 +182,6 @@ public sealed class SmallObjectTests
         return new ObjectId(SHA1.HashData((byte[])[.. header, .. bytes]));
     }
 
-    [Fact]
-    public void SingleBlockDigestMatchesFrameworkAtEveryLength()
-    {
-        var random = new Random(733);
-        byte[] digest = new byte[20];
-        for (int length = 0; length <= 55; length++)
-        {
-            var input = new byte[length];
-            for (int i = 0; i < 32; i++)
-            {
-                random.NextBytes(input);
-                Assert.Equal(20, SingleBlockSha1.Hash(input, digest));
-                Assert.Equal(SHA1.HashData(input), digest);
-            }
-        }
-        Assert.Throws<ArgumentOutOfRangeException>(() => SingleBlockSha1.Hash(new byte[56], digest));
-    }
-
     [Theory]
     [InlineData(true)]
     [InlineData(false)]

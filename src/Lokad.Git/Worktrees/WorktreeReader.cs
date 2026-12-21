@@ -82,9 +82,7 @@ internal sealed class WorktreeReader(Repository repo, WorktreePaths paths,
             int header = GitObject.WriteHeader(bytes, GitObjectKind.Blob, length);
             bytes = bytes[..(header + (int)length)];
             content.ReadExactly(bytes[header..]);
-            int size = format == GitObjectFormat.Sha1 && bytes.Length <= SingleBlockSha1.MaximumLength
-                ? SingleBlockSha1.Hash(bytes, digest)
-                : CryptographicOperations.HashData(format.HashAlgorithm(), bytes, digest);
+            int size = CryptographicOperations.HashData(format.HashAlgorithm(), bytes, digest);
             return new ObjectId(digest[..size]);
         }
         using var hash = IncrementalHash.CreateHash(format.HashAlgorithm());
