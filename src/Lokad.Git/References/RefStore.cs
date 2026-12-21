@@ -1017,6 +1017,7 @@ internal sealed partial class RefStore
             internal readonly int Count = count;
             private byte[]? _bytes = bytes;
             private bool _published = bytes.Length < LargeTableBytes;
+            internal volatile bool Retain;
 
             internal byte[]? Publish(bool reading)
             {
@@ -1378,8 +1379,8 @@ internal sealed partial class RefStore
             return table[from..to];
         }
 
-        // Keep the two most recent tables eligible for buffer reuse until
-        // publication. A race or collection can cost another validating scan.
+        // Keep two candidates for buffer reuse until publication. A race
+        // or collection can cost another validating scan.
         private static readonly WeakReference<Validated> Recent = new(null!);
         private static readonly WeakReference<Validated> Other = new(null!);
 
@@ -1441,6 +1442,22 @@ internal sealed partial class RefStore
         private const int MaxSkippedOpens = 64;
         private const int LargeTableBytes = 85_000;
 
+        // A path hash is only a hint for choosing a buffer. A collision
+        // cannot select a table for lookup or bypass byte comparison.
+        [ThreadStatic] private static int _lastDonorHash;
+        [ThreadStatic] private static bool _reopenedDonor;
+
+        private static bool AlternatingPair(string path, bool known)
+        {
+            // If two successive opens want the buffers we just reclaimed,
+            // give both paths a slot again instead of retaining a stale one.
+            bool reopened = !known && _lastDonorHash != 0 && _lastDonorHash == path.GetHashCode();
+            bool pair = reopened && _reopenedDonor;
+            _reopenedDonor = reopened && !pair;
+            if (known || pair) _lastDonorHash = 0;
+            return pair;
+        }
+
         private static byte[]? TakeUnused(int length)
         {
             if (length < LargeTableBytes) return null;
@@ -1450,17 +1467,33 @@ internal sealed partial class RefStore
                 Interlocked.CompareExchange(ref _skipRecycling, reads - 1, reads);
                 return null;
             }
-            return Other.TryGetTarget(out var table) ? table.TakeUnused(length) : null;
+            if (!Other.TryGetTarget(out var older)) return null;
+
+            // Always recycling the oldest buffer evicts every table before
+            // its next use in a rotation. After a successful donation, keep
+            // one candidate for comparison and recycle the newer one.
+            if ((older.Retain || _lastDonorHash != 0) && Recent.TryGetTarget(out var newer) &&
+                newer.TakeUnused(length) is { } buffer)
+            {
+                older.Retain = true;
+                Recent.SetTarget(older);
+                _lastDonorHash = newer.Path.GetHashCode();
+                return buffer;
+            }
+            var reused = older.TakeUnused(length);
+            _lastDonorHash = reused == null ? 0 : older.Path.GetHashCode();
+            return reused;
         }
 
         internal bool HasReplacements(string path, GitObjectFormat format)
         {
             var previous = FindValidated(path, format);
+            bool pair = AlternatingPair(path, previous != null);
             var published = previous?.Publish(reading: false);
             // ReadSnapshot returns the original array only after comparing
             // every byte on one newly opened handle.
             var bytes = MetadataFile.ReadSnapshot(path, MaxTableBytes, published, default,
-                reuse: published == null ? TakeUnused : null);
+                reuse: published == null && !pair ? TakeUnused : null);
             if (bytes == null) return false;
             var table = ReferenceEquals(bytes, published) ? previous : ValidateTable(path, format, bytes);
             if (table == null)

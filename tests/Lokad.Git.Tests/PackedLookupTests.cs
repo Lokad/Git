@@ -375,6 +375,39 @@ public sealed class PackedLookupTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public void DelayedLookupsSeeEditsAfterSwitchingFromRotationToAPair(bool sha256)
+    {
+        using var a = new ReaderFixture(sha256, true);
+        using var b = new ReaderFixture(sha256, true);
+        using var c = new ReaderFixture(sha256, true);
+        WriteLargeTable(a.DirectoryPath, a.TipId);
+        WriteLargeTable(b.DirectoryPath, b.FirstCommitId);
+        WriteLargeTable(c.DirectoryPath, c.TaggedCommitId);
+
+        var readers = new List<(Repository Reader, string Expected)>();
+        for (int i = 0; i < 12; i++)
+        {
+            if (i < 6) readers.Add((Repository.Open(a.DirectoryPath), a.TipId));
+            readers.Add((Repository.Open(b.DirectoryPath), b.TaggedCommitId));
+            readers.Add((Repository.Open(c.DirectoryPath), c.FirstCommitId));
+        }
+
+        string path = Path.Combine(b.DirectoryPath, "packed-refs");
+        var stamp = File.GetLastWriteTimeUtc(path);
+        WriteLargeTable(b.DirectoryPath, b.TaggedCommitId);
+        File.SetLastWriteTimeUtc(path, stamp);
+        WriteLargeTable(c.DirectoryPath, c.FirstCommitId);
+        File.AppendAllText(Path.Combine(c.DirectoryPath, "packed-refs"), $"{c.TipId} refs/tags/new\n");
+
+        foreach (var (reader, expected) in readers)
+            Assert.Equal(expected, reader.FindReference("refs/remotes/topic2047")!.Id.ToString());
+        Assert.Equal(c.TipId, readers[^1].Reader.FindReference("refs/tags/new")!.Id.ToString());
+        Assert.Null(readers[^2].Reader.FindReference("refs/tags/new"));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public void FirstReadAfterOtherOpensRechecksChangedOrRemovedPackedTables(bool sha256)
     {
         using var a = new ReaderFixture(sha256, true);
