@@ -26,6 +26,7 @@
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Lokad.Git.Tests" />
+    <InternalsVisibleTo Include="Lokad.Git.Workloads" />
     <None Include="../../LICENSE.txt;../../README.md;../../icon.png" Pack="true" PackagePath="/" Visible="false" />
   </ItemGroup>
 </Project>

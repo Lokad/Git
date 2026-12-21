@@ -6,6 +6,15 @@ namespace Lokad.Git.Benchmarks;
 
 internal static class ConcurrentStorage
 {
+    internal static void PublishPackedRefs(string path, byte[] bytes, DateTime stamp)
+    {
+        using var file = new GitLockFile(path);
+        file.Content.Write(bytes);
+        file.Prepare(durable: false);
+        File.SetLastWriteTimeUtc(file.Path, stamp);
+        file.Commit(overwrite: true);
+    }
+
     internal static void PackedRefs(bool sha256, int cycles, bool smoke)
     {
         using var fixture = new ReaderFixture(sha256, true);
@@ -16,12 +25,7 @@ internal static class ConcurrentStorage
             .Select(i => $"{fixture.TipId} refs/remotes/origin/feature{i:D6}\n"));
         var versions = new[] { fixture.FirstCommitId, fixture.TaggedCommitId }.Select(ObjectId.Parse).ToArray();
         var bytes = versions.Select(id => Encoding.ASCII.GetBytes(id + suffix)).ToArray();
-        void Publish(int cycle)
-        {
-            File.WriteAllBytes(path + ".lock", bytes[cycle & 1]);
-            File.SetLastWriteTimeUtc(path + ".lock", stamp);
-            File.Move(path + ".lock", path, true);
-        }
+        void Publish(int cycle) => PublishPackedRefs(path, bytes[cycle & 1], stamp);
         Publish(0);
         var repo = Repository.Open(fixture.DirectoryPath);
         ObjectId Read(int _) => repo.FindReference("main")?.Id ?? throw new InvalidDataException("Lost main.");
@@ -83,6 +87,10 @@ internal static class ConcurrentStorage
                     Wait();
                 }
             }
+            catch (OperationCanceledException e) when (e.CancellationToken == stop.Token)
+            {
+                // The reader failed. Preserve its exception when joining.
+            }
             catch { stop.Cancel(); throw; }
         }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
         int before = 0, last = 0;
@@ -117,6 +125,10 @@ internal static class ConcurrentStorage
             }
             process.Refresh();
             last = process.HandleCount;
+        }
+        catch (OperationCanceledException e) when (e.CancellationToken == stop.Token)
+        {
+            // The writer failed. Joining it below reports the original error.
         }
         finally
         {

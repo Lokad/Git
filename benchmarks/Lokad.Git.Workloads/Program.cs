@@ -802,12 +802,7 @@ foreach (int count in new[] { 10, 10000 })
         .Select(i => $"{fixture.TipId} refs/remotes/origin/feature{i:D6}\n"));
     var versions = new[] { fixture.FirstCommitId, fixture.TaggedCommitId }.Select(ObjectId.Parse).ToArray();
     var contents = versions.Select(id => System.Text.Encoding.ASCII.GetBytes(id + suffix)).ToArray();
-    void Publish(int i)
-    {
-        File.WriteAllBytes(path + ".lock", contents[i % 2]);
-        File.SetLastWriteTimeUtc(path + ".lock", stamp);
-        File.Move(path + ".lock", path, true);
-    }
+    void Publish(int i) => ConcurrentStorage.PublishPackedRefs(path, contents[i % 2], stamp);
     Publish(0);
     var reader = Repository.Open(fixture.DirectoryPath);
     ObjectId? Read() => reader.FindReference("main")?.Id;
