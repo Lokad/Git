@@ -388,9 +388,11 @@ public sealed class PackedLookupTests
             $"{fixture.TipId} refs/remotes/origin/feature{i:D4}\n"));
         void Publish(string id)
         {
-            File.WriteAllText(path + ".lock",
-                $"# pack-refs with: sorted \n{id} refs/heads/alpha\n{middle}{id} refs/tags/beta\n");
-            File.Move(path + ".lock", path, true);
+            using var file = new GitLockFile(path);
+            file.Content.Write(System.Text.Encoding.UTF8.GetBytes(
+                $"# pack-refs with: sorted \n{id} refs/heads/alpha\n{middle}{id} refs/tags/beta\n"));
+            file.Prepare(durable: false);
+            file.Commit(overwrite: true);
         }
         Publish(fixture.FirstCommitId);
         var repo = Repository.Open(fixture.DirectoryPath);

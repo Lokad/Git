@@ -261,9 +261,11 @@ public sealed class RefTests
         var padding = "#" + new string('x', 270000) + "\n";
         void Publish(string id)
         {
-            File.WriteAllText(path + ".lock", $"{id} refs/heads/a\n{padding}{id} refs/heads/b\n");
-            File.SetLastWriteTimeUtc(path + ".lock", time);
-            File.Move(path + ".lock", path, true);
+            using var file = new GitLockFile(path);
+            file.Content.Write(System.Text.Encoding.UTF8.GetBytes($"{id} refs/heads/a\n{padding}{id} refs/heads/b\n"));
+            file.Prepare(durable: false);
+            File.SetLastWriteTimeUtc(file.Path, time);
+            file.Commit(overwrite: true);
         }
         Publish(fixture.TipId);
         var reader = Repository.Open(fixture.DirectoryPath);

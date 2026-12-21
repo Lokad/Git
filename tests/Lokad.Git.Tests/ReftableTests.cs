@@ -9,7 +9,7 @@ public sealed class ReftableTests : IDisposable
     private readonly DirectoryInfo _root = Directory.CreateTempSubdirectory("lokad-ref-storage-");
     private string Root => _root.FullName;
     private string At(string name) => Path.Combine(Root, name);
-    private string List => At(".git/reftable/tables.list");
+    private string List => Path.Combine(Root, ".git", "reftable", "tables.list");
     public void Dispose() => _root.Delete(true);
 
     [Theory]

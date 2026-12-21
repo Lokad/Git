@@ -56,8 +56,24 @@ internal sealed class GitLockFile : IDisposable
     {
         ObjectDisposedException.ThrowIf(!_owned, this);
         Prepare();
-        File.Move(_path, _destination, overwrite);
-        _owned = false;
+        // Windows can deny replacement while a reader still holds the old
+        // file, even with delete sharing. Keep the lock and retry the rename
+        // briefly, without exposing a gap by deleting the destination.
+        const int sharingViolation = unchecked((int)0x80070020);
+        for (int delay = 1; ; delay *= 2)
+        {
+            try
+            {
+                File.Move(_path, _destination, overwrite);
+                _owned = false;
+                return;
+            }
+            catch (Exception e) when (OperatingSystem.IsWindows() && overwrite && delay <= 64 &&
+                e is UnauthorizedAccessException or IOException { HResult: sharingViolation })
+            {
+                Thread.Sleep(delay);
+            }
+        }
     }
 
     public void Dispose()
