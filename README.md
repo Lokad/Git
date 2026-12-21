@@ -375,7 +375,7 @@ multi-pack-index, keep markers, promisor metadata or cruft timestamps.
 | Trees and diffs | Raw paths, executable bits, symlinks and gitlinks. No link traversal, submodule recursion or copy detection. Limits include 64 MiB per metadata object or text read, 128 MiB of active tree data, 1,024 directory levels and 1 MiB per path. Text diffs allow one million lines per input and a 4,096-edit search after trimming common ends. Pure additions and deletions skip the search. |
 | Working trees | Safe UTF-8 paths and full indexes v2–4. Select `index.version` before the first write. The default is v2. Writes preserve the version and invalidate stat data. No split, sparse, extended or assume-unchanged entries. No hooks. |
 | Signatures | Raw objects preserve signatures. Signing and signature verification are unsupported. Configured signing policies and required merge verification block the affected operations. |
-| Transfers | Local paths, file URLs, smart HTTPS and provider-backed SSH. Push sends whole objects and requires complete source history. Qualify authentication and push policies with your hosting service. |
+| Transfers | Local paths, file URLs, smart HTTPS and provider-backed SSH. Push sends whole objects. Local push requires complete source history. HTTPS and SSH pushes can stop at shared history, including a shared shallow boundary. Qualify authentication and push policies with your hosting service. |
 
 Missing revisions raise `KeyNotFoundException`. Missing objects raise
 `GitObjectNotFoundException`. Ambiguous names and prefixes raise
