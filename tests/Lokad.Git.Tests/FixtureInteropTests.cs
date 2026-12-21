@@ -8,6 +8,27 @@ public sealed class FixtureInteropTests
     [GitTheory]
     [InlineData(false)]
     [InlineData(true)]
+    public async Task MultiPackIndexDoesNotHideNewPacksAndBlocksConsolidation(bool sha256)
+    {
+        using var fixture = new ReaderFixture(sha256, packed: true);
+        var root = fixture.DirectoryPath;
+        await GitCli.RunAsync(root, "multi-pack-index", "write");
+        var repo = Repository.Open(root);
+        var extra = PackFixture.Blob("published later"u8.ToArray(), sha256);
+        var id = ObjectId.Parse(extra.Id);
+        Assert.Throws<GitObjectNotFoundException>(() => repo.ReadObject(id));
+        PackFixture.Write(Path.Combine(root, "objects", "pack"), sha256, [extra]);
+
+        Assert.Throws<NotSupportedException>(() => repo.Repack());
+        using var obj = repo.ReadObject(id);
+        Assert.Equal(extra.Data.Length, obj.Length);
+        Assert.Equal(fixture.TipId, repo.Resolve("HEAD").ToString());
+        await GitCli.RunAsync(root, "multi-pack-index", "verify");
+    }
+
+    [GitTheory]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task FollowsGitDeepeningABareCloneWithoutReopening(bool sha256)
     {
         using var fixture = new ReaderFixture(sha256, packed: true);

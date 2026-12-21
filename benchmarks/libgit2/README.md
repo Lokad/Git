@@ -85,71 +85,21 @@ the cost of hashing and temporary I/O.
 
 ## Select and check cases
 
-The default `--suite baseline` runs 28 cases covering loose and packed
-repositories, release inspection, history, trees and blobs. Select `refs` for
-short and qualified branch and tag lookups, a loose override, a missing
-reference, known commit reads and separate versus paired endpoints. These
-fixtures have 10 and 10,000 names including remote branches. The lookup
-returns a presence byte followed by the direct ID on success. Resolution
+Use `--suite baseline` (the default) for 28 loose and packed repository
+operations including release inspection, walks, trees and blobs.
+`--suite all` lists 92 cases. Filter by the job you care about. Each row
+should distinguish a public operation, a storage layout, a scale or a
+reader lifetime that can change a decision. A count of wins gives the
+same weight to a rare stress case and to a frequent request.
+
+The `refs` suite compares open, branch lookup and paired endpoints at
+10 and 10,000 names. The larger fixture also covers short and qualified
+tags, peeling, a loose override, a miss and independent endpoint reads.
+Lookups return a presence byte and the direct ID on success. Resolution
 returns the peeled commit ID. Endpoint reads return both commit records.
-Fresh cases include opening the repository in each timed operation.
-Measure open alone and a qualified tag with both table sizes. With
-10,000 names, also measure short and qualified branches, the short
-tag, a loose override, a miss and a pair of endpoints on fresh readers.
-
-The usual fresh cases reopen the same directory. The
-`refs10000-rotate3-*` cases cycle through three independent directories,
-exceeding the two slots that can recycle unclaimed buffers. Each layout
-measures open alone and open followed by a qualified tag lookup. The
-lookup makes the table immutable. Up to 16 published tables can be
-found through weak references and reused after a full byte comparison.
-These cases release readers between operations, so collection can
-affect both timings and allocations.
-
-| Layout | Remote names | ID pattern |
-| --- | --- | --- |
-| `rotate3` | Fixed length | One remote differs from the rest. Its position changes with the repository. |
-| `rotate3-cycle` | Fixed length | The ID changes every record. |
-| `rotate3-cluster` | Fixed length | The ID changes every four records. |
-| `rotate3-mixed` | Variable length, grouped by team | The ID changes every record. |
-
-The last three layouts cycle through three commit IDs, starting at a
-different ID in each repository. The runner checks all 9,996 remote names
-and IDs, then checks each query against libgit2 before timing. Each
-operation opens one repository with a single native call to select the
-directory. All cases use warm filesystem pages.
-
-The four `refs10000-pruned-*` cases keep all 10,000 names packed and
-remove the empty `refs/heads` and `refs/tags` directories. They check
-direct lookups of the same branch and tag by short and full name.
-The `refs10000-no-heads-*` and `refs10000-no-tags-*` cases remove only
-the named directory. Before timing, both readers look up the short
-name `v1` and compare the tag ID. This exercises a mix of short and
-qualified lookups after one namespace has been pruned.
-In the four `refs10000-restored-*` cases, both readers look up the
-packed tag while both directories are absent. Recreate the empty
-directories before validating and timing each short or full name on
-the same open readers. Directory changes are outside the timed loop.
-
-The `refs10000-nested-*` cases use the same packed table in two
-layouts. Look up `feature/work`, `release/2026/v1` and
-`origin/feature000123` by short and fully qualified name. The
-`present` layout keeps the loose parent directories empty. The
-`missing` layout omits the nested directories. Neither layout has a
-loose copy of the requested reference.
-
-The 20 `refs10000-depth-*` cases vary the number of directories below
-`refs/tags` while keeping the short name at 66 ASCII bytes. Each packed
-tag has a distinct first directory. Look up both spellings at depths
-2, 8, 9, 16 and 32 with every parent present or with the entire suffix
-missing on disk. The 12 warm `refs10000-long-*` cases use the same layouts
-with 242-byte suffixes at depths 32, 48 and 64. Depth 32 is shared
-so the effect of name length can be measured at fixed depth. Eight
-fresh cases use both spellings at depth 64 with 0, 2, 63 or 64
-directories present. The packed names stay the same in all four layouts.
-Long paths can exceed the reader's budget for retaining directory paths.
-The checkout path contributes to this budget. Each stress case carries
-the same weight as other cases in the aggregate count.
+Nested tag and remote names exercise real namespace lookups. A 242-byte
+tag suffix with 64 existing parent directories measures the cost of
+checking every ancestor for links. Treat it as a stress case.
 
 The `repack` suite requires an installed Git. It copies the generated history
 into three disposable repositories, then runs `git repack -adfF` with one
@@ -211,16 +161,12 @@ missing-path outcomes. A successful empty diff has zero output bytes.
   walk with time as the tiebreaker. Lokad.Git returns decoded commits while
   revwalk yields IDs. Keep this separate from the object API `Walk`.
   Use `--suite graph --filter 'merge*-Range-fresh'` for the same 100-result
-  range on 1,000, 10,000, 20,000, 25,000 and 100,000 commits. Each commit
-  adds a tree and a blob. The middle two large packs have 60,000 and
-  75,000 objects, on either side of the 16-bit pack ordinal limit.
-  Use `--suite graph --filter 'order-*'` to vary the storage order at
-  10,000 commits. Four layouts use identical IDs with the newest first,
-  objects grouped by type, even and odd commits in opposite halves, or
-  all objects shuffled. Two more put a long fork in one or two packs.
+  range on 1,000, 10,000 and 100,000 commits. Each commit adds a tree
+  and a blob. Use `--suite graph --filter 'order-*'` to compare newest-first
+  with shuffled objects at 10,000 commits and a long fork in one or two packs.
   The range excludes the merge of the two branches. Each request opens
   a fresh reader and returns the same 100 IDs for its graph.
-- `trees` checks first, middle and last reads from fresh opens, a warm
+- `trees` checks first and last reads from fresh opens, a warm
   miss and 3,000 shuffled distinct paths among 10,000 files. This exceeds
   the reader's 2,048-entry path limit. Compare an equal root with 100
   scattered changes alternating between content and executable bits.
@@ -234,9 +180,8 @@ missing-path outcomes. A successful empty diff has zero output bytes.
   implementations differ in raw object caching and verification.
 - `blobs` uses verified raw reads of source-like text and seeded
   high-entropy bytes from 64 KiB to 64 MiB. It includes a loose and packed
-  pair at 2 MiB. OFS chains of depth 1 and 8 and alternating OFS/REF
-  chains of depth 8, 32 and 50 edit the first, middle and last bytes,
-  insert and delete. A second 50-deep chain edits byte zero of a 256 KiB
+  pair at 2 MiB. A single OFS delta changes one byte. Mixed OFS/REF
+  chains of depth 8, 32 and 50 include edits, inserts and deletes. A second 50-deep chain edits byte zero of a 256 KiB
   binary file every time. An eight-deep chain edits 2 MiB versions that
   use temporary storage. Each intermediate object is verified before
   timing. Warm `ReadObject` calls can reuse a verified chain after

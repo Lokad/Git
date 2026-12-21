@@ -150,6 +150,8 @@ if (parallel || smoke)
     foreach (bool shared in new[] { false, true })
     foreach (bool same in new[] { false, true })
     {
+        // Both ownership modes use a single reader with one worker.
+        if (workers == 1 && shared) continue;
         string name = $"{(shared ? "shared" : "private")}-{(same ? "same" : "disjoint")}-{workers}";
         if (!Include(name)) continue;
         using var fixture = Empty();
@@ -631,10 +633,7 @@ if ((large || smoke) && Include("moves-limit"))
     }
 }
 
-var binaryChain = BlobCase.Cases.Single(b => b.Name == "mixed50binary");
-foreach (var blob in BlobCase.Cases.Where(b => b.Depth == 50 || b is { Depth: > 0, Size: > 1048576 })
-    .Append(binaryChain with { Name = "mixed50middle", EditAt = smoke ? 2048 : binaryChain.Size / 2 })
-    .Append(binaryChain with { Name = "mixed50last", EditAt = ^1 }))
+foreach (var blob in BlobCase.Cases.Where(b => b.Depth == 50 || b is { Depth: > 0, Size: > 1048576 }))
 {
     string label = "delta-" + blob.Name;
     bool warm = Include(label);
@@ -677,42 +676,7 @@ foreach (var blob in BlobCase.Cases.Where(b => b.Depth == 50 || b is { Depth: > 
     }
 }
 
-foreach (int boundary in new[] { 47, 8192, 16384, 65536, 1048576 })
-foreach (int size in new[] { boundary - 1, boundary, boundary + 1 })
-{
-    string label = $"payload-{size}";
-    if (!Include(label)) continue;
-    using var fixture = Empty();
-    var (id, expected) = new BlobCase(label, size, Entropy: true).Prepare(fixture, sha256, seed);
-    var reader = Repository.Open(fixture.DirectoryPath);
-    byte[] buffer = new byte[size];
-    Run(label, () =>
-    {
-        using var obj = reader.ReadObject(id);
-        obj.Content.ReadExactly(buffer);
-        return (obj.Length, Spilled: obj.Content is FileStream);
-    }, value => value.Length == size && value.Spilled == (size > 1048576) &&
-        expected.AsSpan().SequenceEqual(buffer));
-}
-
-foreach (int boundary in new[] { 16384, 65536 })
-foreach (int size in new[] { boundary - 1, boundary, boundary + 1 })
-{
-    bool pack = boundary == 65536;
-    string label = $"{(pack ? "pack" : "compressed")}-{size}";
-    if (!Include(label)) continue;
-    using var fixture = Empty();
-    var (id, expected) = StorageTransitions.Prepare(fixture, sha256, seed, size, pack);
-    var bytes = new byte[expected.Length];
-    Run(label, () =>
-    {
-        using var stream = Repository.Open(fixture.DirectoryPath).OpenBlob(id);
-        stream.ReadExactly(bytes);
-        return stream.Length;
-    }, n => n == bytes.Length && bytes.AsSpan().SequenceEqual(expected));
-}
-
-foreach (int size in new[] { 65535, 65536, 65537, 2 << 20 })
+foreach (int size in new[] { 65536, 2 << 20 })
 {
     string label = $"seek-{size}";
     if (!Include(label)) continue;
@@ -862,54 +826,6 @@ foreach (int count in new[] { 10, 10000 })
     Measure(label + "-changed", Read, Check, Publish);
 }
 
-foreach (bool sorted in new[] { false, true })
-{
-    string scenario = sorted ? "refs-endpoints-sorted" : "refs-endpoints";
-    if (!Include(scenario)) continue;
-    using var fixture = new ReaderFixture(sha256, true);
-    int count = smoke ? 100 : 10_000;
-    string path = Path.Combine(fixture.DirectoryPath, "packed-refs");
-    DateTime stamp = File.GetLastWriteTimeUtc(path);
-    var versions = new[] { fixture.FirstCommitId, fixture.TipId }.Select(ObjectId.Parse).ToArray();
-    var from = ObjectId.Parse(fixture.TaggedCommitId);
-    string suffix = " refs/heads/main\n" + string.Concat(Enumerable.Range(1, count - 2)
-        .Select(i => $"{fixture.TipId} refs/remotes/origin/feature{i:D6}\n")) + $"{fixture.TagId} refs/tags/v1\n";
-    string header = sorted ? "# pack-refs with: sorted \n" : "";
-    var tables = versions.Select(id => System.Text.Encoding.ASCII.GetBytes(header + id + suffix)).ToArray();
-    void Publish(int i)
-    {
-        File.WriteAllBytes(path + ".lock", tables[i % 2]);
-        File.SetLastWriteTimeUtc(path + ".lock", stamp);
-        File.Move(path + ".lock", path, true);
-    }
-
-    foreach (bool full in new[] { false, true })
-    foreach (bool pair in new[] { false, true })
-    {
-        string tag = full ? "refs/tags/v1" : "v1", branch = full ? "refs/heads/main" : "main";
-        string label = $"{scenario}-{(full ? "full" : "short")}-{(pair ? "pair" : "independent")}";
-        Publish(0);
-        var reader = Repository.Open(fixture.DirectoryPath);
-        (GitCommit From, GitCommit To) Read() => pair
-            ? reader.ReadCommitPair(tag, branch)
-            : (reader.ReadCommit(reader.ResolveCommit(tag)), reader.ReadCommit(reader.ResolveCommit(branch)));
-        bool Valid(int i, (GitCommit From, GitCommit To) result) =>
-            result.From.Id == from && result.To.Id == versions[i % 2];
-        void Check(int i, (GitCommit From, GitCommit To) result)
-        {
-            if (!Valid(i, result)) throw new InvalidDataException("Stale endpoint.");
-        }
-        Run(label + "-stable", Read, value => Valid(0, value));
-        for (int i = 1; i <= 3; i++)
-        {
-            Publish(i);
-            Check(i, Read());
-        }
-        Console.WriteLine($"# verified {label}-changed");
-        Measure(label + "-changed", Read, Check, Publish);
-    }
-}
-
 foreach (int count in new[] { 1, 8, 32 })
 {
     string label = $"refs-resident-{count}";
@@ -942,42 +858,6 @@ if ((large || smoke) && Include("refs-100000"))
     string remote = $"origin/feature{n - 3:D6}";
     Run("refs-100000-remote", () => reader.ResolveCommit(remote), id => id == expected);
     Run("refs-100000-enumerate", () => reader.EnumerateReferences().Count(), actual => actual == n);
-}
-
-if ((large || smoke) && Include("capacity"))
-{
-    using var fixture = Empty();
-    var workload = new IndexCapacity(fixture, sha256, smoke);
-    workload.Populate(false);
-    Run("capacity-fit", workload.Read, workload.Check);
-    workload.Populate(true);
-    Run("capacity-overflow", workload.Read, workload.Check);
-    workload.InterleaveFrequentReads();
-    Run("capacity-mixed", workload.Read, workload.Check);
-}
-
-foreach (int count in new[] { 65534, 65535, 65536 })
-{
-    string label = $"index-{count}";
-    if (!(large || smoke) || !Include(label)) continue;
-    using var fixture = Empty();
-    int n = smoke ? 128 + count - 65534 : count;
-    var random = new Random(seed);
-    var rows = Enumerable.Range(0, n).Select(_ =>
-    {
-        var content = new byte[32];
-        random.NextBytes(content);
-        return PackFixture.Blob(content, sha256);
-    }).ToArray();
-    PackFixture.Write(Path.Combine(fixture.DirectoryPath, "objects", "pack"), sha256, rows);
-    var id = ObjectId.Parse(rows[^1].Id);
-    byte[] buffer = new byte[32];
-    Run(label, () =>
-    {
-        using var obj = Repository.Open(fixture.DirectoryPath).ReadObject(id);
-        obj.Content.ReadExactly(buffer);
-        return obj.Length;
-    }, length => length == buffer.Length && buffer.AsSpan().SequenceEqual(rows[^1].Data));
 }
 
 if (Include("history-shapes"))
@@ -1029,12 +909,12 @@ if (Include("shared-subtree"))
     }, entries => entries.Length == tips.Length && entries.All(e => e == last));
 }
 
-foreach (int roots in new[] { 128, 2048, 2049, 4096 })
+foreach (int roots in new[] { 128, 4096 })
 {
     string label = $"subtree-resident-{roots}";
     if (!(large || smoke) || !Include(label)) continue;
     using var fixture = Empty();
-    var (tips, _, last) = Generate(fixture).SharedSubtree(smoke ? 32 : 4096, smoke ? 4 : roots);
+    var (tips, _, last) = Generate(fixture).SharedSubtree(smoke ? 32 : 4096, smoke ? roots / 32 : roots);
     var output = new GitTreeEntry?[tips.Length];
     var reader = Repository.Open(fixture.DirectoryPath);
     GitTreeEntry?[] Read()
@@ -1055,29 +935,6 @@ foreach (int roots in new[] { 128, 2048, 2049, 4096 })
         Console.WriteLine($"# {label} retained_B={retained}");
     }
     Run(label, Read, Check);
-}
-
-if ((large || smoke) && Include("subtree-access"))
-{
-    using var fixture = Empty();
-    // Each short path costs 512 B of the 1 MiB budget.
-    int capacity = smoke ? 8 : 2048;
-    var (tips, _, last) = Generate(fixture).SharedSubtree(smoke ? 32 : 4096, 2 * capacity);
-    var access = new PathAccess(capacity, seed);
-    foreach (var (name, passes) in access.Orders())
-    {
-        string label = "subtree-access-" + name;
-        var reader = Repository.Open(fixture.DirectoryPath);
-        var output = new GitTreeEntry?[passes[0].Length];
-        int step = 0;
-        Run(label, () =>
-        {
-            var order = passes[step++ % passes.Length];
-            for (int i = 0; i < order.Length; i++) output[i] = reader.FindEntry(tips[order[i]], last.Path);
-            return output;
-        }, entries => entries.All(entry => entry == last));
-        if (!smoke) access.Report(label, passes, samples);
-    }
 }
 
 if ((large || smoke) && Include("raw-passes"))
@@ -1126,83 +983,19 @@ if ((large || smoke) && Include("raw-passes"))
     }
 }
 
-if (git && Include("multi-pack-index"))
-{
-    using var fixture = Empty();
-    int packs = smoke ? 8 : 256;
-    var rows = Generate(fixture).StorageSeries(packs, packs * 8);
-    string root = fixture.DirectoryPath;
-    var extra = PackFixture.Blob("published after the multi-pack-index"u8.ToArray(), sha256);
-    var missing = ObjectId.Parse(extra.Id);
-    var reader = Repository.Open(root);
-    Query("plain", false);
-    GitCli.RunAsync(root, "multi-pack-index", "write").GetAwaiter().GetResult();
-    GitCli.RunAsync(root, "multi-pack-index", "verify").GetAwaiter().GetResult();
-    Query("indexed", false);
-    PackFixture.Write(Path.Combine(root, "objects", "pack"), sha256, [extra]);
-    Query("stale", true);
-
-    void Query(string layout, bool published)
-    {
-        string prefix = "multi-pack-index-" + layout;
-        using var oracle = new MemoryStream();
-        foreach (var row in rows) Append(row.Id, row.Payload);
-        if (published) Append(missing, extra.Data);
-        else oracle.Write(System.Text.Encoding.ASCII.GetBytes($"{missing} missing\n"));
-        void Append(ObjectId id, byte[] payload)
-        {
-            oracle.Write(System.Text.Encoding.ASCII.GetBytes($"{id} blob {payload.Length}\n"));
-            oracle.Write(payload);
-            oracle.WriteByte(10);
-        }
-        var commands = System.Text.Encoding.ASCII.GetBytes(string.Concat(rows.Select(r => r.Id + "\n")) + missing + "\n");
-        var expected = oracle.ToArray();
-        Run(prefix + "-git", () => GitCli.RunWithInputAsync(root, commands, "cat-file", "--batch")
-            .GetAwaiter().GetResult(), bytes => bytes.AsSpan().SequenceEqual(expected));
-        var buffer = new byte[rows.Length * 2048];
-        Run(prefix + "-managed", () =>
-        {
-            for (int i = 0; i < rows.Length; i++)
-            {
-                using var obj = reader.ReadObject(rows[i].Id);
-                if (obj.Length != 2048 || obj.Kind != GitObjectKind.Blob)
-                    throw new InvalidDataException("Incorrect packed blob.");
-                obj.Content.ReadExactly(buffer.AsSpan(i * 2048, 2048));
-            }
-            return buffer;
-        }, data =>
-        {
-            for (int i = 0; i < rows.Length; i++)
-                if (!rows[i].Payload.AsSpan().SequenceEqual(data.AsSpan(i * 2048, 2048))) return false;
-            return true;
-        });
-        var tail = new byte[extra.Data.Length];
-        Run(prefix + "-last", () =>
-        {
-            try
-            {
-                using var obj = reader.ReadObject(missing);
-                obj.Content.ReadExactly(tail);
-                return obj.Length;
-            }
-            catch (GitObjectNotFoundException e) when (e.Id == missing) { return -1L; }
-        }, n => published ? n == tail.Length && tail.AsSpan().SequenceEqual(extra.Data) : n == -1);
-    }
-}
-
-void FreshRange(string root, string label, ObjectId[] ids, int take, bool timeGit)
+void FreshRange(string root, string label, ObjectId[] ids, int take)
 {
     var left = ids[^(take + 1)];
     var expected = ids.TakeLast(take).Reverse().ToArray();
-    var output = System.Text.Encoding.ASCII.GetBytes(string.Join("\n", expected.AsEnumerable()) + "\n");
-    byte[] GitRange() => GitCli.RunAsync(root, "-c", "core.commitGraph=true", "rev-list",
-        $"{left}..{ids[^1]}").GetAwaiter().GetResult();
-    if (timeGit) Run(label + "-git", GitRange, bytes => bytes.AsSpan().SequenceEqual(output));
-    else if (git && !GitRange().AsSpan().SequenceEqual(output))
-        throw new InvalidDataException("Unexpected Git range.");
+    if (git)
+    {
+        var output = System.Text.Encoding.ASCII.GetBytes(string.Join("\n", expected.AsEnumerable()) + "\n");
+        var actual = GitCli.RunAsync(root, "rev-list", $"{left}..{ids[^1]}").GetAwaiter().GetResult();
+        if (!actual.AsSpan().SequenceEqual(output)) throw new InvalidDataException("Unexpected Git range.");
+    }
 
     var buffer = new ObjectId[take];
-    Run(timeGit ? label + "-managed" : label, () =>
+    Run(label, () =>
     {
         int n = 0;
         foreach (var commit in Repository.Open(root).WalkRange(left, ids[^1]))
@@ -1211,8 +1004,7 @@ void FreshRange(string root, string label, ObjectId[] ids, int take, bool timeGi
     }, n => n == buffer.Length && buffer.SequenceEqual(expected));
 }
 
-// Keep the answer fixed while increasing the excluded ancestry. Each
-// commit adds three objects. The middle two cases cross 65,535 objects.
+// Keep the answer fixed while increasing the excluded ancestry.
 foreach (int depth in Workloads.RangeDepths)
 {
     string label = $"range-depth-{depth}";
@@ -1220,7 +1012,7 @@ foreach (int depth in Workloads.RangeDepths)
     using var fixture = Empty();
     int count = smoke ? 100 + 10 * (depth / 10000) : depth;
     var ids = Generate(fixture).Graph(count, merges: true);
-    FreshRange(fixture.DirectoryPath, label, ids, smoke ? 10 : 100, timeGit: false);
+    FreshRange(fixture.DirectoryPath, label, ids, smoke ? 10 : 100);
 }
 
 foreach (string layout in Workloads.RangeLayouts)
@@ -1229,7 +1021,7 @@ foreach (string layout in Workloads.RangeLayouts)
     if (!(large || smoke) || !Include(label)) continue;
     using var fixture = Empty();
     var ids = Generate(fixture).RangeByLayout(smoke ? 300 : 10000, layout);
-    FreshRange(fixture.DirectoryPath, label, ids, 100, timeGit: false);
+    FreshRange(fixture.DirectoryPath, label, ids, 100);
 }
 
 foreach (string layout in RangePacks.Layouts)
@@ -1239,7 +1031,7 @@ foreach (string layout in RangePacks.Layouts)
     using var fixture = Empty();
     string? source = smoke ? null : Environment.GetEnvironmentVariable("LOKAD_GIT_RANGE_PACKS");
     var ids = RangePacks.Prepare(Generate(fixture), sha256, layout, smoke, source);
-    FreshRange(fixture.DirectoryPath, label, ids, smoke ? 10 : 100, timeGit: false);
+    FreshRange(fixture.DirectoryPath, label, ids, smoke ? 10 : 100);
 }
 
 if (git && Include("range-repeat"))
@@ -1248,7 +1040,7 @@ if (git && Include("range-repeat"))
     string root = fixture.DirectoryPath;
     var ids = RangePacks.Prepare(Generate(fixture), sha256, "standard", smoke, null);
     int take = smoke ? 10 : 100;
-    FreshRange(root, "range-repeat-fresh", ids, take, timeGit: false);
+    FreshRange(root, "range-repeat-fresh", ids, take);
     var left = ids[^(take + 1)];
     // The tip merges two siblings. Its second parent excludes both the
     // merge and the first parent while retaining the rest of the range.
@@ -1270,38 +1062,6 @@ if (git && Include("range-repeat"))
     Run("range-repeat-identical", () => Read(0), n => Check(n, 0));
     int step = 0;
     Run("range-repeat-moving", () => Read(++step % 2), n => Check(n, step % 2));
-}
-
-if (git && Include("commit-graph"))
-{
-    using var fixture = Empty();
-    var generator = Generate(fixture);
-    string root = fixture.DirectoryPath;
-    int total = smoke ? 100 : 10000, take = smoke ? 10 : 100;
-    var first = generator.Graph(total - 2 * take, merges: true);
-    byte[] Git(params string[] arguments) => GitCli.RunAsync(root, arguments).GetAwaiter().GetResult();
-    Git("commit-graph", "write", "--reachable", "--split=no-merge");
-    var ids = generator.ExtendGraph(first, total, merges: true);
-    string info = Path.Combine(root, "objects", "info");
-    var chain = Path.Combine(info, "commit-graphs");
-    var hidden = Path.Combine(root, "held");
-    void Query(string layout, int layers)
-    {
-        if (layers > 0 && File.ReadAllLines(Path.Combine(chain, "commit-graph-chain")).Length != layers)
-            throw new InvalidDataException("Unexpected split graph layer count.");
-        if (layout != "plain") Git("commit-graph", "verify");
-        FreshRange(root, $"commit-graph-{layout}-short", ids, take, timeGit: true);
-        FreshRange(root, $"commit-graph-{layout}-long", ids, total / 2, timeGit: true);
-    }
-    Directory.Move(chain, hidden);
-    Query("plain", 0);
-    Directory.Move(hidden, chain);
-    Query("stale", 1);
-    Git("commit-graph", "write", "--reachable", "--split=no-merge");
-    Query("split", 2);
-    Git("commit-graph", "write", "--reachable");
-    if (!File.Exists(Path.Combine(info, "commit-graph"))) throw new InvalidDataException("Missing graph.");
-    Query("single", 0);
 }
 
 if (large && Include("graph-100000"))

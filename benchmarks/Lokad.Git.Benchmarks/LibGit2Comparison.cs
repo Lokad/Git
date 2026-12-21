@@ -54,7 +54,7 @@ internal static partial class LibGit2Comparison
     }
 
     private static void Compare(Case item, string directory, ObjectId tip, ObjectId previous, bool smoke,
-        RepositoryOptions? options, GitPath[]? paths = null, ObjectId[]? ids = null, string[]? cycle = null)
+        RepositoryOptions? options, GitPath[]? paths = null, ObjectId[]? ids = null)
     {
         string label = item.Label;
         bool fresh = item.Fresh;
@@ -80,22 +80,12 @@ internal static partial class LibGit2Comparison
         try
         {
             byte[] buffer = new byte[item.Capacity];
-            // The two readers calibrate independently. Keep each cursor across
-            // batches so that even a batch of one visits all repositories.
-            int managedIndex = 0, nativeIndex = 0;
-            string Next(ref int index)
-            {
-                string current = cycle![index];
-                if (++index == cycle.Length) index = 0;
-                return current;
-            }
-
             int Managed(int count)
             {
                 int length = 0;
                 for (int i = 0; i < count; i++)
                 {
-                    var repo = warm ?? Repository.Open(cycle == null ? directory : Next(ref managedIndex), options);
+                    var repo = warm ?? Repository.Open(directory, options);
                     length = Execute(repo, item, tip, previous, path, buffer, paths, ids);
                 }
                 return length;
@@ -108,44 +98,8 @@ internal static partial class LibGit2Comparison
                 Query.EndpointPair => Query.Endpoints,
                 _ => query
             };
-            int Native(int count)
-            {
-                if (cycle == null)
-                    return lokad_git_run(native, directory, nativeQuery, tipHex, baseHex, input, limit, buffer, buffer.Length, count);
-                int length = 0;
-                for (int i = 0; i < count; i++)
-                {
-                    length = lokad_git_run(native, Next(ref nativeIndex), nativeQuery, tipHex, baseHex,
-                        input, limit, buffer, buffer.Length, 1);
-                    if (length < 0) break;
-                }
-                return length;
-            }
-
-            if (item.Fixture == Restored)
-            {
-                Directory.Delete(Path.Combine(directory, "refs", "heads"));
-                Directory.Delete(Path.Combine(directory, "refs", "tags"));
-            }
-
-            if (item.Fixture is NoHeads or NoTags or Restored)
-            {
-                // Exercise both namespaces before timing even a fully qualified name.
-                var prime = item with { Argument = "v1" };
-                int length = Execute(warm!, prime, tip, previous, new GitPath("v1"), buffer, null, null);
-                byte[] tag = buffer[..length];
-                Array.Clear(buffer);
-                if (length != 21 || lokad_git_run(native, directory, Query.Reference, tipHex, baseHex,
-                        "v1\0"u8.ToArray(), limit, buffer, buffer.Length, 1) != length ||
-                    !tag.AsSpan().SequenceEqual(buffer.AsSpan(0, length)))
-                    throw new InvalidOperationException($"Warm-up tag mismatch for {label}.");
-            }
-
-            if (item.Fixture == Restored)
-            {
-                Directory.CreateDirectory(Path.Combine(directory, "refs", "heads"));
-                Directory.CreateDirectory(Path.Combine(directory, "refs", "tags"));
-            }
+            int Native(int count) =>
+                lokad_git_run(native, directory, nativeQuery, tipHex, baseHex, input, limit, buffer, buffer.Length, count);
 
             int size = Managed(1);
             byte[] expected = buffer[..size];
@@ -156,13 +110,6 @@ internal static partial class LibGit2Comparison
             }
             Array.Fill(buffer, (byte)0xFF, 0, size);
             Validate(Native(1));
-            for (int i = 1; i < (cycle?.Length ?? 1); i++)
-            {
-                Array.Fill(buffer, (byte)0xFF, 0, size);
-                Validate(Managed(1));
-                Array.Fill(buffer, (byte)0xFF, 0, size);
-                Validate(Native(1));
-            }
             Console.WriteLine($"# verified {label} ({size} bytes)");
             if (smoke) return;
 

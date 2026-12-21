@@ -5,48 +5,9 @@ namespace Lokad.Git.Benchmarks;
 
 internal static partial class LibGit2Comparison
 {
-    private const string PrunedRefs = "refs10000-pruned";
-    private const string NoHeads = "refs10000-no-heads";
-    private const string NoTags = "refs10000-no-tags";
-    private const string Restored = "refs10000-restored";
     private const string NestedPresent = "refs10000-nested-present";
-    private const string NestedMissing = "refs10000-nested-missing";
-    private const string DepthPresent = "refs10000-depth-present";
-    private const string DepthMissing = "refs10000-depth-missing";
     private const string LongPresent = "refs10000-long-present";
-    private const string LongMissing = "refs10000-long-missing";
-    private const string Partial2 = "refs10000-long-partial2";
-    private const string Partial63 = "refs10000-long-partial63";
-    private const string Rotating = "refs10000-rotate3";
-    private const string Cycling = Rotating + "-cycle";
-    private const string Clustered = Rotating + "-cluster";
-    private const string Mixed = Rotating + "-mixed";
-    private static readonly string[] RotationLayouts = [Rotating, Cycling, Clustered, Mixed];
-    private static readonly string[] ReferenceLayouts =
-        ["refs10", "refs10000", PrunedRefs, NoHeads, NoTags, Restored, NestedPresent, NestedMissing,
-            DepthPresent, DepthMissing, LongPresent, LongMissing, Partial2, Partial63];
-    private static readonly (string Kind, string Prefix, string Name)[] NestedNames =
-    [
-        ("branch", "refs/heads/", "feature/work"),
-        ("tag", "refs/tags/", "release/2026/v1"),
-        ("remote", "refs/remotes/", "origin/feature000123")
-    ];
-
-    // Keep the suffix length fixed within each layout. Each depth has a distinct first directory.
-    private static readonly (int Depth, string Name)[] DepthTags = MakeTags(66, 2, 8, 9, 16, 32);
-    private static readonly (int Depth, string Name)[] LongTags = MakeTags(242, 32, 48, 64);
-
-    private static (int Depth, string Name)[] MakeTags(int length, params int[] depths) =>
-        depths.Select(depth => (Depth: depth, Name: new string('s', length - 1 - 2 * depth) + "/" +
-                string.Concat(Enumerable.Repeat("x/", depth - 1)) + "v1"))
-            .OrderBy(t => t.Name, StringComparer.Ordinal).ToArray();
-
-    private static (int Depth, string Name)[] TagsFor(string layout) => layout switch
-    {
-        DepthPresent or DepthMissing => DepthTags,
-        LongPresent or LongMissing or Partial2 or Partial63 => LongTags,
-        _ => []
-    };
+    private static readonly string DeepTag = new string('s', 113) + "/" + string.Concat(Enumerable.Repeat("x/", 63)) + "v1";
 
     private sealed record Case(string Suite, string Fixture, string Name, Query Query,
         bool Fresh = false, string Argument = "", int Capacity = 32768, int Limit = int.MaxValue)
@@ -84,59 +45,24 @@ internal static partial class LibGit2Comparison
         foreach (var layout in RangePacks.Layouts.Append("standard"))
             yield return new("repack", "compression-" + layout, "compression-" + layout, Query.Range, true);
 
-        foreach (var layout in RotationLayouts)
+        foreach (string layout in new[] { "refs10", "refs10000" })
         {
             yield return new("refs", layout, layout, Query.Open, true);
-            yield return new("refs", layout, layout + "-full-tag", Query.Reference, true, "refs/tags/v1");
-        }
-        foreach (var layout in ReferenceLayouts)
-        {
-            if (TagsFor(layout) is { Length: > 0 } tags)
-            {
-                foreach (var (depth, name) in tags)
-                {
-                    if (depth == 64)
-                    {
-                        yield return new("refs", layout, $"{layout}-{depth}-full-tag", Query.Reference, true, "refs/tags/" + name);
-                        yield return new("refs", layout, $"{layout}-{depth}-tag", Query.Reference, true, name);
-                    }
-                    if (layout is Partial2 or Partial63) continue;
-                    yield return new("refs", layout, $"{layout}-{depth}-full-tag", Query.Reference, Argument: "refs/tags/" + name);
-                    yield return new("refs", layout, $"{layout}-{depth}-tag", Query.Reference, Argument: name);
-                }
-                continue;
-            }
-            if (layout is NestedPresent or NestedMissing)
-            {
-                foreach (var (kind, prefix, name) in NestedNames)
-                {
-                    yield return new("refs", layout, $"{layout}-full-{kind}", Query.Reference, Argument: prefix + name);
-                    yield return new("refs", layout, $"{layout}-{kind}", Query.Reference, Argument: name);
-                }
-                continue;
-            }
-            bool pruned = layout is PrunedRefs or NoHeads or NoTags or Restored;
-            if (!pruned) yield return new("refs", layout, layout, Query.Open, true);
-            foreach (var (suffix, name) in new[] { ("branch", "main"), ("tag", "v1"),
-                ("full-branch", "refs/heads/main"), ("full-tag", "refs/tags/v1"), ("override", "topic") })
-            {
-                if (pruned && suffix == "override") continue;
-                if (!pruned && (layout == "refs10000" || suffix == "full-tag"))
-                    yield return new("refs", layout, $"{layout}-{suffix}", Query.Reference, true, name);
-                yield return new("refs", layout, $"{layout}-{suffix}", Query.Reference, Argument: name);
-                if (!pruned) yield return new("refs", layout, $"{layout}-{suffix}", Query.Resolve, Argument: name);
-            }
-            if (pruned) continue;
-            if (layout == "refs10000")
-            {
-                yield return new("refs", layout, $"{layout}-miss", Query.Reference, true, "absent");
-                yield return new("refs", layout, layout, Query.EndpointPair, true);
-            }
-            yield return new("refs", layout, $"{layout}-miss", Query.Reference, Argument: "absent");
-            yield return new("refs", layout, layout, Query.Commit);
-            yield return new("refs", layout, layout, Query.Endpoints);
+            yield return new("refs", layout, layout + "-branch", Query.Reference, Argument: "main");
             yield return new("refs", layout, layout, Query.EndpointPair);
         }
+        const string refs = "refs10000";
+        yield return new("refs", refs, refs + "-full-tag", Query.Reference, true, "refs/tags/v1");
+        yield return new("refs", refs, refs + "-full-tag", Query.Reference, Argument: "refs/tags/v1");
+        yield return new("refs", refs, refs + "-tag", Query.Reference, Argument: "v1");
+        yield return new("refs", refs, refs + "-override", Query.Reference, Argument: "topic");
+        yield return new("refs", refs, refs + "-miss", Query.Reference, Argument: "absent");
+        yield return new("refs", refs, refs + "-tag", Query.Resolve, Argument: "v1");
+        yield return new("refs", refs, refs, Query.EndpointPair, true);
+        yield return new("refs", refs, refs, Query.Endpoints);
+        yield return new("refs", NestedPresent, NestedPresent + "-tag", Query.Reference, Argument: "release/2026/v1");
+        yield return new("refs", NestedPresent, NestedPresent + "-remote", Query.Reference, Argument: "origin/feature000123");
+        yield return new("refs", LongPresent, LongPresent + "-64-full-tag", Query.Reference, Argument: "refs/tags/" + DeepTag);
 
         foreach (string order in Workloads.RangeLayouts)
             yield return new("graph", "order-" + order, "order-" + order, Query.Range, true);
@@ -167,7 +93,6 @@ internal static partial class LibGit2Comparison
         }
         const string tree = "tree10000";
         yield return new("trees", tree, tree + "-first", Query.Find, true, "file00000.txt");
-        yield return new("trees", tree, tree + "-middle", Query.Find, true, "file05000.txt");
         yield return new("trees", tree, tree + "-last", Query.Find, true, "file09999.txt");
         yield return new("trees", tree, tree, Query.MissingPath, Argument: "file09999.zz");
         yield return new("trees", tree, tree + "-3000", Query.Paths, Capacity: 3000 * 20);
@@ -260,20 +185,6 @@ internal static partial class LibGit2Comparison
                             }
                         }
                         break;
-                    case "refs" when RotationLayouts.Contains(group.Key):
-                        using (var first = new ReaderFixture(false, true))
-                        using (var second = new ReaderFixture(false, true))
-                        using (var third = new ReaderFixture(false, true))
-                        {
-                            PrepareRefs(first, group.Key, 0);
-                            PrepareRefs(second, group.Key, 1);
-                            PrepareRefs(third, group.Key, 2);
-                            string[] cycle = [first.DirectoryPath, second.DirectoryPath, third.DirectoryPath];
-                            foreach (var item in group)
-                                Compare(item, first.DirectoryPath, ObjectId.Parse(first.TipId),
-                                    ObjectId.Parse(first.TaggedCommitId), smoke, options, cycle: cycle);
-                        }
-                        break;
                     case "refs":
                         using (var fixture = new ReaderFixture(false, true))
                         {
@@ -340,119 +251,55 @@ internal static partial class LibGit2Comparison
         finally { history?.Cleanup(); }
     }
 
-    private static void PrepareRefs(ReaderFixture fixture, string layout, int rotation = -1)
+    private static void PrepareRefs(ReaderFixture fixture, string layout)
     {
         int count = layout == "refs10" ? 10 : 10_000;
-        var tags = TagsFor(layout);
-        bool nested = tags.Length > 0 || layout is NestedPresent or NestedMissing;
-        bool present = layout is NestedPresent or DepthPresent or LongPresent;
-        int partial = layout switch { Partial2 => 2, Partial63 => 63, _ => 0 };
-        bool varying = layout is Cycling or Clustered or Mixed;
-        string RemoteId(int index)
-        {
-            if (!varying) return index == rotation ? fixture.FirstCommitId : fixture.TipId;
-            int group = layout == Clustered ? index / 4 : index;
-            return ((group + rotation) % 3) switch
-            {
-                0 => fixture.FirstCommitId,
-                1 => fixture.TaggedCommitId,
-                _ => fixture.TipId
-            };
-        }
-
-        string RemoteName(int index) => layout == Mixed
-            ? $"refs/remotes/team{index / 500:D2}/{index:D6}/{new string('x', index % 12 + 2)}"
-            : $"refs/remotes/origin/feature{index:D6}";
-
-        using (var writer = File.CreateText(Path.Combine(fixture.DirectoryPath, "packed-refs")))
+        bool nested = layout is NestedPresent or LongPresent;
+        bool deep = layout == LongPresent;
+        string root = fixture.DirectoryPath;
+        using (var writer = File.CreateText(Path.Combine(root, "packed-refs")))
         {
             writer.NewLine = "\n";
             writer.WriteLine("# pack-refs with: peeled fully-peeled sorted ");
             if (nested) writer.WriteLine($"{fixture.TipId} refs/heads/feature/work");
             writer.WriteLine($"{fixture.TipId} refs/heads/main");
             writer.WriteLine($"{fixture.FirstCommitId} refs/heads/topic");
-            int remotes = count - (nested ? 6 : 4) - tags.Length;
+            int remotes = count - (nested ? 6 : 4) - (deep ? 1 : 0);
             for (int i = 0; i < remotes; i++)
-                writer.WriteLine($"{RemoteId(i)} {RemoteName(i)}");
+                writer.WriteLine($"{fixture.TipId} refs/remotes/origin/feature{i:D6}");
             writer.WriteLine($"{fixture.FirstCommitId} refs/tags/light");
             if (nested) writer.WriteLine($"{fixture.FirstCommitId} refs/tags/release/2026/v1");
-            foreach (var (_, name) in tags)
-                writer.WriteLine($"{fixture.FirstCommitId} refs/tags/{name}");
+            if (deep) writer.WriteLine($"{fixture.FirstCommitId} refs/tags/{DeepTag}");
             writer.WriteLine($"{fixture.TagId} refs/tags/v1");
             writer.WriteLine($"^{fixture.TaggedCommitId}");
         }
-        bool hasOverride = layout is not (PrunedRefs or NoHeads or Restored);
-        if (layout is PrunedRefs or NoHeads)
-            Directory.Delete(Path.Combine(fixture.DirectoryPath, "refs/heads"));
-        if (hasOverride)
-            File.WriteAllText(Path.Combine(fixture.DirectoryPath, "refs/heads/topic"), fixture.TaggedCommitId + "\n");
-        if (layout is PrunedRefs or NoTags)
-            Directory.Delete(Path.Combine(fixture.DirectoryPath, "refs/tags"));
-        if (present)
+        File.WriteAllText(Path.Combine(root, "refs/heads/topic"), fixture.TaggedCommitId + "\n");
+        if (nested)
         {
-            foreach (var (_, prefix, name) in NestedNames)
-                Directory.CreateDirectory(Path.GetDirectoryName(Path.Combine(fixture.DirectoryPath, prefix + name))!);
+            Directory.CreateDirectory(Path.Combine(root, "refs/heads/feature"));
+            Directory.CreateDirectory(Path.Combine(root, "refs/remotes/origin"));
+            Directory.CreateDirectory(Path.Combine(root, "refs/tags/release/2026"));
         }
-        foreach (var (depth, name) in tags)
-        {
-            int levels = present ? depth : depth == 64 ? partial : 0;
-            if (levels == 0) continue;
-            string path = Path.Combine(fixture.DirectoryPath, "refs/tags", string.Join('/', name.Split('/').Take(levels)));
-            Directory.CreateDirectory(path);
-        }
-        var repo = Repository.Open(fixture.DirectoryPath);
+        if (deep) Directory.CreateDirectory(Path.GetDirectoryName(Path.Combine(root, "refs/tags", DeepTag))!);
+
+        var repo = Repository.Open(root);
         if (repo.EnumerateReferences().Count() != count || repo.FindReference("absent") != null ||
             repo.FindReference("v1")?.Id != ObjectId.Parse(fixture.TagId) ||
-            repo.ResolveCommit("topic").ToString() != (hasOverride ? fixture.TaggedCommitId : fixture.FirstCommitId) ||
+            repo.ResolveCommit("topic").ToString() != fixture.TaggedCommitId ||
             repo.ResolveCommit("refs/tags/v1").ToString() != fixture.TaggedCommitId ||
-            repo.ResolveCommit("main").ToString() != fixture.TipId)
-            throw new InvalidDataException("Unexpected reference fixture.");
-        if (rotation >= 0)
-        {
-            int index = 0;
-            foreach (var reference in repo.EnumerateReferences())
-            {
-                if (!reference.Name.StartsWith("refs/remotes/", StringComparison.Ordinal)) continue;
-                if (reference.Name != RemoteName(index) || reference.Id != ObjectId.Parse(RemoteId(index)))
-                    throw new InvalidDataException($"Unexpected remote at {index} in {layout}.");
-                index++;
-            }
-            if (index != count - 4) throw new InvalidDataException($"Unexpected remote count in {layout}.");
-        }
-        if (nested)
-            foreach (var (kind, prefix, name) in NestedNames)
-            {
-                string path = Path.Combine(fixture.DirectoryPath, prefix + name);
-                var expected = ObjectId.Parse(kind == "tag" ? fixture.FirstCommitId : fixture.TipId);
-                if (Directory.Exists(Path.GetDirectoryName(path)) != present ||
-                    repo.FindReference(name)?.Id != expected || repo.FindReference(prefix + name)?.Id != expected)
-                    throw new InvalidDataException($"Unexpected nested reference {name} in {layout}.");
-            }
-        int length = tags == LongTags ? 242 : 66;
-        foreach (var (depth, name) in tags)
-        {
-            var expected = new GitReference("refs/tags/" + name, ObjectId.Parse(fixture.FirstCommitId));
-            string path = Path.Combine(fixture.DirectoryPath, "refs/tags");
-            int existing = 0;
-            foreach (string part in name.Split('/').Take(depth))
-            {
-                path = Path.Combine(path, part);
-                if (!Directory.Exists(path)) break;
-                existing++;
-            }
-            if (name.Length != length || name.Count(c => c == '/') != depth ||
-                existing != (present ? depth : depth == 64 ? partial : 0) ||
-                repo.FindReference(name) != expected || repo.FindReference(expected.Name) != expected)
-                throw new InvalidDataException($"Unexpected tag at depth {depth} in {layout}.");
-        }
+            repo.ResolveCommit("main").ToString() != fixture.TipId ||
+            nested && (repo.FindReference("release/2026/v1")?.Id != ObjectId.Parse(fixture.FirstCommitId) ||
+                       repo.FindReference("origin/feature000123")?.Id != ObjectId.Parse(fixture.TipId)) ||
+            deep && repo.FindReference("refs/tags/" + DeepTag)?.Id != ObjectId.Parse(fixture.FirstCommitId))
+            throw new InvalidDataException($"Unexpected reference fixture in {layout}.");
     }
 
     internal static void VerifyReferences()
     {
-        foreach (var layout in ReferenceLayouts.Concat(RotationLayouts))
+        foreach (var layout in Cases().Where(c => c.Suite == "refs").Select(c => c.Fixture).Distinct())
         {
             using var fixture = new ReaderFixture(false, true);
-            PrepareRefs(fixture, layout, RotationLayouts.Contains(layout) ? 0 : -1);
+            PrepareRefs(fixture, layout);
             var names = File.ReadLines(Path.Combine(fixture.DirectoryPath, "packed-refs"))
                 .Where(line => line[0] is not ('#' or '^'))
                 .Select(line => line[(line.IndexOf(' ') + 1)..]).ToArray();

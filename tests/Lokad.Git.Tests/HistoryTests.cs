@@ -17,7 +17,9 @@ public sealed class HistoryTests
         await GitCli.RunAsync(root, "commit-graph", "verify");
         var left = ObjectId.Parse(fixture.TaggedCommitId);
         var tip = ObjectId.Parse(fixture.TipId);
-        Assert.Equal([tip], Repository.Open(root).WalkRange(left, tip).Select(c => c.Id));
+        var reader = Repository.Open(root);
+        Assert.Throws<NotSupportedException>(() => reader.Repack(pruneUnreachable: true));
+        Assert.Equal([tip], reader.WalkRange(left, tip).Select(c => c.Id));
         var id = fixture.FirstCommitId;
         File.Delete(Path.Combine(root, "objects", id[..2], id[2..]));
         Assert.Equal([tip], Ids(Repository.Open(root).WalkRange(left, tip)));

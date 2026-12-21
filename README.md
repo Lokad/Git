@@ -519,7 +519,7 @@ of the larger fixture. The harness reports elapsed time and managed bytes
 per operation. Benchmark reports and generated projects are ignored.
 
 The [scenario runner](benchmarks/Lokad.Git.Workloads/README.md) tests .NET
-10 and 11 with moving refs, merge histories, storage boundaries and
+10 and 11 with moving refs, merge histories, large objects and
 concurrent readers. Its default inputs are disposable and deterministic.
 
 See the [reader comparison with libgit2](docs/libgit2-performance.md) for

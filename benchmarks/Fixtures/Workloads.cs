@@ -49,11 +49,12 @@ internal sealed partial class Workloads(ReaderFixture fixture, bool sha256 = fal
         File.WriteAllText(Path.Combine(DirectoryPath, "refs", "heads", "main"), tip + "\n");
     }
 
-    internal static readonly int[] RangeDepths = [1000, 10000, 20000, 25000, 100000];
+    internal static readonly int[] RangeDepths = [1000, 10000, 100000];
 
     internal ObjectId[] Graph(int count, bool merges)
     {
-        var ids = ExtendGraph([], count, merges);
+        var ids = BuildGraph(count, merges);
+        Publish(ids[^1]);
         var repo = Repository.Open(DirectoryPath);
         var expected = ids.Reverse();
         int take = count > 100 ? 100 : 10;
@@ -65,14 +66,7 @@ internal sealed partial class Workloads(ReaderFixture fixture, bool sha256 = fal
         return ids;
     }
 
-    internal ObjectId[] ExtendGraph(ObjectId[] previous, int count, bool merges)
-    {
-        var ids = BuildGraph(previous, count, merges);
-        Publish(ids[^1]);
-        return ids;
-    }
-
-    internal static readonly string[] RangeLayouts = ["newest", "clustered", "interleaved", "shuffled", "fork", "split"];
+    internal static readonly string[] RangeLayouts = ["newest", "shuffled", "fork", "split"];
 
     internal ObjectId[] RangeByLayout(int count, string layout)
     {
@@ -80,20 +74,12 @@ internal sealed partial class Workloads(ReaderFixture fixture, bool sha256 = fal
         // long fork, compare the same two branches in one and two packs.
         if (count < 204 || count % 2 != 0) throw new ArgumentOutOfRangeException(nameof(count));
         bool fork = layout is "fork" or "split";
-        var ids = BuildGraph([], count, merges: !fork, fork: fork);
+        var ids = BuildGraph(count, merges: !fork, fork: fork);
         var rows = _rows.ToArray();
         switch (layout)
         {
             case "newest":
                 Array.Reverse(rows);
-                break;
-            case "clustered":
-                rows = _rows.OrderBy(r => r.Type, StringComparer.Ordinal).ToArray();
-                break;
-            case "interleaved":
-                // Put even and odd commits in opposite halves of the pack.
-                for (int i = 0; i < count; i++)
-                    _rows.CopyTo(i * 3, rows, (i / 2 + i % 2 * (count / 2)) * 3, 3);
                 break;
             case "shuffled":
                 _random.Shuffle(rows);
@@ -116,14 +102,13 @@ internal sealed partial class Workloads(ReaderFixture fixture, bool sha256 = fal
         return ids;
     }
 
-    private ObjectId[] BuildGraph(ObjectId[] previous, int count, bool merges, bool fork = false)
+    private ObjectId[] BuildGraph(int count, bool merges, bool fork = false)
     {
         // Every tenth commit merges two branches forked three commits earlier.
         // Unique increasing dates give a known order for both traversals.
         _rows.Clear();
         var ids = new ObjectId[count];
-        previous.CopyTo(ids, 0);
-        for (int i = previous.Length; i < count; i++)
+        for (int i = 0; i < count; i++)
         {
             var blob = Add("blob", Encoding.UTF8.GetBytes(FormattableString.Invariant($"version = {i}\n")));
             var tree = Tree([("100644 version", blob)]);
