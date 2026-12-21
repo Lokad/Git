@@ -56,16 +56,13 @@ public sealed partial class Repository
         int objects = 0;
         if (roots.Length != 0)
         {
-            // A remote tag or a divergent branch can prove ownership of
-            // shared ancestors even when its tip is outside the outgoing
-            // graph. Limit these additional walks to refs known locally.
-            var empty = new HashSet<ObjectId>();
-            var reachable = VisitObjects(roots, empty, null, token);
-            var local = EnumerateReferences(token).Select(r => r.Id).OfType<ObjectId>().ToHashSet();
-            var known = refs.Values.Where(id => reachable.ContainsKey(id) || local.Contains(id));
-            var shared = VisitObjects(known, _refs.ReadShallow(token), null, token);
+            // Exclude the history behind advertised tips we have locally,
+            // including divergent branches and tags. Walk outgoing objects
+            // once, stopping at that shared history.
+            var shared = VisitObjects(refs.Values.Distinct(), _refs.ReadShallow(token), null, token,
+                allowMissingRoots: true);
             using var pack = new PackWriter(request, Format, leaveOpen: true);
-            VisitObjects(roots, empty, obj => pack.Add(obj, token), token, shared);
+            VisitObjects(roots, new HashSet<ObjectId>(), obj => pack.Add(obj, token), token, shared);
             pack.Finish(token);
             objects = pack.Count;
         }

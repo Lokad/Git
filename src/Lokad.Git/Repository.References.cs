@@ -28,7 +28,8 @@ public sealed partial class Repository
     // A null boundary set checks only ref targets and their tag chains.
     internal Dictionary<ObjectId, GitObjectKind> VisitObjects(IEnumerable<ObjectId> roots,
         IReadOnlySet<ObjectId>? shallow, Action<GitObject>? visit, CancellationToken token,
-        Dictionary<ObjectId, GitObjectKind>? visited = null, PackStore? quarantine = null)
+        Dictionary<ObjectId, GitObjectKind>? visited = null, PackStore? quarantine = null,
+        bool allowMissingRoots = false)
     {
         var kinds = visited ?? new Dictionary<ObjectId, GitObjectKind>(ObjectId.DigestComparer.Instance);
         var pending = new Stack<(ObjectId Id, GitObjectKind? Expected)>();
@@ -44,7 +45,14 @@ public sealed partial class Repository
                 using var obj = incoming?.TryReadCurrent(item.Id, token) ?? incoming?.TryRead(item.Id, token) ??
                     _loose.TryRead(item.Id, token) ??
                     cursor.TryReadCurrent(item.Id, token, allowSnapshot: false) ??
-                    cursor.TryRead(item.Id, token, retainSnapshot: false) ?? throw new GitObjectNotFoundException(item.Id);
+                    cursor.TryRead(item.Id, token, retainSnapshot: false);
+                if (obj == null)
+                {
+                    // Only advertised tips may be absent. Edges from a known
+                    // object always have an expected kind and must resolve.
+                    if (allowMissingRoots && item.Expected == null) continue;
+                    throw new GitObjectNotFoundException(item.Id);
+                }
                 kind = obj.Kind;
                 kinds.Add(item.Id, kind);
                 switch (kind)

@@ -47,6 +47,37 @@ public sealed class ReceivePackTests
     [GitTheory]
     [InlineData(false)]
     [InlineData(true)]
+    public async Task ExcludesDivergentRemoteHistoryAtASharedShallowBoundary(bool sha256)
+    {
+        using var source = new ReaderFixture(sha256, false);
+        using var target = new ReaderFixture(sha256, false, empty: true);
+        var repo = Repository.Open(source.DirectoryPath);
+        var remote = Repository.Open(target.DirectoryPath);
+        var tip = repo.ReadCommit(repo.Resolve("main"));
+        var sibling = repo.WriteCommit(tip.TreeId, [tip.Id], Author, Actor, "sibling\n"u8);
+        var next = repo.WriteCommit(tip.TreeId, [tip.Id], Author, Actor, "next\n"u8);
+        // The sender has the sibling object without a local ref to it.
+        // The remote also advertises an annotation unknown to the sender.
+        var initial = await Push("refs/heads/sibling", sibling);
+        Assert.Equal(GitPushStatus.Updated, Assert.Single(initial.Updates).Status);
+        remote.CreateAnnotatedTag("remote-only", sibling, Actor, "remote\n"u8);
+        File.WriteAllText(Path.Combine(repo.CommonDirectory, "shallow"), tip.Id + "\n");
+        var parent = source.TaggedCommitId;
+        File.Delete(Path.Combine(repo.CommonDirectory, "objects", parent[..2], parent[2..]));
+
+        var result = await Push(Branch, next);
+        Assert.Equal(GitPushStatus.Updated, Assert.Single(result.Updates).Status);
+        Assert.Equal(1, result.PackedObjects);
+        Assert.Equal(next, remote.Resolve(Branch));
+        await GitCli.RunAsync(target.DirectoryPath, "fsck", "--strict");
+
+        Task<GitPushResult> Push(string name, ObjectId id) => repo.PushOverProtocolAsync(
+            new GitCliConnection(target.DirectoryPath, "receive-pack"), [new(name, id)], true, default);
+    }
+
+    [GitTheory]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task ServerEnforcesExpectedOldValueAndAtomicity(bool sha256)
     {
         using var source = new ReaderFixture(sha256, false);
