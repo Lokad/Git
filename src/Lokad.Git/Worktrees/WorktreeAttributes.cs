@@ -188,11 +188,11 @@ internal readonly record struct TextConversion(bool Automatic, bool Crlf, bool T
             clean.Position = 0;
             if (Automatic)
             {
-                if (!IsText(clean, buffer, token)) return null;
+                if (Classify(clean, buffer, token) != Content.LfText) return null;
                 if (previous is { Mode: GitFileMode.Regular or GitFileMode.Executable } old)
                 {
                     using var blob = repo.OpenBlob(old.Id, token);
-                    if (ContainsCrlf(blob, buffer, token)) return null;
+                    if (Classify(blob, buffer, token) == Content.CrlfText) return null;
                 }
             }
             var result = clean;
@@ -207,26 +207,12 @@ internal readonly record struct TextConversion(bool Automatic, bool Crlf, bool T
         }
     }
 
-    private static bool ContainsCrlf(Stream input, byte[] buffer, CancellationToken token)
-    {
-        bool cr = false;
-        while (true)
-        {
-            token.ThrowIfCancellationRequested();
-            int count = input.Read(buffer);
-            if (count == 0) return false;
-            var block = buffer.AsSpan(0, count);
-            if (cr && block[0] == 10 || block.IndexOf("\r\n"u8) >= 0) return true;
-            cr = block[^1] == 13;
-        }
-    }
-
     internal void Checkout(Stream input, Stream output, CancellationToken token)
     {
         byte[] buffer = ArrayPool<byte>.Shared.Rent(65536);
         try
         {
-            bool addCr = Crlf && (!Automatic || IsText(input, buffer, token));
+            bool addCr = Crlf && (!Automatic || Classify(input, buffer, token) == Content.LfText);
             bool afterCr = false;
             while (true)
             {
@@ -253,9 +239,14 @@ internal readonly record struct TextConversion(bool Automatic, bool Crlf, bool T
         finally { ArrayPool<byte>.Shared.Return(buffer); }
     }
 
-    private static bool IsText(Stream input, byte[] buffer, CancellationToken token)
+    // Only existing CRLF *text* suppresses normalization on add. A binary
+    // blob can contain CRLF before the byte that identifies it as binary.
+    private enum Content { Binary, LfText, CrlfText }
+
+    private static Content Classify(Stream input, byte[] buffer, CancellationToken token)
     {
         long printable = 0, control = 0;
+        bool crlf = false;
         int previous = -1;
         try
         {
@@ -267,15 +258,21 @@ internal readonly record struct TextConversion(bool Automatic, bool Crlf, bool T
                 for (int i = 0; i < read; i++)
                 {
                     int value = buffer[i];
-                    // Auto conversion leaves blobs with existing CRLF or bare CR intact.
-                    if (value is 0 or 13) return false;
-                    if (value == 127 || value < 32 && value is not (8 or 9 or 10 or 12 or 27)) control++;
-                    else if (value != 10) printable++;
+                    if (previous == 13)
+                    {
+                        if (value != 10) return Content.Binary;
+                        crlf = true;
+                    }
                     previous = value;
+                    if (value == 0) return Content.Binary;
+                    if (value is 10 or 13) continue;
+                    if (value == 127 || value < 32 && value is not (8 or 9 or 10 or 12 or 27)) control++;
+                    else printable++;
                 }
             }
             if (previous == 26) control--;
-            return control <= (printable >> 7);
+            if (previous == 13 || control > (printable >> 7)) return Content.Binary;
+            return crlf ? Content.CrlfText : Content.LfText;
         }
         finally { input.Position = 0; }
     }

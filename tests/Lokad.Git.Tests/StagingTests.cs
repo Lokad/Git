@@ -79,6 +79,47 @@ public sealed class StagingTests : IDisposable
         Assert.Empty(repo.CompareUnstaged());
     }
 
+    private Repository ReplaceWithText(GitObjectFormat format)
+    {
+        var repo = Repository.Init(Root, new() { Format = format });
+        Put("binary.dat", "first\r\n\0last");
+        Put("control.dat", "first\r\n\u0001last");
+        Put("lone.dat", "first\r\nlast\r");
+        Put("text.dat", new string('a', 65535) + "\r\nlast\n");
+        repo.StageAll();
+        Put(".gitattributes", "*.dat text=auto\n");
+        foreach (var entry in repo.ReadIndex()) Put(entry.Path.ToString(), "next\r\n");
+        return repo;
+    }
+
+    [Fact]
+    public void AutoConversionPreservesCrlfOnlyForIndexedText()
+    {
+        var repo = ReplaceWithText(GitObjectFormat.Sha1);
+        var lf = repo.WriteObject(GitObjectKind.Blob, "next\n"u8);
+        var crlf = repo.WriteObject(GitObjectKind.Blob, "next\r\n"u8);
+        var changes = repo.CompareUnstaged();
+        Assert.Equal([lf, lf, lf, crlf], changes.Select(c => c.After!.Value.Id));
+        repo.StagePattern("*.dat");
+        Assert.Equal([lf, lf, lf, crlf], repo.ReadIndex().Select(e => e.File.Id));
+        Assert.Empty(repo.CompareUnstaged());
+    }
+
+    [GitTheory]
+    [InlineData(GitObjectFormat.Sha1)]
+    [InlineData(GitObjectFormat.Sha256)]
+    public async Task ReplacingBinaryContentUnderTextAutoMatchesGit(GitObjectFormat format)
+    {
+        var repo = ReplaceWithText(format);
+        var index = At(".git/index");
+        byte[] original = File.ReadAllBytes(index);
+        repo.StageAll();
+        var entries = repo.ReadIndex();
+        File.WriteAllBytes(index, original);
+        await GitCli.RunAsync(Root, "add", "-A");
+        Assert.Equal(entries, repo.ReadIndex());
+    }
+
     [Fact]
     public void HandlesDirectoryReplacementsWithoutReadingThroughLinks()
     {
