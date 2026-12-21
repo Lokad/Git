@@ -501,6 +501,8 @@ pwsh -File tools/VerifyPackage.ps1
 
 Only the library packs. The package and portable symbols go to
 `artifacts/nuget/<version>/`. Verification checks both archives, then
-restores the local package into a clean consumer and runs the reader on
-both runtimes. CI uploads both archives for review. Tagging and publication
-to NuGet are separate release steps.
+restores the local package into a clean consumer. On both runtimes it
+matches the portable PDB to the DLL selected by NuGet, checks for embedded
+source and exercises local read, write and transfer workflows. CI uploads
+both archives for review. Tagging and publication to NuGet are separate
+release steps.

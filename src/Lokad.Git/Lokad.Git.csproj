@@ -16,7 +16,7 @@
     <RepositoryUrl>https://github.com/Lokad/Git.git</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
     <PublishRepositoryUrl>true</PublishRepositoryUrl>
-    <EmbedUntrackedSources>true</EmbedUntrackedSources>
+    <EmbedAllSources Condition="'$(Configuration)' == 'Release'">true</EmbedAllSources>
     <DebugType>portable</DebugType>
     <ContinuousIntegrationBuild Condition="'$(Configuration)' == 'Release'">true</ContinuousIntegrationBuild>
     <IncludeSymbols>true</IncludeSymbols>

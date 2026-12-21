@@ -81,8 +81,9 @@ try {
     if ($LASTEXITCODE) { throw 'Could not restore the local package.' }
     dotnet build $projectFile -c Release --no-restore
     if ($LASTEXITCODE) { throw 'Could not build the package consumer.' }
+    $symbols = Join-Path $directory "Lokad.Git.$version.snupkg"
     foreach ($target in 'net10.0', 'net11.0') {
-        dotnet (Join-Path $consumer.FullName "bin/Release/$target/Consumer.dll")
+        dotnet (Join-Path $consumer.FullName "bin/Release/$target/Consumer.dll") $symbols $target
         if ($LASTEXITCODE) { throw "Package smoke check failed on $target." }
     }
 } finally {

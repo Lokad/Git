@@ -1,5 +1,10 @@
+using System.IO.Compression;
+using System.Reflection.Metadata;
+using System.Reflection.PortableExecutable;
 using Lokad.Git;
 using Lokad.Git.Fixtures;
+
+VerifySymbols(args[0], args[1]);
 
 foreach (bool sha256 in new[] { false, true })
 {
@@ -70,8 +75,7 @@ foreach (bool sha256 in new[] { false, true })
 
     void Verify()
     {
-        var tip = repository.ReadCommit(repository.ResolveCommit("main"));
-        var tag = repository.ReadCommit(repository.ResolveCommit("v1"));
+        var (tag, tip) = repository.ReadCommitPair("refs/tags/v1", "main");
         using var file = repository.OpenFile(tip.Id, new GitPath(ReaderFixture.FilePath));
         using var bytes = new MemoryStream();
         file.CopyTo(bytes);
@@ -84,3 +88,27 @@ foreach (bool sha256 in new[] { false, true })
 }
 
 Console.WriteLine($"Verified packaged repository operations on {System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription}.");
+
+static void VerifySymbols(string symbols, string target)
+{
+    // Compare the symbols with the actual assembly selected by NuGet.
+    using var library = File.OpenRead(typeof(Repository).Assembly.Location);
+    using var pe = new PEReader(library);
+    using var archive = ZipFile.OpenRead(symbols);
+    using var entry = archive.GetEntry($"lib/{target}/Lokad.Git.pdb")!.Open();
+    using var stream = new MemoryStream();
+    entry.CopyTo(stream);
+    stream.Position = 0;
+    using var provider = MetadataReaderProvider.FromPortablePdbStream(stream);
+    var reader = provider.GetMetadataReader();
+    var id = new BlobContentId(reader.DebugMetadataHeader!.Id);
+    var code = pe.ReadDebugDirectory().Single(d => d.Type == DebugDirectoryEntryType.CodeView);
+    if (pe.ReadCodeViewDebugDirectoryData(code).Guid != id.Guid || code.Stamp != id.Stamp)
+        throw new InvalidDataException($"The {target} symbols do not match the loaded library.");
+
+    var embeddedSource = new Guid("0e8a571b-6926-466e-b4ad-8ab04611f5fe");
+    if (reader.Documents.Count == 0 || reader.Documents.Any(document =>
+        !reader.GetCustomDebugInformation(document).Any(handle =>
+            reader.GetGuid(reader.GetCustomDebugInformation(handle).Kind) == embeddedSource)))
+        throw new InvalidDataException($"The {target} symbols lack embedded sources.");
+}
