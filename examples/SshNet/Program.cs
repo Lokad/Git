@@ -11,7 +11,7 @@ if (source.Scheme != "ssh" || source.UserInfo.Length == 0 || source.UserInfo.Con
     throw new ArgumentException("Specify an SSH URI with a user name and no password.");
 var provider = new PinnedSshTransport(source.IdnHost, source.IsDefaultPort ? 22 : source.Port,
     Uri.UnescapeDataString(source.UserInfo), args[2], args[3]);
-var options = new GitTransferOptions().WithSshTransport(provider);
+var options = new GitTransferOptions { SshTransport = provider };
 using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(2));
 var repo = await Repository.CloneAsync(args[0], args[1], transfer: options, cancellationToken: timeout.Token);
 if (args.Length == 5)

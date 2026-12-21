@@ -89,7 +89,7 @@ public sealed class ReftableTests : IDisposable
         mirror.Fetch("origin", Actor, new() { Prune = true });
         Assert.Null(mirror.FindReference("origin/side"));
         Assert.Equal(winner, mirror.Resolve("origin/main"));
-        Assert.Equal(winner, Repository.CloneBare(At("source"), At("clone")).Resolve("HEAD"));
+        Assert.Equal(winner, Repository.Clone(At("source"), At("clone"), bare: true).Resolve("HEAD"));
     }
 
     [Theory]

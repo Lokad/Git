@@ -31,8 +31,7 @@ public sealed class TransferTests
                 : new GitTransferOptions { HttpHandler = handler };
             if (ssh) await Assert.ThrowsAsync<NotSupportedException>(() => Repository.CloneAsync(url, path));
             Assert.Empty(root.EnumerateFileSystemInfos());
-            var clone = bare ? await Repository.CloneBareAsync(url, path, transfer: options) :
-                await Repository.CloneAsync(url, path, transfer: options);
+            var clone = await Repository.CloneAsync(url, path, bare: bare, transfer: options);
             Assert.Equal(ssh, session.Disposed);
             Assert.Equal(bare, clone.IsBare);
             Assert.Equal(source.TipId, clone.Resolve("HEAD").ToString());
@@ -116,7 +115,7 @@ public sealed class TransferTests
         var server = new Script(remote);
         var session = new Session(new UploadPackTests.ShortStream(server.All));
         var provider = new Provider(session);
-        var settings = new GitTransferOptions().WithSshTransport(provider);
+        var settings = new GitTransferOptions { SshTransport = provider };
         var result = await repo.FetchAsync("origin", Actor, transfer: settings);
         Assert.Equal(remote.TipId, result.FetchHead?.ToString());
         Assert.Equal(remote.TipId, repo.Resolve("origin/main").ToString());

@@ -149,7 +149,7 @@ public sealed class MirrorTests : IDisposable
     public async Task ReusesBuildCheckoutThroughForcedUpdateAndBranchDeletion(bool sha256)
     {
         using var source = new ReaderFixture(sha256, false);
-        var mirror = Repository.CloneBare(source.DirectoryPath, Mirror);
+        var mirror = Repository.Clone(source.DirectoryPath, Mirror, bare: true);
         string work = Path.Combine(_root.FullName, "build");
         var clone = Repository.Clone(Mirror, work);
         var settings = new GitFetchOptions { Prune = true, RefSpecs = ["+*:*"] };
@@ -189,7 +189,7 @@ public sealed class MirrorTests : IDisposable
     public void ReopensAndRetriesAfterCancellationOrPublicationFailure(bool cancel)
     {
         using var source = new ReaderFixture(false, false);
-        var repo = Repository.CloneBare(source.DirectoryPath, Mirror);
+        var repo = Repository.Clone(source.DirectoryPath, Mirror, bare: true);
         var original = repo.EnumerateReferences().ToArray();
         var options = new GitFetchOptions { Prune = true, Force = true, RefSpecs = ["*:*"] };
         var id = ObjectId.Parse(source.Commit(source.TipTreeId, source.TipId, 1700000400, "change\n"));
@@ -211,7 +211,7 @@ public sealed class MirrorTests : IDisposable
         Assert.Empty(Directory.GetFiles(Mirror, "*.lock", SearchOption.AllDirectories));
         Assert.Empty(Directory.GetDirectories(Path.Combine(Mirror, "objects"), "incoming-*"));
         Assert.Equal(0, reopened.Fetch("origin", Actor, options).ReceivedObjects);
-        var fresh = Repository.CloneBare(source.DirectoryPath, Path.Combine(_root.FullName, "fresh"));
+        var fresh = Repository.Clone(source.DirectoryPath, Path.Combine(_root.FullName, "fresh"), bare: true);
         Assert.Equal(fresh.EnumerateReferences(), reopened.EnumerateReferences());
     }
 }

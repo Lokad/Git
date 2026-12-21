@@ -2,64 +2,15 @@ namespace Lokad.Git;
 
 public sealed partial class Repository
 {
-    /// <summary>Clones a local path or file URL into a new independent bare repository.
-    /// The destination must be absent or empty. A branch selects symbolic HEAD.
-    /// A tag or full commit ID selects detached HEAD.</summary>
-    public static Repository CloneBare(string source, string destination, string? revision = null,
-        CancellationToken cancellationToken = default) =>
-        CloneLocal(source, destination, revision, true, cancellationToken);
-
-    /// <summary>Clones a local path or file URL into a new independent working tree.
-    /// Tracks the selected source branch or checks out a tag or full commit ID detached.
-    /// The destination must be absent or empty.</summary>
+    /// <summary>Clones a local path or file URL into an absent or empty destination.
+    /// A branch selects symbolic HEAD. A tag or full commit ID detaches HEAD.
+    /// Set bare to keep branches directly under refs/heads/ and skip checkout.</summary>
     public static Repository Clone(string source, string destination, string? revision = null,
-        CancellationToken cancellationToken = default) =>
-        CloneLocal(source, destination, revision, false, cancellationToken);
-
-    /// <summary>Clones a local or protocol v2 repository with a working tree.</summary>
-    public static Task<Repository> CloneAsync(string source, string destination, string? revision = null,
-        GitTransferOptions? transfer = null, CancellationToken cancellationToken = default) =>
-        CloneRemoteAsync(source, destination, revision, false, transfer ?? new(), cancellationToken);
-
-    /// <summary>Clones a local or protocol v2 repository into independent bare storage.</summary>
-    public static Task<Repository> CloneBareAsync(string source, string destination, string? revision = null,
-        GitTransferOptions? transfer = null, CancellationToken cancellationToken = default) =>
-        CloneRemoteAsync(source, destination, revision, true, transfer ?? new(), cancellationToken);
-
-    private static async Task<Repository> CloneRemoteAsync(string source, string destination, string? revision,
-        bool bare, GitTransferOptions transfer, CancellationToken token)
-    {
-        ArgumentException.ThrowIfNullOrEmpty(source);
-        token.ThrowIfCancellationRequested();
-        var connection = await OpenConnectionAsync(source, transfer, token).ConfigureAwait(false);
-        if (connection == null) return CloneLocal(source, destination, revision, bare, token);
-        await using var lifetime = connection.ConfigureAwait(false);
-        try
-        {
-            var protocol = new UploadPack(connection);
-            var remote = await protocol.DiscoverAsync(token).ConfigureAwait(false);
-            var input = CloneSelection.Select(source, remote, revision);
-            using var stage = new CloneDirectory(null, destination);
-            var clone = input.Initialize(stage, bare);
-            var options = new GitFetchOptions { Tags = GitFetchTags.None, WriteFetchHead = false };
-            var selection = new FetchSelection(input.Refs, input.Tip, options);
-            await clone.ReceiveFetchAsync(connection, protocol, remote, selection, null, options, transfer.Progress, token)
-                .ConfigureAwait(false);
-            return FinishClone(clone, stage, input, token);
-        }
-        catch (EndOfStreamException) when (connection is SshConnection)
-        {
-            await connection.CompleteAsync(token).ConfigureAwait(false);
-            throw;
-        }
-    }
-
-    private static Repository CloneLocal(string source, string destination, string? revision, bool bare,
-        CancellationToken cancellationToken)
+        bool bare = false, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var (repo, url) = OpenLocal(source);
-        var head = repo.FindReference("HEAD") ?? throw new InvalidDataException("Missing source HEAD.");
+        var head = repo.FindReference("HEAD", cancellationToken) ?? throw new InvalidDataException("Missing source HEAD.");
         var refs = new Dictionary<string, ObjectId>(StringComparer.Ordinal);
         foreach (var reference in repo.EnumerateReferences(cancellationToken))
         {
@@ -71,6 +22,36 @@ public sealed partial class Repository
         var clone = input.Initialize(stage, bare);
         input.CopyObjects(repo, clone, cancellationToken);
         return FinishClone(clone, stage, input, cancellationToken);
+    }
+
+    /// <summary>Clones a local, HTTPS or SSH repository. Network clones require Git protocol v2.
+    /// The destination, revision and bare options have the same meaning as in <see cref="Clone"/>.</summary>
+    public static async Task<Repository> CloneAsync(string source, string destination, string? revision = null,
+        bool bare = false, GitTransferOptions? transfer = null, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(source);
+        cancellationToken.ThrowIfCancellationRequested();
+        var connection = await OpenConnectionAsync(source, transfer ?? new(), cancellationToken).ConfigureAwait(false);
+        if (connection == null) return Clone(source, destination, revision, bare, cancellationToken);
+        await using var lifetime = connection.ConfigureAwait(false);
+        try
+        {
+            var protocol = new UploadPack(connection);
+            var remote = await protocol.DiscoverAsync(cancellationToken).ConfigureAwait(false);
+            var input = CloneSelection.Select(source, remote, revision);
+            using var stage = new CloneDirectory(null, destination);
+            var clone = input.Initialize(stage, bare);
+            var options = new GitFetchOptions { Tags = GitFetchTags.None, WriteFetchHead = false };
+            var selection = new FetchSelection(input.Refs, input.Tip, options);
+            await clone.ReceiveFetchAsync(connection, protocol, remote, selection, null, options, transfer?.Progress, cancellationToken)
+                .ConfigureAwait(false);
+            return FinishClone(clone, stage, input, cancellationToken);
+        }
+        catch (EndOfStreamException) when (connection is SshConnection)
+        {
+            await connection.CompleteAsync(cancellationToken).ConfigureAwait(false);
+            throw;
+        }
     }
 
     private static Repository FinishClone(Repository clone, CloneDirectory stage, CloneSelection input,

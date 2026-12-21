@@ -166,14 +166,14 @@ nor checks that referenced objects exist.
 
 `Repository.Clone(source, destination)` creates an independent working
 tree with origin tracking. Use a local path or `file://` URL and an absent
-or empty destination. Pass a branch as the third argument to select it,
-or a tag or full commit ID to detach HEAD. `Repository.CloneBare` records
-the origin URL and keeps branches under `refs/heads/` without a fetch
-refspec. Both copy verified reachable objects without hard links or
-alternates. Cancellation stops before publishing the clone.
-
-`CloneAsync` and `CloneBareAsync` also accept HTTPS and SSH URLs with
+or empty destination. `CloneAsync` also accepts HTTPS and SSH URLs with
 the same [transfer options as fetch](#fetch-from-a-remote).
+
+Both methods accept `revision` and `bare`. Select a branch to track it
+or a tag or full commit ID to detach HEAD. With `bare: true`, the clone
+skips checkout, records the origin URL and keeps branches under
+`refs/heads/` without a fetch refspec. Clones copy verified objects
+without hard links or alternates.
 
 Checkout preserves the index version, keeps gitlinks as empty directories and
 honors built-in `text`, `binary` and `eol` attributes. It requires safe UTF-8
@@ -181,7 +181,7 @@ paths. Windows clones store symlink targets as regular files. Linux clones
 create symlinks with relative targets confined to the tree. External
 filters, attribute macros, ident and working-tree encodings are unsupported.
 If a file requires an unsupported conversion, a working clone fails before
-publication. Use `CloneBare` to inspect the stored bytes without checkout.
+publication. Use `bare: true` to inspect the stored bytes without checkout.
 
 `repo.Checkout(revision, actor)` switches to a local branch or detaches
 at a tag or commit. It carries compatible edits and raises

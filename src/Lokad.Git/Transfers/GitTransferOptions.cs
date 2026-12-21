@@ -9,9 +9,6 @@ public sealed record GitTransferOptions
     public IGitCredentialProvider? Credentials { get; init; }
     /// <summary>Optional progress in cumulative received pack bytes.</summary>
     public IProgress<long>? Progress { get; init; }
-    /// <summary>Return a copy configured with this application-owned SSH provider.</summary>
-    public GitTransferOptions WithSshTransport(IGitSshTransport transport) =>
-        this with { SshTransport = transport ?? throw new ArgumentNullException(nameof(transport)) };
     internal HttpMessageHandler? HttpHandler { get; init; }
 }
 

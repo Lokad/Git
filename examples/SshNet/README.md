@@ -15,7 +15,7 @@ the fixed `git-receive-pack` command with its own capability advertisement.
 
 ```csharp
 var provider = new PinnedSshTransport(host, port, user, keyFile, fingerprint);
-var options = new GitTransferOptions().WithSshTransport(provider);
+var options = new GitTransferOptions { SshTransport = provider };
 var repo = await Repository.CloneAsync(url, destination, transfer: options);
 ```
 

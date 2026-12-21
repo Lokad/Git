@@ -60,7 +60,7 @@ internal sealed class BulkWorkload : IDisposable
                 var push = _source.Push("deploy", _updates, _actor);
                 return (push.PackedObjects == 3 && push.Updates.Single().Status == GitPushStatus.Updated, push.PackBytes);
             case "bulk-clone":
-                _destination = Repository.CloneBare(_source.GitDirectory, Target);
+                _destination = Repository.Clone(_source.GitDirectory, Target, bare: true);
                 return (true, null);
             default: throw new InvalidOperationException();
         }

@@ -13,7 +13,8 @@ internal static class TransferChecks
         if ((await clone.FetchAsync("origin", actor, transfer: services, cancellationToken: token)).ReceivedBytes != 0)
             throw new InvalidDataException("Unchanged clone received a pack.");
 
-        var mirror = await Repository.CloneBareAsync(url, Path.Combine(root, "mirror"), transfer: services, cancellationToken: token);
+        var mirror = await Repository.CloneAsync(url, Path.Combine(root, "mirror"),
+            bare: true, transfer: services, cancellationToken: token);
         mirror.UpdateReferences([new("refs/heads/main", new(tip), new(first)),
             new("refs/heads/stale", null, new(parent))], actor, "prepare mirror");
         var options = new GitFetchOptions { Force = true, RefSpecs = ["*:*"], Tags = GitFetchTags.All, Prune = true };
@@ -61,7 +62,8 @@ internal static class TransferChecks
         var result = await Push(new(branch, commit, Lease: new(null)), new(tag, annotation, Lease: new(null)));
         if (result.Updates.Any(r => r.Status != GitPushStatus.Updated) || result.PackedObjects != 4)
             throw new InvalidDataException("Branch or tag publication failed.");
-        var fresh = await Repository.CloneAsync(url, Path.Combine(root, "published"), "interop", services, token);
+        var fresh = await Repository.CloneAsync(url, Path.Combine(root, "published"), "interop",
+            transfer: services, cancellationToken: token);
         if (fresh.Resolve("HEAD") != commit || fresh.PeelTag("interop-tag") != commit ||
             fresh.ReadText(commit, new("release")) != "published\n")
             throw new InvalidDataException("Published checkout does not match the push.");

@@ -40,7 +40,7 @@ foreach (bool sha256 in new[] { false, true })
     var copies = Directory.CreateTempSubdirectory("lokad-package-");
     try
     {
-        var bare = Repository.CloneBare(fixture.DirectoryPath, Path.Combine(copies.FullName, "bare"));
+        var bare = Repository.Clone(fixture.DirectoryPath, Path.Combine(copies.FullName, "bare"), bare: true);
         string path = Path.Combine(copies.FullName, "working");
         var clone = Repository.Clone(bare.GitDirectory, path);
         await TransferChecks.VerifyAsync(bare.GitDirectory, copies.FullName, clone, new(), default);

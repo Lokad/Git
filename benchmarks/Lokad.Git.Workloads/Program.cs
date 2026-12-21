@@ -249,8 +249,7 @@ foreach (bool bare in new[] { true, false })
     try
     {
         string destination = Path.Combine(parent.FullName, "copy");
-        Run(label, () => bare ? Repository.CloneBare(fixture.DirectoryPath, destination) :
-            Repository.Clone(fixture.DirectoryPath, destination), repo =>
+        Run(label, () => Repository.Clone(fixture.DirectoryPath, destination, bare: bare), repo =>
         {
             bool ok = repo.IsBare == bare && (bare || File.ReadAllBytes(Path.Combine(destination, ReaderFixture.FilePath))
                 .AsSpan().SequenceEqual(ReaderFixture.FileContent)) && repo.Resolve("HEAD") == ObjectId.Parse(fixture.TipId) &&

@@ -22,7 +22,7 @@ public sealed class CloneTests : IDisposable
         File.WriteAllText(Path.Combine(root, "refs/remotes/other/topic"), source.TipId + "\n");
         string url = packed ? new Uri(root).AbsoluteUri : root;
         if (packed) Directory.CreateDirectory(Target);
-        var repo = Repository.CloneBare(url, Target);
+        var repo = Repository.Clone(url, Target, bare: true);
         Assert.True(repo.IsBare);
         Assert.Equal(Target, repo.CommonDirectory);
         Assert.Equal(new GitReference("HEAD", ObjectId.Parse(source.TipId), "refs/heads/main"), repo.FindReference("HEAD"));
@@ -66,7 +66,7 @@ public sealed class CloneTests : IDisposable
         using var source = new ReaderFixture(false, true);
         File.WriteAllText(Path.Combine(source.DirectoryPath, "HEAD"), source.TaggedCommitId + "\n");
         File.WriteAllText(Path.Combine(source.DirectoryPath, "refs/heads/release"), source.TaggedCommitId + "\n");
-        var repo = Repository.CloneBare(source.DirectoryPath, Target, revision == "exact" ? source.TaggedCommitId : revision);
+        var repo = Repository.Clone(source.DirectoryPath, Target, revision == "exact" ? source.TaggedCommitId : revision, bare: true);
         Assert.Equal(new GitReference("HEAD", ObjectId.Parse(source.TaggedCommitId), branch), repo.FindReference("HEAD"));
         Assert.Equal(source.TipId, repo.Resolve("main").ToString());
     }
@@ -76,7 +76,7 @@ public sealed class CloneTests : IDisposable
     {
         var path = Path.Combine(_root.FullName, "working tree #1");
         Repository.Init(path, new() { InitialBranch = "topic", Format = GitObjectFormat.Sha256 });
-        var repo = Repository.CloneBare(new Uri(path).AbsoluteUri, Target);
+        var repo = Repository.Clone(new Uri(path).AbsoluteUri, Target, bare: true);
         Assert.Equal(GitObjectFormat.Sha256, repo.Format);
         Assert.Equal(new GitReference("HEAD", null, "refs/heads/topic"), repo.FindReference("HEAD"));
         Assert.Empty(repo.EnumerateReferences());
@@ -88,10 +88,10 @@ public sealed class CloneTests : IDisposable
         using var source = new ReaderFixture(true, false);
         File.Delete(Path.Combine(source.DirectoryPath, "refs/tags/light"));
         File.Delete(Loose(source, source.FirstCommitId));
-        Assert.Throws<GitObjectNotFoundException>(() => Repository.CloneBare(source.DirectoryPath, Target));
+        Assert.Throws<GitObjectNotFoundException>(() => Repository.Clone(source.DirectoryPath, Target, bare: true));
         Assert.Empty(_root.GetFileSystemInfos());
         File.WriteAllText(Path.Combine(source.DirectoryPath, "shallow"), source.TaggedCommitId + "\n");
-        var clone = Repository.CloneBare(source.DirectoryPath, Target);
+        var clone = Repository.Clone(source.DirectoryPath, Target, bare: true);
         Assert.True(clone.IsShallow(ObjectId.Parse(source.TaggedCommitId)));
     }
 
@@ -100,21 +100,21 @@ public sealed class CloneTests : IDisposable
     {
         using var source = new ReaderFixture(false, false);
         string root = source.DirectoryPath;
-        Assert.Throws<OperationCanceledException>(() => Repository.CloneBare(root, Target, cancellationToken: new(true)));
-        Assert.Throws<ArgumentException>(() => Repository.CloneBare(root, Path.Combine(root, "objects/new")));
-        Assert.Throws<DirectoryNotFoundException>(() => Repository.CloneBare(Path.Combine(root, "refs"), Target));
-        Assert.Throws<ArgumentException>(() => Repository.CloneBare("file://remote/repo", Target));
-        Assert.Throws<NotSupportedException>(() => Repository.CloneBare("https://example.invalid/repo", Target));
-        Assert.Throws<KeyNotFoundException>(() => Repository.CloneBare(root, Target, "missing"));
+        Assert.Throws<OperationCanceledException>(() => Repository.Clone(root, Target, bare: true, cancellationToken: new(true)));
+        Assert.Throws<ArgumentException>(() => Repository.Clone(root, Path.Combine(root, "objects/new"), bare: true));
+        Assert.Throws<DirectoryNotFoundException>(() => Repository.Clone(Path.Combine(root, "refs"), Target, bare: true));
+        Assert.Throws<ArgumentException>(() => Repository.Clone("file://remote/repo", Target, bare: true));
+        Assert.Throws<NotSupportedException>(() => Repository.Clone("https://example.invalid/repo", Target, bare: true));
+        Assert.Throws<KeyNotFoundException>(() => Repository.Clone(root, Target, "missing", bare: true));
         Assert.Empty(_root.GetFileSystemInfos());
         Directory.CreateDirectory(Target);
         File.WriteAllText(Loose(source, source.BlobId), "corrupt");
-        Assert.Throws<InvalidDataException>(() => Repository.CloneBare(root, Target));
+        Assert.Throws<InvalidDataException>(() => Repository.Clone(root, Target, bare: true));
         Assert.Empty(Directory.GetFileSystemEntries(Target));
         Assert.Single(_root.GetFileSystemInfos());
         var keep = Path.Combine(Target, "keep");
         File.WriteAllText(keep, "mine");
-        Assert.Throws<IOException>(() => Repository.CloneBare(root, Target));
+        Assert.Throws<IOException>(() => Repository.Clone(root, Target, bare: true));
         Assert.Equal("mine", File.ReadAllText(keep));
     }
 
@@ -127,7 +127,7 @@ public sealed class CloneTests : IDisposable
         var native = Path.Combine(_root.FullName, "native");
         var uri = new Uri(source.DirectoryPath).AbsoluteUri;
         await GitCli.RunAsync(_root.FullName, "clone", "--bare", "--no-local", "-b", "v1", uri, native);
-        Repository.CloneBare(uri, Target, "v1");
+        Repository.Clone(uri, Target, "v1", bare: true);
         await GitCli.RunAsync(Target, "fsck", "--strict");
         await Compare("show-ref", "--head", "--dereference");
         await Compare("config", "--get-regexp", "^remote\\.");
