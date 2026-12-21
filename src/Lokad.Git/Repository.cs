@@ -49,10 +49,13 @@ public sealed partial class Repository
     public IReadOnlyList<GitConfigEntry> Configuration => _layout.Configuration;
 
     /// <summary>Finds a ref, including an unborn HEAD. Returns null when absent.</summary>
-    public GitReference? FindReference(string name) => _refs.Resolve(name);
+    public GitReference? FindReference(string name, CancellationToken cancellationToken = default) =>
+        _refs.Resolve(name, cancellationToken);
 
-    /// <summary>Enumerates the current refs under refs/.</summary>
-    public IEnumerable<GitReference> EnumerateReferences() => _refs.Enumerate();
+    /// <summary>Enumerates refs under refs/ in Git byte order. The first MoveNext collects
+    /// the names. Cancellation applies to collection and iteration.</summary>
+    public IEnumerable<GitReference> EnumerateReferences(CancellationToken cancellationToken = default) =>
+        _refs.Enumerate(cancellationToken);
 
     /// <summary>Reports whether a local shallow boundary hides the given commit's ancestry.</summary>
     public bool IsShallow(ObjectId id)
@@ -189,7 +192,7 @@ public sealed partial class Repository
         token.ThrowIfCancellationRequested();
         var name = BaseName(revision);
         string? head = null;
-        return ResolveCore(revision, name, FindReference(LookupName(name, ref head)), requireCommit, token);
+        return ResolveCore(revision, name, FindReference(LookupName(name, ref head), token), requireCommit, token);
     }
 
     private ObjectId ResolveCore(string revision, string name, GitReference? reference,

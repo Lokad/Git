@@ -61,7 +61,7 @@ public sealed partial class Repository
         var (repo, url) = OpenLocal(source);
         var head = repo.FindReference("HEAD") ?? throw new InvalidDataException("Missing source HEAD.");
         var refs = new Dictionary<string, ObjectId>(StringComparer.Ordinal);
-        foreach (var reference in repo._refs.Enumerate(cancellationToken))
+        foreach (var reference in repo.EnumerateReferences(cancellationToken))
         {
             if (CloneSelection.Include(reference.Name))
                 refs.Add(reference.Name, reference.Id ?? throw new InvalidDataException("Dangling source ref."));

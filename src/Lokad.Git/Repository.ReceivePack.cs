@@ -26,7 +26,7 @@ public sealed partial class Repository
         string url = PushUrl(remote, destinationIndex);
         var connection = await OpenPushAsync(url, transfer ?? new(), cancellationToken).ConfigureAwait(false);
         if (connection == null)
-            return LocalReceiver(url)._refs.Enumerate(cancellationToken).Where(r => r.Id != null && !new RefName(r.Name).IsPrivate)
+            return LocalReceiver(url).EnumerateReferences(cancellationToken).Where(r => r.Id != null && !new RefName(r.Name).IsPrivate)
                 .ToDictionary(r => r.Name, r => r.Id!.Value, StringComparer.Ordinal);
         await using var lifetime = connection.ConfigureAwait(false);
         var protocol = new ReceivePack(connection, Format);
@@ -70,7 +70,7 @@ public sealed partial class Repository
             // graph. Limit these additional walks to refs known locally.
             var empty = new HashSet<ObjectId>();
             var reachable = VisitObjects(roots, empty, null, token);
-            var local = _refs.Enumerate(token).Select(r => r.Id).OfType<ObjectId>().ToHashSet();
+            var local = EnumerateReferences(token).Select(r => r.Id).OfType<ObjectId>().ToHashSet();
             var known = refs.Values.Where(id => reachable.ContainsKey(id) || local.Contains(id));
             var shared = VisitObjects(known, _refs.ReadShallow(token), null, token);
             using var pack = new PackWriter(request, Format, leaveOpen: true);

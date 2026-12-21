@@ -259,21 +259,22 @@ internal sealed partial class RefStore
         }
     }
 
-    internal GitReference? Resolve(string name)
+    internal GitReference? Resolve(string name, CancellationToken token = default)
     {
+        token.ThrowIfCancellationRequested();
         // Only validated names enter the slots. Take exclusive ownership
         // of the mutable paths before checking for loose overrides.
         if (TakePaths(name) is { } paths)
         {
-            var files = new Files(this);
+            var files = new Files(this, token);
             return paths is Qualified full ? files.MatchQualified(full) : files.MatchShort((ShortNames)paths);
         }
-        return ResolveName(name);
+        return ResolveName(name, token);
     }
 
-    private GitReference? ResolveName(string name)
+    private GitReference? ResolveName(string name, CancellationToken token)
     {
-        var files = new Files(this);
+        var files = new Files(this, token);
         Files.Candidates candidates = default;
         var matches = files.ReadCandidates(name, candidates);
         files.CheckPacked(matches);
@@ -548,7 +549,7 @@ internal sealed partial class RefStore
             bool packedOnly = ReadShort(paths.Name, roots, paths, candidates, deferPacked: true);
             Candidate direct = default;
             if ((packedOnly || SingleDirect(candidates, out direct)) && !store._layout.FullVerification &&
-                store._table.Settled(store._packedPath, store._layout, out var stamp) is { } packed)
+                store._table.Settled(store._packedPath, store._layout, token, out var stamp) is { } packed)
             {
                 // ReadLoose reuses a string only after comparing the fresh bytes.
                 // The same ID can move between spellings under one packed stamp.
@@ -663,7 +664,7 @@ internal sealed partial class RefStore
             var name = new RefName(paths.Name);
             var value = ReadQualified(paths);
             if (value is null && paths.CanUseSnapshot &&
-                store._table.Settled(store._packedPath, store._layout, out var stamp) is { } packed)
+                store._table.Settled(store._packedPath, store._layout, token, out var stamp) is { } packed)
             {
                 // Each verified table has its own stamp, including for misses.
                 if (!ReferenceEquals(probes.MatchStamp, stamp))

@@ -14,6 +14,29 @@ public sealed class ReftableTests : IDisposable
     public void Dispose() => _root.Delete(true);
 
     [Theory]
+    [InlineData(GitReferenceStorage.Files)]
+    [InlineData(GitReferenceStorage.Reftable)]
+    public void ReferenceReadsHonorCancellationEvenAfterWarmup(GitReferenceStorage storage)
+    {
+        var repo = Repository.Init(Root, new() { ReferenceStorage = storage });
+        var tip = Commit(repo, []);
+        repo.CreateBranch("main", tip, Actor);
+        repo.CreateBranch("next", tip, Actor);
+        Assert.Equal(tip, repo.FindReference("main")?.Id);
+
+        using var source = new CancellationTokenSource();
+        using var refs = repo.EnumerateReferences(source.Token).GetEnumerator();
+        Assert.True(refs.MoveNext());
+        Assert.Equal("refs/heads/main", refs.Current.Name);
+        source.Cancel();
+        Assert.Throws<OperationCanceledException>(() => refs.MoveNext());
+        Assert.Throws<OperationCanceledException>(() => repo.EnumerateReferences(source.Token).First());
+        Assert.Throws<OperationCanceledException>(() => repo.FindReference("main", source.Token));
+        Assert.Equal(tip, repo.FindReference("main")?.Id);
+        Assert.Equal(2, repo.EnumerateReferences().Count());
+    }
+
+    [Theory]
     [InlineData(GitReferenceStorage.Files, GitObjectFormat.Sha1)]
     [InlineData(GitReferenceStorage.Files, GitObjectFormat.Sha256)]
     [InlineData(GitReferenceStorage.Reftable, GitObjectFormat.Sha1)]

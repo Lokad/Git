@@ -38,7 +38,7 @@ public sealed partial class Repository
         ArgumentNullException.ThrowIfNull(actor);
         token.ThrowIfCancellationRequested();
         var repo = LocalReceiver(url);
-        var refs = repo._refs.Enumerate(token).ToDictionary(r => r.Name, StringComparer.Ordinal);
+        var refs = repo.EnumerateReferences(token).ToDictionary(r => r.Name, StringComparer.Ordinal);
         var advertised = refs.Values.Where(r => r.Id != null).ToDictionary(r => r.Name, r => r.Id!.Value, StringComparer.Ordinal);
         var batch = new PushBatch(this, updates, advertised, token, Policy);
         var commands = batch.Commands(atomic);

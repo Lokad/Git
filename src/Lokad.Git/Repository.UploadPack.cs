@@ -54,7 +54,7 @@ public sealed partial class Repository
     {
         options.Validate(Format);
         if (refs.Format != Format) throw new NotSupportedException("The remote has a different object format.");
-        var local = _refs.Enumerate(token).ToDictionary(r => r.Name, StringComparer.Ordinal);
+        var local = EnumerateReferences(token).ToDictionary(r => r.Name, StringComparer.Ordinal);
         using var transaction = new ReferenceFiles();
         transaction.Reserve(Path.Combine(CommonDirectory, "shallow"));
         var previous = _refs.ReadShallow(token);

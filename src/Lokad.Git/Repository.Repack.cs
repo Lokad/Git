@@ -162,7 +162,7 @@ public sealed partial class Repository
             reservation.Reserve(index);
             var head = checkout.FindReference("HEAD") ?? throw new InvalidDataException("Missing worktree HEAD.");
             if (head.Id.HasValue) roots.Add(head.Id.Value);
-            foreach (var reference in checkout._refs.Enumerate(token))
+            foreach (var reference in checkout.EnumerateReferences(token))
                 if (reference.Id.HasValue) roots.Add(reference.Id.Value);
             foreach (var entry in WorktreeIndex.Read(index, Format, token, roots).Entries)
                 if (entry.File.Mode != GitFileMode.GitLink) roots.Add(entry.File.Id);

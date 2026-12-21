@@ -15,7 +15,7 @@ public sealed partial class Repository
 
     /// <summary>Lists local branches by full reference name.</summary>
     public IEnumerable<GitReference> EnumerateBranches(CancellationToken cancellationToken = default) =>
-        _refs.Enumerate(cancellationToken).Where(r => r.Name.StartsWith(HeadsPrefix, StringComparison.Ordinal));
+        EnumerateReferences(cancellationToken).Where(r => r.Name.StartsWith(HeadsPrefix, StringComparison.Ordinal));
 
     /// <summary>Creates a branch at a commit without switching the working tree.</summary>
     public void CreateBranch(string name, ObjectId commit, GitIdentity actor, CancellationToken cancellationToken = default)

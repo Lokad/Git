@@ -33,12 +33,12 @@ public sealed partial class Repository
                 throw new GitFetchRejectedException("The source did not provide the requested commit.");
             }
         }
-        var advertised = options.ExactCommit != null ? new(StringComparer.Ordinal) : source._refs.Enumerate(cancellationToken)
+        var advertised = options.ExactCommit != null ? new(StringComparer.Ordinal) : source.EnumerateReferences(cancellationToken)
             .Where(r => r.Id != null && !new RefName(r.Name).IsPrivate)
             .ToDictionary(r => r.Name, r => r.Id!.Value, StringComparer.Ordinal);
         var head = options.ExactCommit ?? source.FindReference("HEAD")?.Id;
         var selection = new FetchSelection(settings, options, advertised, head, cancellationToken);
-        var local = _refs.Enumerate(cancellationToken).ToDictionary(r => r.Name, StringComparer.Ordinal);
+        var local = EnumerateReferences(cancellationToken).ToDictionary(r => r.Name, StringComparer.Ordinal);
         using var transaction = new ReferenceFiles(before);
         string shallowPath = Path.Combine(CommonDirectory, "shallow");
         transaction.Reserve(shallowPath);

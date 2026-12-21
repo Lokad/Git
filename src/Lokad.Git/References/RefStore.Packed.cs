@@ -176,10 +176,10 @@ internal sealed partial class RefStore
             }
         }
 
-        internal Snapshot? Settled(string path, RepositoryLayout layout, out Stamp? stamp)
+        internal Snapshot? Settled(string path, RepositoryLayout layout, CancellationToken token, out Stamp? stamp)
         {
             var cached = _last;
-            if (cached?.Stamp is { } current && IsStable(cached, path, layout.CommonDirectory, default))
+            if (cached?.Stamp is { } current && IsStable(cached, path, layout.CommonDirectory, token))
             {
                 stamp = current;
                 return cached;
