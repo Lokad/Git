@@ -8,7 +8,7 @@ public sealed class TreeMergeTests : IDisposable
 {
     private readonly DirectoryInfo _root = Directory.CreateTempSubdirectory("lokad-merge-");
     private string Root => _root.FullName;
-    public void Dispose() => _root.Delete(true);
+    public void Dispose() => _root.DeleteFixture();
 
     [Theory]
     [InlineData("a\nb\nc\n", "A\nb\nc\n", "a\nb\nC\n", "A\nb\nC\n", false)]

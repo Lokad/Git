@@ -50,7 +50,7 @@ public sealed class WorktreeIndexTests
             CheckVersion();
             Assert.Equal("initial\n", File.ReadAllText(file));
         }
-        finally { root.Delete(true); }
+        finally { root.DeleteFixture(); }
     }
 
     [Fact]
@@ -66,7 +66,7 @@ public sealed class WorktreeIndexTests
             Assert.False(File.Exists(Path.Combine(repo.GitDirectory, "index")));
             Assert.False(File.Exists(Path.Combine(repo.GitDirectory, "index.lock")));
         }
-        finally { root.Delete(true); }
+        finally { root.DeleteFixture(); }
     }
 
     [Theory]

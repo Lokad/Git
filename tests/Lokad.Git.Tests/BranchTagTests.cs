@@ -10,7 +10,7 @@ public sealed class BranchTagTests : IDisposable
     private string Root => _root.FullName;
     private string At(string name) => Path.Combine(Root, name);
     private void Put(string name, string text) => File.WriteAllText(At(name), text);
-    public void Dispose() => _root.Delete(true);
+    public void Dispose() => _root.DeleteFixture();
 
     [Fact]
     public async Task SignaturePoliciesCannotSilentlyPublishUnsignedChanges()

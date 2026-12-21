@@ -139,5 +139,5 @@ internal sealed class ReaderFixture : IDisposable
 
     private void Write(string name, string content) => File.WriteAllText(Path.Combine(DirectoryPath, name), content);
 
-    public void Dispose() => Directory.Delete(DirectoryPath, recursive: true);
+    public void Dispose() => new DirectoryInfo(DirectoryPath).DeleteFixture();
 }

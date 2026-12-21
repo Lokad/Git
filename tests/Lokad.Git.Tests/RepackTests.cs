@@ -8,7 +8,7 @@ public sealed class RepackTests : IDisposable
     private readonly DirectoryInfo _root = Directory.CreateTempSubdirectory("lokad-maintenance-");
     private string Root => _root.FullName;
     private string At(string name) => Path.Combine(Root, name);
-    public void Dispose() => _root.Delete(true);
+    public void Dispose() => _root.DeleteFixture();
 
     [Theory]
     [InlineData(GitObjectFormat.Sha1)]
@@ -41,6 +41,25 @@ public sealed class RepackTests : IDisposable
         Assert.Equal(tip, fresh.Resolve("HEAD"));
         Assert.Single(Directory.GetFiles(At(".git/objects/pack"), "*.pack"));
         Assert.Empty(Directory.GetDirectories(At(".git/objects"), "incoming-*"));
+    }
+
+    [Fact]
+    public void RepackRetiresReadOnlyObjectFiles()
+    {
+        var repo = Repository.Init(Root);
+        var blob = repo.WriteObject(GitObjectKind.Blob, "initial"u8);
+        string id = blob.ToString();
+        string path = At($".git/objects/{id[..2]}/{id[2..]}");
+        File.SetAttributes(path, FileAttributes.ReadOnly);
+        repo.Repack();
+        Assert.False(File.Exists(path));
+        var files = Directory.GetFiles(At(".git/objects/pack"));
+        foreach (var file in files) File.SetAttributes(file, FileAttributes.ReadOnly);
+        repo.WriteObject(GitObjectKind.Blob, "additional"u8);
+        Assert.Equal(1, repo.Repack().RetiredPacks);
+        Assert.All(files, file => Assert.False(File.Exists(file)));
+        using var content = Repository.Open(Root).OpenBlob(blob);
+        Assert.Equal(7, content.Length);
     }
 
     [Fact]

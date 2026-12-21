@@ -21,7 +21,9 @@ public sealed class HttpsLoopbackTests
         var san = new SubjectAlternativeNameBuilder();
         san.AddIpAddress(IPAddress.Loopback);
         request.CertificateExtensions.Add(san.Build());
-        using var certificate = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-5), DateTimeOffset.UtcNow.AddHours(1));
+        using var generated = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-5), DateTimeOffset.UtcNow.AddHours(1));
+        // Schannel needs a key container for the server certificate.
+        using var certificate = X509CertificateLoader.LoadPkcs12(generated.Export(X509ContentType.Pkcs12), null);
         using var handler = new HttpClientHandler
         {
             AllowAutoRedirect = false,
@@ -51,7 +53,7 @@ public sealed class HttpsLoopbackTests
         finally
         {
             timeout.Cancel();
-            root.Delete(recursive: true);
+            root.DeleteFixture();
             try { await server; }
             catch (OperationCanceledException) when (timeout.IsCancellationRequested) { }
         }

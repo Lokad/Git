@@ -104,17 +104,17 @@ public sealed partial class Repository
             if (stem == result.PublishedBase) continue;
             using var guard = new GitLockFile(stem + ".idx");
             if (File.Exists(stem + ".keep")) throw new IOException("Pack became protected.");
-            File.Delete(stem + ".idx");
+            DeleteObjectFile(stem + ".idx");
             _packs.ForgetPack(stem + ".idx");
-            File.Delete(stem + ".pack");
-            File.Delete(stem + ".rev");
-            File.Delete(stem + ".bitmap");
+            DeleteObjectFile(stem + ".pack");
+            DeleteObjectFile(stem + ".rev");
+            DeleteObjectFile(stem + ".bitmap");
             removed++;
         }
         foreach (var path in loose)
         {
             EnsureRegular(Path.GetDirectoryName(path)!);
-            File.Delete(path);
+            DeleteObjectFile(path);
         }
         if (prune)
         {
@@ -127,6 +127,21 @@ public sealed partial class Repository
             _lastRange = null;
         }
         return new(ids.Count, count - ids.Count, removed, result.Bytes);
+    }
+
+    private static void DeleteObjectFile(string path)
+    {
+        // Git for Windows marks immutable object files read-only. Only clear
+        // that bit for regular files being retired after pack publication.
+        try { File.Delete(path); }
+        catch (UnauthorizedAccessException) when (OperatingSystem.IsWindows())
+        {
+            var attributes = File.GetAttributes(path);
+            if ((attributes & (FileAttributes.ReadOnly | FileAttributes.ReparsePoint | FileAttributes.Directory))
+                != FileAttributes.ReadOnly) throw;
+            File.SetAttributes(path, attributes & ~FileAttributes.ReadOnly);
+            File.Delete(path);
+        }
     }
 
     private static void EnsureRegular(string path)

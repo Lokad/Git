@@ -1,4 +1,5 @@
 using System.Text;
+using Lokad.Git.Fixtures;
 
 namespace Lokad.Git.Tests;
 
@@ -7,7 +8,7 @@ public sealed class InitTests : IDisposable
     private readonly DirectoryInfo _root = Directory.CreateTempSubdirectory("lokad-init-");
     private string Target => Path.Combine(_root.FullName, "project");
 
-    public void Dispose() => _root.Delete(recursive: true);
+    public void Dispose() => _root.DeleteFixture();
 
     [Theory]
     [InlineData(true, GitObjectFormat.Sha1)]

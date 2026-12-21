@@ -5,6 +5,22 @@ namespace Lokad.Git.Fixtures;
 // Only opt-in interop tests and pack comparison setup use the Git executable.
 internal static class GitCli
 {
+    // Native Git creates read-only objects on Windows. Do not follow links
+    // into repositories outside the disposable fixture during cleanup.
+    internal static void DeleteFixture(this DirectoryInfo directory)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            var options = new EnumerationOptions
+            {
+                RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint, IgnoreInaccessible = false
+            };
+            foreach (var file in directory.EnumerateFiles("*", options))
+                if (file.IsReadOnly) file.IsReadOnly = false;
+        }
+        directory.Delete(recursive: true);
+    }
+
     internal static Task<byte[]> RunAsync(string directory, params string[] arguments) =>
         RunWithInputAsync(directory, default, arguments);
 

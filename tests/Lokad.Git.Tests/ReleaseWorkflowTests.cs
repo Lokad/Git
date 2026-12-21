@@ -8,7 +8,7 @@ public sealed class ReleaseWorkflowTests : IDisposable
     private readonly DirectoryInfo _root = Directory.CreateTempSubdirectory("lokad-release-");
     private string At(string name) => Path.Combine(_root.FullName, name);
     private const string Main = "refs/heads/main", Release = "refs/heads/release";
-    public void Dispose() => _root.Delete(true);
+    public void Dispose() => _root.DeleteFixture();
 
     [Theory]
     [InlineData(GitPullMode.Merge)]

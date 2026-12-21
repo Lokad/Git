@@ -8,7 +8,7 @@ public sealed class PathEditTests : IDisposable
     private readonly DirectoryInfo _root = Directory.CreateTempSubdirectory("lokad-edit-");
     private string Root => _root.FullName;
     private string At(string name) => Path.Combine(Root, name);
-    public void Dispose() => _root.Delete(true);
+    public void Dispose() => _root.DeleteFixture();
 
     [Theory]
     [InlineData(true)]

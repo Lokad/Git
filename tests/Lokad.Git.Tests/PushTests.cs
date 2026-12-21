@@ -8,7 +8,7 @@ public sealed class PushTests : IDisposable
     private readonly DirectoryInfo _root = Directory.CreateTempSubdirectory("lokad-push-");
     private string At(string name) => Path.Combine(_root.FullName, name);
     private const string Main = "refs/heads/main", Tag = "refs/tags/v1";
-    public void Dispose() => _root.Delete(true);
+    public void Dispose() => _root.DeleteFixture();
 
     private (Repository Source, Repository Remote, ObjectId First, ObjectId Next, ObjectId Tag) Setup(
         GitObjectFormat format = GitObjectFormat.Sha1, bool fileUrl = false)

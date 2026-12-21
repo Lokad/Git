@@ -7,7 +7,7 @@ public sealed class CleanTests : IDisposable
     private readonly DirectoryInfo _root = Directory.CreateTempSubdirectory("lokad-clean-");
     private string Target => Path.Combine(_root.FullName, "copy");
     private string At(string name) => Path.Combine(Target, name);
-    public void Dispose() => _root.Delete(recursive: true);
+    public void Dispose() => _root.DeleteFixture();
 
     private void Dirty()
     {

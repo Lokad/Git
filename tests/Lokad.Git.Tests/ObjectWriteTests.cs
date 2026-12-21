@@ -8,7 +8,7 @@ public sealed class ObjectWriteTests : IDisposable
     private string Target => Path.Combine(_root.FullName, "target");
     private string Objects => Path.Combine(Target, "objects");
 
-    public void Dispose() => _root.Delete(recursive: true);
+    public void Dispose() => _root.DeleteFixture();
 
     private Repository Create(bool sha256 = false) => Repository.Init(Target, new()
     {

@@ -9,7 +9,7 @@ public sealed class DiffTests : IDisposable
     private readonly DirectoryInfo _root = Directory.CreateTempSubdirectory("lokad-diff-");
     private string Root => _root.FullName;
     private void Put(string name, string text) => File.WriteAllText(Path.Combine(Root, name), text);
-    public void Dispose() => _root.Delete(true);
+    public void Dispose() => _root.DeleteFixture();
 
     [Fact]
     public void EditsReconstructRandomDocumentsWithMinimalLineCounts()

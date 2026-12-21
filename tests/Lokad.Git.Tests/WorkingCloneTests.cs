@@ -8,7 +8,7 @@ public sealed class WorkingCloneTests : IDisposable
     private readonly DirectoryInfo _root = Directory.CreateTempSubdirectory("lokad-working-");
     private string Target => Path.Combine(_root.FullName, "copy");
     private string FileAt(string path) => Path.Combine(Target, path);
-    public void Dispose() => _root.Delete(recursive: true);
+    public void Dispose() => _root.DeleteFixture();
 
     [Theory]
     [InlineData(true, false)]

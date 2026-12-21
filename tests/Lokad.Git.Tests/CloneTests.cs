@@ -6,7 +6,7 @@ public sealed class CloneTests : IDisposable
 {
     private readonly DirectoryInfo _root = Directory.CreateTempSubdirectory("lokad-clone-tests-");
     private string Target => Path.Combine(_root.FullName, "copy");
-    public void Dispose() => _root.Delete(recursive: true);
+    public void Dispose() => _root.DeleteFixture();
 
     [Theory]
     [InlineData(true, false)]

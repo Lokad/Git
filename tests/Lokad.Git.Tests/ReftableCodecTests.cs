@@ -8,7 +8,7 @@ public sealed class ReftableCodecTests : IDisposable
 {
     private readonly DirectoryInfo _root = Directory.CreateTempSubdirectory("lokad-reftable-");
     private string Root => _root.FullName;
-    public void Dispose() => _root.Delete(true);
+    public void Dispose() => _root.DeleteFixture();
 
     [Theory]
     [InlineData(GitObjectFormat.Sha1)]

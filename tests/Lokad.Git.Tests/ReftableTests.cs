@@ -10,7 +10,7 @@ public sealed class ReftableTests : IDisposable
     private string Root => _root.FullName;
     private string At(string name) => Path.Combine(Root, name);
     private string List => Path.Combine(Root, ".git", "reftable", "tables.list");
-    public void Dispose() => _root.Delete(true);
+    public void Dispose() => _root.DeleteFixture();
 
     [Theory]
     [InlineData(GitReferenceStorage.Files)]

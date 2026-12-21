@@ -7,7 +7,7 @@ public sealed class MirrorTests : IDisposable
 {
     private readonly DirectoryInfo _root = Directory.CreateTempSubdirectory("lokad-mirror-");
     private string Mirror => Path.Combine(_root.FullName, "mirror");
-    public void Dispose() => _root.Delete(recursive: true);
+    public void Dispose() => _root.DeleteFixture();
 
     [Theory]
     [InlineData(true, false, GitReferenceStorage.Files)]

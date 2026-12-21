@@ -8,7 +8,7 @@ public sealed class ShallowFetchTests : IDisposable
     private readonly DirectoryInfo _root = Directory.CreateTempSubdirectory("lokad-shallow-");
     private string Target => Path.Combine(_root.FullName, "copy");
     private string At(string name) => Path.Combine(Target, name);
-    public void Dispose() => _root.Delete(recursive: true);
+    public void Dispose() => _root.DeleteFixture();
 
     private Repository Create(ReaderFixture source, string? destination = null)
     {
