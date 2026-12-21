@@ -17,7 +17,7 @@ internal readonly record struct RefName(string Value)
     internal bool IsPrivate => !Value.Contains('/') ||
         Value.StartsWith("refs/", StringComparison.Ordinal) && IsPrivateNamespace(Value.AsSpan(5));
 
-    internal static bool IsPrivateNamespace(ReadOnlySpan<char> tail) =>
+    private static bool IsPrivateNamespace(ReadOnlySpan<char> tail) =>
         tail.StartsWith("worktree/", StringComparison.Ordinal) ||
         tail.StartsWith("bisect/", StringComparison.Ordinal) ||
         tail.StartsWith("rewritten/", StringComparison.Ordinal);

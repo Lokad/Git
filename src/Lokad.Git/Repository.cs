@@ -49,6 +49,8 @@ public sealed partial class Repository
     public IReadOnlyList<GitConfigEntry> Configuration => _layout.Configuration;
 
     /// <summary>Finds a ref, including an unborn HEAD. Returns null when absent.</summary>
+    /// <remarks>Loose ref lookups follow directory links unless
+    /// <see cref="RepositoryOptions.FullVerification"/> is enabled.</remarks>
     public GitReference? FindReference(string name, CancellationToken cancellationToken = default) =>
         _refs.Resolve(name, cancellationToken);
 

@@ -8,83 +8,35 @@ internal sealed partial class RefStore
     private readonly RepositoryLayout _layout;
     private readonly string _packedPath;
     private readonly ReftableStack? _common, _private;
-    private volatile string[]? _directories;
     // A pair often repeats both spellings. Only the caller that takes a
     // slot may use its mutable FileInfo objects. A busy slot is a miss.
     private LookupPaths? _recent, _other;
-    // Remotes are often absent in packed mirrors. Probe with metadata first.
-    private int _metadataProbes = RemotesBit;
-    private const int RootBit = 1, TagsBit = 2, HeadsBit = 4, RemotesBit = 8, OtherBit = 16;
 
-    private abstract class LookupPaths(string name)
+    private static readonly string[] Prefixes = ["refs/", "refs/tags/", "refs/heads/", "refs/remotes/"];
+
+    private sealed class LookupPaths
     {
-        internal readonly string Name = name;
+        internal readonly string Name;
+        internal readonly RefName[] Candidates;
+        internal readonly FileInfo[] Loose;
         internal string? Recent;
-    }
-
-    // Created on the first repeated full name. Recheck both parent links
-    // on every lookup, even when the packed result is still valid.
-    private sealed class QualifiedProbes(Qualified paths)
-    {
-        internal readonly DirectoryInfo Root = new(paths.Root);
-        internal readonly DirectoryInfo? Parent = paths.Parent is { } parent ? new(parent) : null;
-        internal PackedTable.Stamp? MatchStamp;
-        internal GitReference? Match;
-    }
-
-    private class Qualified(string name, string root, string? parent, FileInfo leaf, bool canUseSnapshot)
-        : LookupPaths(name)
-    {
-        internal readonly int ParentBit = name.StartsWith("refs/heads/", StringComparison.Ordinal) ? HeadsBit :
-            name.StartsWith("refs/tags/", StringComparison.Ordinal) ? TagsBit :
-            name.StartsWith("refs/remotes/", StringComparison.Ordinal) ? RemotesBit : OtherBit;
-        internal readonly bool CanUseSnapshot = canUseSnapshot;
-        internal readonly string Root = root;
-        internal readonly string? Parent = parent;
-        internal readonly FileInfo Leaf = leaf;
-        internal QualifiedProbes? Probes;
-    }
-
-    private sealed class NestedQualified(string name, string root, FileInfo leaf, bool canUseSnapshot,
-        int levels) : Qualified(name, root, null, leaf, canUseSnapshot)
-    {
-        internal readonly int Levels = levels;
-        internal ParentProbes Ancestors;
-    }
-
-    private class ShortNames : LookupPaths
-    {
-        internal readonly RefName[] Candidates = new RefName[5];
-        internal readonly FileInfo[] Loose = new FileInfo[4];
-        internal readonly FileInfo Remotes;
-        internal DirectoryInfo[]? Parents;
         internal PackedTable.Stamp? MatchStamp;
         internal GitReference? Match;
         internal string? MatchLoose;
 
-        internal ShortNames(string name, string[] roots) : base(name)
+        internal LookupPaths(string name, RepositoryLayout layout)
         {
-            for (int i = 0; i < roots.Length; i++)
+            Name = name;
+            bool qualified = name.StartsWith("refs/", StringComparison.Ordinal);
+            Candidates = new RefName[qualified ? 1 : Prefixes.Length + 1];
+            Loose = new FileInfo[qualified ? 1 : Prefixes.Length];
+            for (int i = 0; i < Loose.Length; i++)
             {
-                Candidates[i] = new RefName(Files.Prefixes[i] + name);
-                Loose[i] = new FileInfo(Path.Join(roots[i], name));
+                var full = Candidates[i] = new RefName(qualified ? name : Prefixes[i] + name);
+                Loose[i] = new FileInfo(Path.Join(full.IsPrivate ? layout.GitDirectory : layout.CommonDirectory, full.Value));
             }
-            Remotes = new FileInfo(roots[^1]);
-            Candidates[^1] = new RefName(Candidates[^2].Value + "/HEAD");
+            if (!qualified) Candidates[^1] = new RefName(Candidates[^2].Value + "/HEAD");
         }
-    }
-
-    private struct ParentProbes
-    {
-        internal DirectoryInfo?[]? Directories;
-        internal int LinkChecks;
-    }
-
-    private sealed class NestedShort(string name, string[] roots, int levels) : ShortNames(name, roots)
-    {
-        // The same prefix can exist under heads but be missing under tags.
-        internal readonly ParentProbes[] Roots = new ParentProbes[roots.Length];
-        internal readonly int Levels = levels;
     }
 
     private LookupPaths? TakePaths(string name)
@@ -159,18 +111,10 @@ internal sealed partial class RefStore
         token.ThrowIfCancellationRequested();
         // Only validated names enter the slots. Take exclusive ownership
         // of the mutable paths before checking for loose overrides.
-        if (TakePaths(name) is { } paths)
-        {
-            var files = new Files(this, token);
-            return paths is Qualified full ? files.MatchQualified(full) : files.MatchShort((ShortNames)paths);
-        }
-        return ResolveName(name, token);
-    }
-
-    private GitReference? ResolveName(string name, CancellationToken token)
-    {
         var files = new Files(this, token);
         Files.Candidates candidates = default;
+        if (TakePaths(name) is { } paths)
+            return files.MatchCached(paths, candidates);
         var matches = files.ReadCandidates(name, candidates);
         files.CheckPacked(matches);
         return files.Match(name, matches);
@@ -364,7 +308,7 @@ internal sealed partial class RefStore
             foreach (var name in names)
             {
                 token.ThrowIfCancellationRequested();
-                if (ReadLoose(new RefName(name)) is { } value)
+                if (ReadLooseChecked(new RefName(name)) is { } value)
                 {
                     symbolic |= value.StartsWith("ref:", StringComparison.Ordinal);
                     values.Add(name, value);
@@ -377,8 +321,6 @@ internal sealed partial class RefStore
         // A concurrent pack-refs publishes the table before deleting loose
         // refs. Follow all loose candidates (including symbolic targets) for
         // both names before consulting a single packed table.
-        private int? _activeRoots;
-
         internal ReadOnlySpan<Candidate> ReadCandidates(string name, Span<Candidate> candidates)
         {
             ArgumentException.ThrowIfNullOrEmpty(name);
@@ -397,62 +339,65 @@ internal sealed partial class RefStore
                 candidates[0] = new(key, key, null, end < 0 ? lines : lines[..end]);
                 return candidates[..1];
             }
+            if (store._common == null && !store._layout.FullVerification && name != "HEAD")
+            {
+                var paths = store.TakePaths(name) ?? new LookupPaths(name, store._layout);
+                var matches = ReadPaths(paths, candidates);
+                store.ReturnPaths(paths);
+                return matches;
+            }
+
             if (name is "HEAD" or "ORIG_HEAD" || name.StartsWith("refs/", StringComparison.Ordinal))
             {
                 var full = new RefName(name);
-                candidates[0] = Follow(full, ReadQualified(full));
+                candidates[0] = Follow(full, ReadLoose(full));
                 return candidates[..1];
             }
-
-            if (store._common != null)
+            for (int i = 0; i < Prefixes.Length; i++)
             {
-                for (int i = 0; i < Prefixes.Length; i++)
-                {
-                    var full = new RefName(Prefixes[i] + name);
-                    candidates[i] = Follow(full, ReadLoose(full));
-                }
-                var remoteHead = new RefName(candidates[^2].Name.Value + "/HEAD");
-                candidates[^1] = Follow(remoteHead, ReadLoose(remoteHead));
-                return candidates;
+                var full = new RefName(Prefixes[i] + name);
+                candidates[i] = Follow(full, ReadLoose(full));
             }
-
-            var roots = store._directories ??= Directories();
-            ShortNames? paths = null;
-            if (OperatingSystem.IsLinux())
-            {
-                paths = store.TakePaths(name) as ShortNames;
-                if (paths == null)
-                {
-                    int levels = name.AsSpan().Count('/');
-                    if (levels == 0) paths = new ShortNames(name, roots);
-                    // The refs/ expansion of a private name uses the worktree directory.
-                    else if (!RefName.IsPrivateNamespace(name))
-                        paths = new NestedShort(name, roots, levels);
-                }
-            }
-            ReadShort(name, roots, paths, candidates);
-            if (paths != null) store.ReturnPaths(paths);
+            var remoteHead = new RefName(candidates[^2].Name.Value + "/HEAD");
+            candidates[^1] = Follow(remoteHead, ReadLoose(remoteHead));
             return candidates;
         }
 
-        internal GitReference? MatchShort(ShortNames paths)
+        // Like Git, probe the complete loose path on each lookup. Parent
+        // directories may be symlinks. The ref file itself must not be one.
+        private ReadOnlySpan<Candidate> ReadPaths(LookupPaths paths, Span<Candidate> candidates)
         {
-            Candidates candidates = default;
-            var roots = store._directories!;
-            // The remotes probe is allocated with the candidates.
-            paths.Parents ??= [new(roots[0]), new(roots[1]), new(roots[2])];
-            bool packedOnly = ReadShort(paths.Name, roots, paths, candidates, deferPacked: true);
-            Candidate direct = default;
-            if ((packedOnly || SingleDirect(candidates, out direct)) && !store._layout.FullVerification &&
+            bool directory = false;
+            for (int i = 0; i < paths.Loose.Length; i++)
+            {
+                var file = paths.Loose[i];
+                file.Refresh();
+                var attributes = Attributes(file);
+                directory = (attributes.GetValueOrDefault() & FileAttributes.Directory) != 0;
+                string? value = attributes.HasValue && !directory ? MetadataFile.ReadLoose(file, ref paths.Recent) : null;
+                candidates[i] = Follow(paths.Candidates[i], value);
+            }
+            // Only a directory at refs/remotes/<name> can contain a loose HEAD.
+            if (paths.Candidates.Length > 1)
+            {
+                var head = paths.Candidates[^1];
+                candidates[^1] = Follow(head, directory ? ReadLoose(head) : null);
+            }
+            return candidates[..paths.Candidates.Length];
+        }
+
+        internal GitReference? MatchCached(LookupPaths paths, Span<Candidate> buffer)
+        {
+            var candidates = ReadPaths(paths, buffer);
+            if (CanReuseMatch(candidates, out var direct) &&
                 store._table.Settled(store._packedPath, store._layout, token, out var stamp) is { } packed)
             {
-                // ReadLoose reuses a string only after comparing the fresh bytes.
+                // A fresh byte comparison permits reusing a loose ID string.
                 // The same ID can move between spellings under one packed stamp.
                 if (!ReferenceEquals(paths.MatchStamp, stamp) || !ReferenceEquals(paths.MatchLoose, direct.Loose) ||
                     (direct.Loose is not null && paths.Match?.Name != direct.Name.Value))
                 {
                     _checked = packed;
-                    FillPackedCandidates(paths, candidates);
                     paths.Match = Match(paths.Name, candidates);
                     paths.MatchLoose = direct.Loose;
                     paths.MatchStamp = stamp;
@@ -461,244 +406,52 @@ internal sealed partial class RefStore
                 store.ReturnPaths(paths);
                 return match;
             }
-            FillPackedCandidates(paths, candidates);
             store.ReturnPaths(paths);
             CheckPacked(candidates);
             return Match(paths.Name, candidates);
         }
 
-        // MatchShort starts with empty slots and follows every loose value.
-        // Only a new match or a table check needs the other spellings.
-        private static void FillPackedCandidates(ShortNames paths, Span<Candidate> candidates)
-        {
-            for (int i = 0; i < candidates.Length; i++)
-            {
-                if (candidates[i].Name.Value is not null) continue;
-                var name = paths.Candidates[i];
-                candidates[i] = new(name, name, null, null);
-            }
-        }
-
-        private static bool SingleDirect(ReadOnlySpan<Candidate> candidates, out Candidate direct)
+        private static bool CanReuseMatch(ReadOnlySpan<Candidate> candidates, out Candidate direct)
         {
             direct = default;
             foreach (ref readonly var candidate in candidates)
             {
                 if (candidate.FirstTarget is not null) return false;
                 if (candidate.Loose is null) continue;
-                if (direct.Loose is not null) return false;
+                if (candidates.Length == 1 || direct.Loose is not null) return false;
                 direct = candidate;
-            }
-            return direct.Loose is not null;
-        }
-
-        private bool ReadShort(string name, string[] roots, ShortNames? paths, Span<Candidate> candidates,
-            bool deferPacked = false)
-        {
-            // Probe each directory even on a hit to catch symlink replacements.
-            int active = _activeRoots ??= CheckRoots(roots, paths);
-            bool packedOnly = true;
-            string? remote = null;
-            for (int i = 0; i < roots.Length; i++)
-            {
-                var full = paths?.Candidates[i] ?? new RefName(Prefixes[i] + name);
-                remote = null;
-                string? value = null;
-                if (paths is null && full.IsPrivate) value = ReadLoose(full);
-                else if ((active & (1 << i)) != 0)
-                {
-                    if (paths is null) value = ReadUnder(roots[i], name, out remote);
-                    else if (paths is not NestedShort nested || CheckNestedDirectories(
-                        ref nested.Roots[i], roots[i], paths.Loose[i], nested.Levels))
-                        value = ReadLeaf(paths, paths.Loose[i], out remote);
-                }
-                if (deferPacked && value is null) continue;
-                if (value is not null) packedOnly = false;
-                candidates[i] = value is null ? new(full, full, null, null) : Follow(full, value);
-            }
-            if (deferPacked && remote is null) return packedOnly;
-            var head = paths?.Candidates[^1] ?? new RefName(candidates[^2].Name.Value + "/HEAD");
-            candidates[^1] = Follow(head, remote is null ? null : ReadUnder(remote, "HEAD", out _));
-            return packedOnly && remote is null;
-        }
-
-        internal static readonly string[] Prefixes = ["refs/", "refs/tags/", "refs/heads/", "refs/remotes/"];
-
-        private string[] Directories()
-        {
-            var paths = new string[Prefixes.Length];
-            for (int i = 0; i < paths.Length; i++)
-                paths[i] = Path.Join(store._layout.CommonDirectory, Prefixes[i].AsSpan(..^1));
-            return paths;
-        }
-
-        private int CheckRoots(string[] paths, ShortNames? cached)
-        {
-            if (!OperatingSystem.IsLinux())
-            {
-                int present = 0;
-                for (int i = 0; i < paths.Length; i++)
-                    if (Attributes(paths[i]) != null) present |= 1 << i;
-                return present;
-            }
-
-            // Bits follow Prefixes in order. Even after pruning, check each
-            // parent for links before probing any of its children.
-            var parents = cached?.Parents;
-            if (!CheckKnownDirectory(paths[0], parents?[0], RootBit)) return 0;
-            int active = 1 << 0;
-            if (CheckKnownDirectory(paths[1], parents?[1], TagsBit)) active |= 1 << 1;
-            if (CheckKnownDirectory(paths[2], parents?[2], HeadsBit)) active |= 1 << 2;
-            if (CheckKnownDirectory(paths[3], cached?.Remotes, RemotesBit)) active |= 1 << 3;
-            return active;
-        }
-
-        internal GitReference? MatchQualified(Qualified paths)
-        {
-            var probes = paths.Probes ??= new(paths);
-            var name = new RefName(paths.Name);
-            var value = ReadQualified(paths);
-            if (value is null && paths.CanUseSnapshot &&
-                store._table.Settled(store._packedPath, store._layout, token, out var stamp) is { } packed)
-            {
-                // Each verified table has its own stamp, including for misses.
-                if (!ReferenceEquals(probes.MatchStamp, stamp))
-                {
-                    probes.Match = packed.GetValueOrDefault(name.Value);
-                    probes.MatchStamp = stamp;
-                }
-                var match = probes.Match;
-                store.ReturnPaths(paths);
-                return match;
-            }
-
-            store.ReturnPaths(paths);
-            return ResolveQualified(name, value);
-        }
-
-        private GitReference? ResolveQualified(RefName name, string? value)
-        {
-            var candidate = Follow(name, value);
-            CheckPacked(new ReadOnlySpan<Candidate>(in candidate));
-            return Resolve(candidate);
-        }
-
-        private string? ReadQualified(RefName name)
-        {
-            if (!OperatingSystem.IsLinux() || store._common != null || _loose != null ||
-                !name.Value.StartsWith("refs/", StringComparison.Ordinal))
-                return ReadLoose(name);
-
-            // Only reuse paths for a previously validated name. Every
-            // lookup checks for links and refreshes the leaf if its parents exist.
-            if (store.TakePaths(name.Value) is not Qualified paths)
-            {
-                var tail = name.Value.AsSpan(5);
-                int split = tail.IndexOf('/');
-                if (split <= 0) return ReadLoose(name);
-                var rest = tail[(split + 1)..];
-                int levels = rest.Count('/');
-                bool isPrivate = name.IsPrivate;
-                string root = Path.Join(isPrivate ? store._layout.GitDirectory : store._layout.CommonDirectory, "refs");
-                var leaf = new FileInfo(Path.Join(root, tail));
-                bool snapshot = !isPrivate && !store._layout.FullVerification;
-                paths = levels == 0
-                    ? new Qualified(name.Value, root, Path.Join(root, tail[..split]), leaf, snapshot)
-                    : new NestedQualified(name.Value, root, leaf, snapshot, levels + 1);
-            }
-            var value = ReadQualified(paths);
-            store.ReturnPaths(paths);
-            return value;
-        }
-
-        private static bool CheckNestedDirectories(ref ParentProbes probes, string root, FileInfo leaf, int levels)
-        {
-            // Keep one bounded set of directory descriptors per spelling.
-            // Longer paths are still checked in full, without retaining every prefix.
-            var path = leaf.FullName;
-            int offset = root.Length;
-            var directories = probes.Directories ??= new DirectoryInfo?[Math.Min(levels, 16384 / (path.Length + 128))];
-            for (int i = 0; i < levels; i++)
-            {
-                var directory = i < directories.Length ? directories[i] : null;
-                if (directory == null)
-                {
-                    int end = path.IndexOf('/', offset + 1);
-                    directory = new DirectoryInfo(path[..end]);
-                    if (i < directories.Length) directories[i] = directory;
-                }
-                offset = directory.FullName.Length;
-                if (i < probes.LinkChecks)
-                {
-                    if (CheckExistingDirectory(directory.FullName, directory)) continue;
-                    probes.LinkChecks = i;
-                    return false;
-                }
-                directory.Refresh();
-                if (Attributes(directory) == null) return false;
-                probes.LinkChecks = i + 1;
             }
             return true;
         }
 
-        private string? ReadQualified(Qualified paths)
-        {
-            var probes = paths.Probes;
-            if (!CheckKnownDirectory(paths.Root, probes?.Root, RootBit)) return null;
-            bool present = paths is NestedQualified nested
-                ? CheckNestedDirectories(ref nested.Ancestors, paths.Root, paths.Leaf, nested.Levels)
-                : CheckKnownDirectory(paths.Parent!, probes?.Parent, paths.ParentBit);
-            return present ? ReadLeaf(paths, paths.Leaf, out _) : null;
-        }
-
-        private static string? ReadLeaf(LookupPaths paths, FileInfo file, out string? directory)
-        {
-            directory = null;
-            file.Refresh();
-            if (Attributes(file) is not { } attributes) return null;
-            if ((attributes & FileAttributes.Directory) != 0)
-            {
-                directory = file.FullName;
-                return null;
-            }
-            return MetadataFile.ReadLoose(file, ref paths.Recent);
-        }
-
-        internal string? ReadLoose(RefName name)
+        private string? ReadLoose(RefName name)
         {
             if (store._common != null)
                 return Packed.GetValueOrDefault(name.Value)?.SymbolicTarget is { } target ? "ref: " + target : null;
             if (_loose is not null)
                 return _loose.GetValueOrDefault(name.Value);
-            return ReadUnder(name.IsPrivate ? store._layout.GitDirectory : store._layout.CommonDirectory, name.Value, out _);
+            if (store._layout.FullVerification) return ReadLooseChecked(name);
+            var path = Path.Join(name.IsPrivate ? store._layout.GitDirectory : store._layout.CommonDirectory, name.Value);
+            return ReadFile(path, Attributes(path));
         }
 
-        private static string? ReadUnder(string path, ReadOnlySpan<char> name, out string? directory)
+        // Enumeration and updates check the entire path in both modes.
+        internal string? ReadLooseChecked(RefName name)
         {
-            // Reject filesystem links at every component, including the leaf.
-            directory = null;
+            string path = name.IsPrivate ? store._layout.GitDirectory : store._layout.CommonDirectory;
             FileAttributes? attributes = null;
-            foreach (var range in name.Split('/'))
+            foreach (var range in name.Value.AsSpan().Split('/'))
             {
-                path = Path.Join(path, name[range]);
-                // A missing parent makes the leaf probe miss as well. On
-                // Linux check just the link target of each intermediate
-                // component, as for the roots of short-name lookups.
-                if (OperatingSystem.IsLinux() && range.End.Value < name.Length)
-                {
-                    CheckLink(path);
-                    continue;
-                }
+                path = Path.Join(path, name.Value.AsSpan(range));
                 attributes = Attributes(path);
                 if (attributes is null) return null;
             }
-            if ((attributes & FileAttributes.Directory) != 0)
-            {
-                directory = path;
-                return null;
-            }
-            return MetadataFile.Read(path)?.TrimEnd('\r', '\n', ' ', '\t');
+            return ReadFile(path, attributes);
         }
+
+        private static string? ReadFile(string path, FileAttributes? attributes) =>
+            attributes is { } flags && (flags & FileAttributes.Directory) == 0
+                ? MetadataFile.Read(path)?.TrimEnd('\r', '\n', ' ', '\t') : null;
 
         private static FileAttributes? Attributes(string path) => Attributes(new FileInfo(path));
 
@@ -710,42 +463,6 @@ internal sealed partial class RefStore
             if ((attributes & FileAttributes.ReparsePoint) != 0)
                 throw new NotSupportedException("Filesystem links within the reference store are unsupported.");
             return attributes;
-        }
-
-        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-        private bool CheckKnownDirectory(string path, FileSystemInfo? parent, int bit)
-        {
-            // Remember which probe to use, never whether the directory exists.
-            // ResolveLinkTarget throws on missing directories. Pruning heads
-            // should leave both refs and tags on the cheaper link check.
-            if ((Volatile.Read(ref store._metadataProbes) & bit) != 0)
-            {
-                parent?.Refresh();
-                var attributes = parent is null ? Attributes(path) : Attributes(parent);
-                if (attributes == null) return false;
-                // OtherBit is shared across unrelated custom namespaces.
-                if (bit != OtherBit) Interlocked.And(ref store._metadataProbes, ~bit);
-                return true;
-            }
-            if (CheckExistingDirectory(path, parent)) return true;
-            Interlocked.Or(ref store._metadataProbes, bit);
-            return false;
-        }
-
-        private static bool CheckExistingDirectory(string path, FileSystemInfo? parent)
-        {
-            try
-            {
-                var target = parent is null
-                    ? File.ResolveLinkTarget(path, returnFinalTarget: false)
-                    : parent.ResolveLinkTarget(returnFinalTarget: false);
-                if (target != null)
-                    throw new NotSupportedException("Filesystem links within the reference store are unsupported.");
-                return true;
-            }
-            catch (FileNotFoundException) { }
-            catch (DirectoryNotFoundException) { }
-            return false;
         }
 
         private static void CheckLink(string path)

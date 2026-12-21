@@ -2,8 +2,8 @@
 
 ## What this means for an application
 
-On this Linux VM, a release report after publication took **175–180 µs**
-with Lokad.Git and **194–200 µs** with libgit2. Opening a repository with
+On this Linux VM, a release report after publication took **168–173 µs**
+with Lokad.Git and **about 193 µs** with libgit2. Opening a repository with
 10,000 packed refs cost Lokad.Git about 27 µs extra. For a service that
 repeatedly queries the same repository, keep a reader open.
 
@@ -21,8 +21,8 @@ start of the current version. Publication time is excluded.
 
 | Request | Lokad.Git µs | libgit2 µs | Time ratio | Managed B |
 | --- | ---: | ---: | ---: | ---: |
-| After publication | 175.1–180.0 | 194.4–200.1 | 0.90 | 45,200 |
-| Unchanged refs | 68.1–70.0 | 109.0–111.5 | 0.62–0.63 | 12,031 |
+| After publication | 167.7–173.2 | 192.5–193.3 | 0.87–0.89 | 45,122 |
+| Unchanged refs | 62.9–64.9 | 108.7–109.8 | 0.57–0.60 | 12,064 |
 
 ## Individual operations
 
@@ -33,8 +33,8 @@ parents. The Git-repacked inputs use default compression and delta search.
 
 | Request | Lokad.Git µs | libgit2 µs | Time ratio | Managed B |
 | --- | ---: | ---: | ---: | ---: |
-| Packed release, fresh | 76.8–76.9 | 111.2–112.4 | 0.69 | 29,905 |
-| Packed release, warm | 15.6–15.8 | 21.7–21.8 | 0.72–0.73 | 2,448 |
+| Packed release, fresh | 74.3–74.9 | 110.9–112.6 | 0.66–0.67 | 28,857 |
+| Packed release, warm | 13.4 | 21.7–21.8 | 0.61 | 2,448 |
 | 1,000 first parents, fresh | 1,078–1,085 | 2,160–2,199 | 0.49–0.50 | 1,280,600 |
 | Same walk after Git repack, fresh | 1,735 | 3,255–3,278 | 0.53 | 1,280,601 |
 | All parents, 10,000 commits, fresh | 13,311–14,769 | 24,672–24,703 | 0.54–0.60 | 14,119,608 |
@@ -61,20 +61,20 @@ report needs two commits. It shares packed table checks within a request.
 
 | Request | Lokad.Git µs | libgit2 µs | Time ratio | Managed B |
 | --- | ---: | ---: | ---: | ---: |
-| Open with 10 refs | 25.3–25.5 | 28.8–29.3 | 0.88 | 12,376 |
-| Open with 10,000 refs | 55.3–55.9 | 28.8–29.0 | 1.92–1.93 | 7,104 |
-| Qualified tag, fresh | 65.9–66.2 | 68.5–71.4 | 0.93–0.96 | 8,240 |
-| Qualified tag, warm | 5.80 | 2.99–3.02 | 1.92–1.94 | 0 |
-| Short tag, warm | 9.59–9.74 | 5.88–6.07 | 1.62–1.64 | 0 |
-| Loose override, warm | 15.8 | 10.7–10.9 | 1.45–1.47 | 56 |
-| Read tag and branch commits, fresh | 106.5–107.5 | 127.1–128.5 | 0.83–0.85 | 22,272 |
-| Read tag and branch commits, warm | 12.9–13.1 | 15.1–15.4 | 0.84–0.87 | 0 |
-| 64 existing tag directories, warm | 189.6–192.4 | 7.51–7.58 | 25.4–25.5 | 21,616 |
+| Open with 10 refs | 25.5–25.6 | 29.0 | 0.88 | 12,360 |
+| Open with 10,000 refs | 55.2–56.5 | 28.6–29.1 | 1.93–1.94 | 7,088 |
+| Qualified tag, fresh | 63.9–66.4 | 68.5–72.2 | 0.92–0.93 | 8,008 |
+| Qualified tag, warm | 3.77–3.79 | 2.99 | 1.26–1.27 | 0 |
+| Short tag, warm | 6.45–6.51 | 5.84–5.85 | 1.11–1.12 | 0 |
+| Loose override, warm | 12.7 | 10.7 | 1.18 | 56 |
+| Read tag and branch commits, fresh | 105.2–106.4 | 127.7–131.2 | 0.81–0.82 | 21,224 |
+| Read tag and branch commits, warm | 10.8–10.9 | 15.2–15.3 | 0.71 | 0 |
+| 64 existing tag directories, warm | 6.92–7.10 | 7.40–7.44 | 0.94 | 0 |
 
-The last row is a stress case. Lokad.Git checks each existing parent for
-filesystem links and bounds how many path prefixes a reader keeps. Git
-and libgit2 can probe the loose path directly. The extra checks and
-temporary path allocations matter most on unusually deep names.
+The last row measures a packed tag with 64 existing directories below
+`refs/tags/`. Both readers probe the full path for a loose override.
+[Full verification](../README.md#verification-and-freshness) checks each
+parent for filesystem links and is excluded from these timings.
 
 ## Public repositories
 

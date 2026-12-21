@@ -125,6 +125,9 @@ public sealed class ReferenceUpdateTests
         var other = Directory.CreateDirectory(Path.Combine(repo.CommonDirectory, "unrelated"));
         Directory.CreateSymbolicLink(Path.Combine(repo.CommonDirectory, "refs", "heads", "link"), other.FullName);
         Assert.Throws<NotSupportedException>(() => Add("refs/heads/link/no"));
+        Assert.Throws<NotSupportedException>(() =>
+            repo.UpdateReferences([new(Topic, null, new("refs/heads/link/no"))], Actor, "symbolic"));
+        Assert.Null(repo.FindReference(Topic));
         Assert.Empty(other.GetFileSystemInfos());
     }
 

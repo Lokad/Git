@@ -94,6 +94,10 @@ public sealed class RefTests
         File.CreateSymbolicLink(branch, branch + "-missing");
         Assert.Throws<NotSupportedException>(() => reader.ResolveCommit("main"));
         Assert.Throws<NotSupportedException>(() => reader.ResolveCommit("refs/heads/main"));
+        File.WriteAllText(branch + "-missing", repo.FirstCommitId + "\n");
+        Assert.Throws<NotSupportedException>(() => reader.FindReference("main"));
+        var strict = Repository.Open(repo.DirectoryPath, new RepositoryOptions { FullVerification = true });
+        Assert.Throws<NotSupportedException>(() => strict.FindReference("refs/heads/main"));
     }
 
     [Theory]
@@ -349,26 +353,33 @@ public sealed class RefTests
     [InlineData("refs")]
     [InlineData("refs/heads")]
     [InlineData("packed-refs")]
-    public void CommitPairsRejectLinksAfterAWarmRead(string name)
+    public void CommitPairsRespectTheVerificationModeAfterAWarmRead(string name)
     {
         if (OperatingSystem.IsWindows()) return;
         using var repo = new ReaderFixture(false, packed: true);
         var reader = Repository.Open(repo.DirectoryPath);
-        Assert.Equal(repo.TipId, reader.ReadCommitPair("v1", "main").To.Id.ToString());
+        var strict = Repository.Open(repo.DirectoryPath, new RepositoryOptions { FullVerification = true });
+        var tip = ObjectId.Parse(repo.TipId);
+        Assert.Equal(tip, reader.ReadCommitPair("v1", "main").To.Id);
+        Assert.Equal(tip, strict.ReadCommitPair("v1", "main").To.Id);
         var path = Path.Combine(repo.DirectoryPath, name);
         if (Directory.Exists(path))
         {
             Directory.Move(path, path + "-old");
             Directory.CreateSymbolicLink(path, path + "-old");
+            File.WriteAllText(Path.Combine(repo.DirectoryPath, "refs/heads/main"), repo.FirstCommitId + "\n");
+            var first = ObjectId.Parse(repo.FirstCommitId);
+            Assert.Equal(first, reader.ReadCommitPair("v1", "main").To.Id);
+            Assert.Equal(first, reader.ResolveCommit("HEAD"));
+            Assert.Throws<NotSupportedException>(() => strict.ResolveCommit("HEAD"));
         }
         else
         {
             File.Move(path, path + "-old");
             File.CreateSymbolicLink(path, path + "-old");
+            Assert.Throws<NotSupportedException>(() => reader.ReadCommitPair("v1", "main"));
         }
-        Assert.Throws<NotSupportedException>(() => reader.ReadCommitPair("v1", "main"));
-        Assert.Throws<NotSupportedException>(() => reader.ResolveCommit("main"));
-        Assert.Throws<NotSupportedException>(() => reader.ResolveCommit("refs/heads/main"));
+        Assert.Throws<NotSupportedException>(() => strict.ReadCommitPair("v1", "main"));
     }
 
     [Fact]
@@ -385,9 +396,9 @@ public sealed class RefTests
         if (OperatingSystem.IsWindows()) return;
         Directory.Move(directory, directory + "-old");
         Directory.CreateSymbolicLink(directory, directory + "-old");
-        Assert.Throws<NotSupportedException>(() => reader.ResolveCommit(name));
+        Assert.Equal(repo.TipId, reader.ResolveCommit(name).ToString());
         Directory.Delete(directory + "-old", recursive: true);
-        Assert.Throws<NotSupportedException>(() => reader.FindReference(name));
+        Assert.Null(reader.FindReference(name));
     }
 
     [Theory]
@@ -489,7 +500,7 @@ public sealed class RefTests
         Assert.Null(refs.Resolve("origin"));
         if (OperatingSystem.IsWindows()) return;
         Directory.CreateSymbolicLink(remotes, remotes + "-old");
-        Assert.Throws<NotSupportedException>(() => refs.Resolve("origin"));
+        Assert.Throws<InvalidDataException>(() => refs.Resolve("origin"));
     }
 
     [Fact]
@@ -553,14 +564,14 @@ public sealed class RefTests
     }
 
     [Fact]
-    public void DoesNotFollowDirectoryLinksInRefs()
+    public void EnumerationRejectsDirectoryLinksEvenWhenPointLookupsFollowThem()
     {
         if (OperatingSystem.IsWindows())
             return; // Windows symlink creation may require elevated privileges.
         using var repo = new ReaderFixture(false, false);
         Directory.CreateSymbolicLink(Path.Combine(repo.DirectoryPath, "refs", "heads", "link"), ".");
         var refs = new RefStore(RepositoryLayout.Open(repo.DirectoryPath));
-        Assert.Throws<NotSupportedException>(() => refs.Resolve("link/main"));
+        Assert.Equal(ObjectId.Parse(repo.TipId), refs.Resolve("link/main")?.Id);
         Assert.Throws<NotSupportedException>(() => refs.Enumerate().ToArray());
     }
 

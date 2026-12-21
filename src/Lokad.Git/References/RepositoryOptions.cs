@@ -16,6 +16,9 @@ public sealed class RepositoryOptions
     /// in-place edits to refs with preserved timestamps on the next lookup.
     /// It also checks loose objects first and checks index metadata on
     /// every pack scan, including known misses in unchanged directories.
+    /// Full verification rejects filesystem links in parent directories
+    /// of loose refs. Default lookups follow those links, which can lead
+    /// outside the repository.
     /// </summary>
     public bool FullVerification { get; init; }
 

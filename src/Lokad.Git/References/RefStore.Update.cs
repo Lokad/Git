@@ -140,7 +140,7 @@ internal sealed partial class RefStore
         {
             if (common != null) return packed.GetValueOrDefault(name)?.Value;
             var key = new RefName(name);
-            if (files.ReadLoose(key) is { } text)
+            if (files.ReadLooseChecked(key) is { } text)
                 return text.StartsWith("ref:", StringComparison.Ordinal) ?
                     new GitReferenceValue(RefName.FromStorage(text[4..].TrimStart(' ', '\t')).Value) :
                     new GitReferenceValue(ParseId(text, _layout.Format));

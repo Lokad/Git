@@ -694,19 +694,37 @@ public sealed class PackedLookupTests
     [InlineData("main", "refs")]
     [InlineData("main", "refs/heads")]
     [InlineData("v1", "refs/tags")]
-    [InlineData("refs/heads/main", "refs")]
-    [InlineData("refs/tags/v1", "refs/tags")]
-    public void RepeatedLookupRejectsAParentReplacedByALink(string name, string parent)
+    public void ParentLinksSelectLooseOverridesOrPackedFallbackUnlessFullyVerified(string name, string parent)
     {
-        if (!OperatingSystem.IsLinux()) return;
+        if (OperatingSystem.IsWindows()) return;
         using var fixture = new ReaderFixture(false, true);
         var repo = Repository.Open(fixture.DirectoryPath);
-        for (int i = 0; i < 3; i++) Assert.NotNull(repo.FindReference(name));
-
+        var strict = Repository.Open(fixture.DirectoryPath, new RepositoryOptions { FullVerification = true });
+        var packed = repo.FindReference(name)!;
+        var loose = new GitReference(packed.Name, ObjectId.Parse(fixture.FirstCommitId));
         string path = Path.Combine(fixture.DirectoryPath, parent);
-        Directory.Move(path, path + "-old");
-        Directory.CreateSymbolicLink(path, path + "-old");
-        Assert.Throws<NotSupportedException>(() => repo.FindReference(name));
+        string saved = path + "-old";
+        string suffix = Path.GetRelativePath(path, Path.Combine(fixture.DirectoryPath, packed.Name));
+
+        foreach (var lookup in new[] { name, packed.Name })
+        {
+            Assert.Equal(packed, repo.FindReference(lookup));
+            Assert.Equal(packed, strict.FindReference(lookup));
+            Directory.Move(path, saved);
+            Assert.Equal(packed, repo.FindReference(lookup));
+            Directory.CreateSymbolicLink(path, saved);
+            Assert.Equal(packed, repo.FindReference(lookup));
+            File.WriteAllText(Path.Combine(saved, suffix), fixture.FirstCommitId + "\n");
+            Assert.Equal(loose, repo.FindReference(lookup));
+            Assert.Throws<NotSupportedException>(() => strict.FindReference(lookup));
+            File.Delete(path);
+            Directory.CreateSymbolicLink(path, saved + "-missing");
+            Assert.Equal(packed, repo.FindReference(lookup));
+            Assert.Throws<NotSupportedException>(() => strict.FindReference(lookup));
+            File.Delete(path);
+            File.Delete(Path.Combine(saved, suffix));
+            Directory.Move(saved, path);
+        }
     }
 
     [Theory]
@@ -804,8 +822,12 @@ public sealed class PackedLookupTests
         Directory.Move(first + "-saved", first);
         CheckBoth(packed);
         Directory.CreateSymbolicLink(last, last + "-saved");
-        Assert.Throws<NotSupportedException>(() => repo.FindReference(name));
-        Assert.Throws<NotSupportedException>(() => repo.FindReference(suffix));
+        if (full)
+        {
+            Assert.Throws<NotSupportedException>(() => repo.FindReference(name));
+            Assert.Throws<NotSupportedException>(() => repo.FindReference(suffix));
+        }
+        else CheckBoth(loose);
         File.Delete(last);
         Directory.Move(last + "-saved", last);
         CheckBoth(loose);
@@ -813,10 +835,9 @@ public sealed class PackedLookupTests
     }
 
     [Theory]
-    [InlineData(2, false)]
-    [InlineData(160, false)]
-    [InlineData(160, true)]
-    public void NestedLookupRejectsLinksAtExistingAndMissingDirectories(int depth, bool full)
+    [InlineData(2)]
+    [InlineData(160)]
+    public void FullVerificationRejectsLinksAtExistingAndMissingDirectories(int depth)
     {
         if (!OperatingSystem.IsLinux()) return;
         using var fixture = new ReaderFixture(false, true);
@@ -825,13 +846,12 @@ public sealed class PackedLookupTests
         string path = Path.Combine(fixture.DirectoryPath, name);
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         File.WriteAllText(path, fixture.TipId + "\n");
-        var options = new RepositoryOptions { FullVerification = full };
+        var options = new RepositoryOptions { FullVerification = true };
         var repo = Repository.Open(fixture.DirectoryPath, options);
         var tip = ObjectId.Parse(fixture.TipId);
         foreach (var lookup in new[] { name, suffix })
         {
-            // The fully qualified spelling also probes "tags" as a nested parent.
-            int levels = lookup == name ? depth + 1 : depth;
+            int levels = depth + 1; // Include refs/tags itself.
             foreach (int level in new[] { 1, (levels + 1) / 2, levels }.Distinct())
             foreach (bool dangling in new[] { false, true })
             {
@@ -921,8 +941,16 @@ public sealed class PackedLookupTests
             if (!OperatingSystem.IsLinux()) continue;
             if (pass == 1) Assert.Null(repo.FindReference("origin"));
             Directory.CreateSymbolicLink(remotes, pass == 0 ? saved : saved + "-absent");
-            Assert.Throws<NotSupportedException>(() => repo.FindReference("origin"));
-            Assert.Throws<NotSupportedException>(() => repo.FindReference(origin.Name));
+            if (full)
+            {
+                Assert.Throws<NotSupportedException>(() => repo.FindReference("origin"));
+                Assert.Throws<NotSupportedException>(() => repo.FindReference(origin.Name));
+            }
+            else
+            {
+                Assert.Equal(pass == 0 ? origin : null, repo.FindReference("origin"));
+                Assert.Equal(pass == 0 ? origin : null, repo.FindReference(origin.Name));
+            }
             File.Delete(remotes);
         }
     }
@@ -957,56 +985,8 @@ public sealed class PackedLookupTests
         string present = Path.GetDirectoryName(Path.Combine(fixture.DirectoryPath, other.Name))!;
         Directory.Move(present, present + "-old");
         Directory.CreateSymbolicLink(present, present + "-old");
-        Assert.Throws<NotSupportedException>(() => repo.FindReference(other.Name));
-        Assert.Throws<NotSupportedException>(() => repo.FindReference(name));
-    }
-
-    [Theory]
-    [InlineData("main", "refs/heads", false)]
-    [InlineData("refs/heads/main", "refs/heads", true)]
-    [InlineData("v1", "refs/tags", true)]
-    [InlineData("refs/tags/v1", "refs/tags", false)]
-    [InlineData("main", "refs", true)]
-    [InlineData("refs/heads/main", "refs", false)]
-    public void PrunedParentReplacedByALinkIsRejected(string name, string parent, bool dangling)
-    {
-        if (!OperatingSystem.IsLinux()) return;
-        using var fixture = new ReaderFixture(false, true);
-        var repo = Repository.Open(fixture.DirectoryPath);
-        var expected = repo.FindReference(name);
-        Assert.NotNull(expected);
-        string path = Path.Combine(fixture.DirectoryPath, parent);
-        Directory.Move(path, path + "-old");
-        for (int i = 0; i < 3; i++) Assert.Equal(expected, repo.FindReference(name));
-
-        Directory.CreateSymbolicLink(path, path + (dangling ? "-missing" : "-old"));
-        Assert.Throws<NotSupportedException>(() => repo.FindReference(name));
-    }
-
-    [Theory]
-    [InlineData("main", false)]
-    [InlineData("refs/heads/main", true)]
-    public void PruningHeadsStillRequiresCheckingTheRoot(string name, bool sha256)
-    {
-        if (!OperatingSystem.IsLinux()) return;
-        using var fixture = new ReaderFixture(sha256, true);
-        var repo = Repository.Open(fixture.DirectoryPath);
-        var packed = new GitReference("refs/heads/main", ObjectId.Parse(fixture.TipId));
-        string root = Path.Combine(fixture.DirectoryPath, "refs");
-        string heads = Path.Combine(root, "heads");
-        Directory.Delete(heads);
-        for (int i = 0; i < 3; i++) Assert.Equal(packed, repo.FindReference(name));
-
-        // The link leads to the same missing leaf as the original directory.
-        Directory.Move(root, root + "-old");
-        Directory.CreateSymbolicLink(root, root + "-old");
-        Assert.Throws<NotSupportedException>(() => repo.FindReference(name));
-        File.Delete(root);
-        for (int i = 0; i < 3; i++) Assert.Equal(packed, repo.FindReference(name));
-
-        Directory.CreateDirectory(heads);
-        File.WriteAllText(Path.Combine(heads, "main"), fixture.FirstCommitId + "\n");
-        Assert.Equal(new GitReference(packed.Name, ObjectId.Parse(fixture.FirstCommitId)), repo.FindReference(name));
+        Assert.Equal(other, repo.FindReference(other.Name));
+        Assert.Equal(loose, repo.FindReference(name));
     }
 
     [Theory]

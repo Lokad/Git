@@ -64,7 +64,7 @@ stress case and a frequent request equal weight.
 | Suite | Coverage |
 | --- | --- |
 | `baseline` (default) | 28 loose and packed reads including opens, release reports, history, file lookup, diffs and streamed blobs. |
-| `refs` | Open, look up branches and read commit pairs with 10 and 10,000 names. The larger fixture adds tag peeling, overrides, misses and nested names. The 64-directory tag stresses link checks. |
+| `refs` | Open, look up branches and read commit pairs with 10 and 10,000 names. The larger fixture adds tag peeling, overrides, misses and nested names up to 64 directories deep. |
 | `repack` | Git-generated compression and delta layouts for first-parent walks and short ranges. Requires Git. |
 | `graph` | First 100 or all commits, topological order and two-dot ranges. Compare linear and merged histories, 1,000 to 100,000 commits, reordered objects and a long fork in one or two packs. |
 | `trees` | First and last hits, a miss, 3,000 shuffled paths and equal, scattered or fully replaced trees of 10,000 files. |

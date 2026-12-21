@@ -86,6 +86,11 @@ packed ref lookups and known pack misses can reuse unchanged metadata
 for up to one second. In-place edits that preserve that metadata can go
 unnoticed until expiry. Loose refs are checked on each lookup.
 
+Like Git, default lookups follow directory links under `refs/`, which can
+lead outside the repository. Enable full verification to reject those
+links. Both modes reject links at the ref file itself. Ref enumeration
+and updates check the entire path in both modes.
+
 Use `Repository.Open(path, new RepositoryOptions { FullVerification = true })`
 to check complete pack indexes, the excluded ancestry on a fresh two-dot
 walk and every packed-ref byte before reuse. This also checks loose copies
