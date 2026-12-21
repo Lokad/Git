@@ -10,7 +10,6 @@
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <PackageLicenseFile>LICENSE.txt</PackageLicenseFile>
     <PackageIcon>icon.png</PackageIcon>
-    <PackageReleaseNotes>See CHANGELOG.md for release details.</PackageReleaseNotes>
     <PackageTags>git;git-client;version-control;managed</PackageTags>
     <PackageProjectUrl>https://github.com/Lokad/Git</PackageProjectUrl>
     <RepositoryUrl>https://github.com/Lokad/Git.git</RepositoryUrl>
@@ -27,6 +26,6 @@
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Lokad.Git.Tests" />
-    <None Include="../../LICENSE.txt;../../README.md;../../CHANGELOG.md;../../icon.png" Pack="true" PackagePath="/" Visible="false" />
+    <None Include="../../LICENSE.txt;../../README.md;../../icon.png" Pack="true" PackagePath="/" Visible="false" />
   </ItemGroup>
 </Project>

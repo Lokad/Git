@@ -24,7 +24,7 @@ foreach ($extension in 'nupkg', 'snupkg') {
         }
 
         $expected = if ($extension -eq 'nupkg') {
-            'README.md', 'CHANGELOG.md', 'LICENSE.txt', 'icon.png'
+            'README.md', 'LICENSE.txt', 'icon.png'
             foreach ($target in 'net10.0', 'net11.0') {
                 "lib/$target/Lokad.Git.dll"
                 "lib/$target/Lokad.Git.xml"
