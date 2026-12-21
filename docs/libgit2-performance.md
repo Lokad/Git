@@ -2,9 +2,9 @@
 
 ## What this means for an application
 
-On this Linux VM, a release report after publication took **173–176 µs**
-with Lokad.Git and **about 196 µs** with libgit2. Opening a repository with
-10,000 packed refs cost Lokad.Git about 27 µs extra. For a service that
+On this Linux VM, a release report after publication took **168–169 µs**
+with Lokad.Git and **193–194 µs** with libgit2. Opening a repository with
+10,000 packed refs cost Lokad.Git 26–29 µs extra. For a service that
 repeatedly queries the same repository, keep a reader open.
 
 The paired tables give the range of two run medians. A ratio above 1
@@ -21,8 +21,8 @@ start of the current version. Publication time is excluded.
 
 | Request | Lokad.Git µs | libgit2 µs | Time ratio | Managed B |
 | --- | ---: | ---: | ---: | ---: |
-| After publication | 173.4–175.9 | 196.0–196.3 | 0.89–0.90 | 45,118 |
-| Unchanged refs | 62.6–65.4 | 109.1–110.6 | 0.58 | 11,808 |
+| After publication | 167.6–168.8 | 192.7–194.3 | 0.86–0.88 | 45,118 |
+| Unchanged refs | 62.2–63.4 | 108.9–112.3 | 0.55–0.58 | 11,808 |
 
 ## Individual operations
 
@@ -45,26 +45,32 @@ parents. The Git-repacked inputs use default compression and delta search.
 | 100 changes among 10,000 files, warm | 1,210–1,240 | 3,175–3,187 | 0.38–0.39 | 22,352 |
 | 64 blobs of 2 KiB across 64 packs, warm | 608.7–612.5 | 688.8–690.6 | 0.88 | 171,906 |
 | Open a 4 KiB blob after 32 deltas, fresh | 69.9–70.6 | 85.5–88.4 | 0.80–0.82 | 38,233 |
-| Raw read of that blob, warm | 7.67–7.68 | 5.81–5.85 | 1.31–1.32 | 4,392 |
+| Raw read of that blob, warm | 7.65–7.68 | 5.78–5.79 | 1.32–1.33 | 4,392 |
+| Raw 4 KiB blob after one delta, warm | 7.61–7.62 | 5.54–5.56 | 1.37 | 4,392 |
 | Raw 2 MiB blob after eight deltas, warm | 2,510–2,542 | 4,713–6,093 | 0.42–0.53 | 1,168 |
 
 For full walks the managed API decodes commits while libgit2’s revwalk
 returns IDs. Both write the same IDs to the output. Blob calls include
-copying every byte. A repeated raw read can reuse a verified delta chain
-after reopening the pack and matching the encoded bytes.
+copying every byte. Each independent `ReadObject` checks the index,
+reopens the pack and compares the encoded bytes before reusing a verified
+delta chain. libgit2 retains mapped pack windows. If you need a second
+pass over the same verified snapshot, keep the `GitObject` alive and set
+`obj.Content.Position = 0`. Call `ReadObject` again to check current storage.
 
 ## References
 
-All rows except the small control use 10,000 packed names. Warm loose
-overrides still require a filesystem check. Use `ReadCommitPair` when a
+All rows except the small control use 10,000 packed names. Lokad.Git checks
+the entire packed table on open to reject malformed and replacement refs.
+libgit2 loads packed refs on demand. The cost difference disappears when
+the request includes a qualified tag lookup. Use `ReadCommitPair` when a
 report needs two commits. It shares packed table checks within a request.
 
 | Request | Lokad.Git µs | libgit2 µs | Time ratio | Managed B |
 | --- | ---: | ---: | ---: | ---: |
 | Open with 10 refs | 25.3 | 28.7–29.2 | 0.87–0.88 | 12,368 |
-| Open with 10,000 refs | 55.8–56.8 | 29.0 | 1.92–1.96 | 7,096 |
-| Qualified tag, fresh | 65.7–66.2 | 68.1–69.7 | 0.95–0.97 | 8,000 |
-| Qualified tag, warm | 3.88 | 2.98 | 1.30–1.31 | 0 |
+| Open with 10,000 refs | 55.5–57.7 | 28.9–29.1 | 1.90–2.00 | 7,096 |
+| Qualified tag, fresh | 64.5–65.7 | 69.6–70.3 | 0.92–0.94 | 8,000 |
+| Qualified tag, warm | 3.76–3.83 | 3.05–3.06 | 1.23–1.26 | 0 |
 | Short tag, warm | 6.66–6.72 | 5.84–5.86 | 1.14–1.15 | 0 |
 | Loose override, warm | 12.8 | 10.7 | 1.19–1.20 | 56 |
 | Read tag and branch commits, fresh | 105.2–106.6 | 127.0–127.7 | 0.83 | 21,200 |
@@ -122,8 +128,8 @@ Use `--parallel --samples 2000` on four dedicated CPUs.
 ## Scope and reproduction
 
 On 21 December 2026 the [paired runner](../benchmarks/libgit2/README.md)
-checked all 92 cases for byte equality. Timings cover 23 individual cases
-and the release replay. Each run used three warmups and 11 pairs with
+timed all 92 cases and checked byte equality. The tables show 24 individual
+cases and the release replay. Each run used three warmups and 11 pairs with
 alternating reader order. The repeat reversed case order for individual
 operations and the starting reader for replay. Ratios are medians of
 paired ratios.
