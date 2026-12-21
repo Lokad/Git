@@ -1,8 +1,36 @@
 # Lokad.Git
 
-Lokad.Git reads and writes local Git repositories from C# on .NET 10 and .NET 11.
-It uses only framework APIs and requires no Git installation or NuGet
-dependencies. The API is under development.
+Lokad.Git is a fully managed Git client for .NET 10 and .NET 11. Inspect
+history, maintain a mirror, work with a checkout or transfer commits over
+local paths, HTTPS and provider-backed SSH. The library uses only framework
+APIs and requires no Git installation or NuGet dependencies.
+
+## Try it locally
+
+The library is unreleased. In a .NET 10 or 11 console project, reference
+`src/Lokad.Git/Lokad.Git.csproj` from this checkout or use the
+[local package](#packaging). Save this as `Program.cs` and run
+`dotnet run -- /path/to/repository`. The example only reads the repository.
+
+```csharp
+using Lokad.Git;
+
+var repo = Repository.Open(args[0]);
+if (repo.FindReference("HEAD")?.Id is { } id)
+{
+    var tip = repo.ReadCommit(id);
+    Console.WriteLine($"{tip.Id} {tip.Subject}");
+}
+else
+{
+    Console.WriteLine("HEAD has no commit.");
+}
+```
+
+`Repository.Open` accepts a worktree, a subdirectory or a bare repository.
+Use `EnumerateReferences(cancellationToken)` to list refs in Git byte order.
+The [support matrix](#repository-support) covers repository formats, size
+limits and unsupported operations.
 
 ## Inspect a release without a checkout
 
@@ -152,6 +180,8 @@ honors built-in `text`, `binary` and `eol` attributes. It requires safe UTF-8
 paths. Windows clones store symlink targets as regular files. Linux clones
 create symlinks with relative targets confined to the tree. External
 filters, attribute macros, ident and working-tree encodings are unsupported.
+If a file requires an unsupported conversion, a working clone fails before
+publication. Use `CloneBare` to inspect the stored bytes without checkout.
 
 `repo.Checkout(revision, actor)` switches to a local branch or detaches
 at a tag or commit. It carries compatible edits and raises
@@ -175,10 +205,13 @@ Files change individually before index and ref publication.
 
 ## Stage and commit
 
+This example expects an existing commit, changes under `docs/` and unused
+branch and tag names. Pass the worktree directory as the first argument.
+
 ```csharp
 using Lokad.Git;
 
-var repo = Repository.Open(path);
+var repo = Repository.Open(args[0]);
 var actor = new GitIdentity("Ada", "ada@example.org", DateTimeOffset.UtcNow);
 repo.CreateBranch("release", repo.ResolveCommit("HEAD"), actor);
 repo.Checkout("release", actor);
@@ -260,14 +293,16 @@ scratch data and one million objects. Published packs contain whole objects.
 
 ## Push a branch and tag
 
+With the branch, tag and actor from [stage and commit](#stage-and-commit), publish both
+updates to a configured local `origin` in one transaction.
+
 ```csharp
 var updates = new GitPushUpdate[]
 {
     new("refs/heads/release", repo.ResolveCommit("release")),
     new("refs/tags/v2", repo.Resolve("refs/tags/v2"))
 };
-var result = await repo.PushAsync("origin", updates, actor,
-    new() { Atomic = true }, transfer);
+var result = await repo.PushAsync("origin", updates, actor, new() { Atomic = true });
 foreach (var update in result.Updates)
     Console.WriteLine($"{update.Name} {update.Status} {update.Reason}");
 ```
