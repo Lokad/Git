@@ -175,6 +175,68 @@ public sealed class PackedLookupTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public void ReopenedUnevenTablesCheckIdsAndOrderingAcrossTheFirstChangedName(bool sha256)
+    {
+        using var fixture = new ReaderFixture(sha256, true);
+        string path = Path.Combine(fixture.DirectoryPath, "packed-refs");
+        string[] names = Enumerable.Range(0, 1536)
+            .Select(i => $"refs/tags/team/{i:D4}/{new string('x', i % 68 + 1)}").ToArray();
+        names[^2] = "refs/tags/version-a";
+        names[^1] = "refs/tags/version-b";
+        var records = names.Select(name => $"{fixture.TipId} {name}").ToArray();
+        records[^2] = $"{fixture.TagId} {names[^2]}\r\n^{fixture.TaggedCommitId}";
+        string original = "# pack-refs with: peeled sorted \n" + string.Join('\n', records) + "\n";
+
+        void Write(string text)
+        {
+            Assert.Equal(original.Length, text.Length);
+            File.WriteAllText(path, text);
+        }
+
+        Repository Publish()
+        {
+            Write(original);
+            var reader = Repository.Open(fixture.DirectoryPath);
+            Assert.Equal(fixture.TaggedCommitId, reader.FindReference(names[^2])!.PeeledId.ToString());
+            return reader;
+        }
+
+        var changed = original.Replace(fixture.TipId, fixture.FirstCommitId)
+            .Replace("^" + fixture.TaggedCommitId, "^" + fixture.TipId);
+        // Include record tails just below, at and above 32 and 64 bytes.
+        foreach (int i in new[] { 0, 8, 9, 10, 40, 41, 42, 768, names.Length - 1 })
+        {
+            var prior = Publish();
+            string renamed = names[i][..^1] + "z";
+            Write(changed.Replace(names[i], renamed));
+            var reader = Repository.Open(fixture.DirectoryPath);
+            Assert.Null(reader.FindReference(names[i]));
+            Assert.Equal(fixture.FirstCommitId, reader.FindReference(renamed)!.Id.ToString());
+            Assert.Equal(fixture.TipId, reader.FindReference(names[^2])!.PeeledId.ToString());
+            var full = Repository.Open(fixture.DirectoryPath, new RepositoryOptions { FullVerification = true });
+            Assert.Equal(full.EnumerateReferences(), reader.EnumerateReferences());
+            GC.KeepAlive(prior);
+        }
+
+        var active = Publish();
+        string zero = new('0', fixture.TipId.Length);
+        foreach (var invalid in new[]
+        {
+            original.Replace(records[^1], $"{zero} {names[^1]}"),
+            original.Replace("^" + fixture.TaggedCommitId, "^" + zero),
+            original.Replace(names[^1], names[^2]),
+            original.Replace(names[^1], "refs/tags/version-.")
+        })
+        {
+            Write(invalid);
+            Assert.Throws<InvalidDataException>(() => Repository.Open(fixture.DirectoryPath));
+        }
+        GC.KeepAlive(active);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public void UnevenRunsRejectInvalidRecordsAtOpen(bool sha256)
     {
         using var fixture = new ReaderFixture(sha256, true);

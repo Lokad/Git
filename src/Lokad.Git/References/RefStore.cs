@@ -1036,6 +1036,12 @@ internal sealed partial class RefStore
                 }
             }
 
+            // Comparing layouts must not make an unclaimed buffer immutable.
+            internal byte[]? PublishedBytes()
+            {
+                lock (this) return _published ? _bytes : null;
+            }
+
             internal byte[]? TakeUnused(int length)
             {
                 lock (this)
@@ -1654,6 +1660,80 @@ internal sealed partial class RefStore
             return true;
         }
 
+        // Compare from the end of the ID through the first LF, inclusive.
+        // Differences beyond that LF belong to the following record.
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+        private static int MatchingTail(ReadOnlySpan<byte> old, ReadOnlySpan<byte> current)
+        {
+            if (Vector256.IsHardwareAccelerated && old.Length >= 64 && current.Length >= 64)
+            {
+                var a = Vector256.Create(old[..32]);
+                var b = Vector256.Create(old.Slice(32, 32));
+                var lf = Vector256.Create((byte)'\n');
+                ulong lines = Vector256.Equals(a, lf).ExtractMostSignificantBits() |
+                    ((ulong)Vector256.Equals(b, lf).ExtractMostSignificantBits() << 32);
+                if (lines != 0)
+                {
+                    ulong same = Vector256.Equals(a, Vector256.Create(current[..32])).ExtractMostSignificantBits() |
+                        ((ulong)Vector256.Equals(b, Vector256.Create(current.Slice(32, 32))).ExtractMostSignificantBits() << 32);
+                    int end = System.Numerics.BitOperations.TrailingZeroCount(lines);
+                    return end < System.Numerics.BitOperations.TrailingZeroCount(~same) ? end + 1 : 0;
+                }
+            }
+            int length = old.IndexOf((byte)'\n') + 1;
+            return current[..length].SequenceEqual(old[..length]) ? length : 0;
+        }
+
+        // Related repositories can have the same names in the same order
+        // with different IDs. Only borrow the immutable bytes. Check every
+        // ID and compare all other bytes, including separators and newlines.
+        private static void ValidateMatchingPrefix(ReadOnlySpan<byte> table, GitObjectFormat format,
+            ref int start, ref int count)
+        {
+            if (table.Length < LargeTableBytes || !Recent.TryGetTarget(out var prior) ||
+                prior.Format != format || prior.Start != start || prior.PublishedBytes() is not { } valid ||
+                table.Length != valid.Length || !table[..start].SequenceEqual(valid.AsSpan(0, start))) return;
+
+            // Fixed-width runs are cheaper to check directly. Sample the
+            // first few line lengths before reading a second table in full.
+            int scan = start, changes = 0, lastLength = 0;
+            for (int i = 0; i < 10 && scan < valid.Length; i++)
+            {
+                int length = valid.AsSpan(scan).IndexOf((byte)'\n') + 1;
+                if (length != lastLength) changes++;
+                scan += length;
+                lastLength = length;
+            }
+            if (changes < 5) return;
+
+            int width = 2 * format.ByteLength();
+            int offset = start, previous = start, matched = 0;
+            while (offset < table.Length)
+            {
+                int line = offset;
+                bool peel = valid[offset] == '^';
+                if (peel)
+                {
+                    if (table[offset] != '^') break;
+                    offset++;
+                }
+                int length = MatchingTail(valid.AsSpan(offset + width), table[(offset + width)..]);
+                if (length == 0 || table[offset] < '0' || table[offset] == '^') break;
+                ValidateId(table.Slice(offset, width), format);
+                if (!peel)
+                {
+                    previous = line;
+                    matched++;
+                }
+                offset += width + length;
+            }
+
+            // Revisit the last direct record on a mismatch. Its name must
+            // sort before the next one, and its peeled ID may have changed.
+            start = offset == table.Length ? offset : previous;
+            count = offset == table.Length ? matched : Math.Max(0, matched - 1);
+        }
+
         // Validate the table at open, but decode only the requested records.
         // Defer unusual layouts, replacements and names beyond FindRecord's
         // key buffer to the general parser, which also handles unsorted files.
@@ -1661,6 +1741,7 @@ internal sealed partial class RefStore
         {
             count = 0;
             if (!System.Text.Ascii.IsValid(table[..start]) || table[..start].Contains((byte)0)) return false;
+            ValidateMatchingPrefix(table, format, ref start, ref count);
             int width = 2 * format.ByteLength();
             const int tailLength = sizeof(ulong);
             bool previousSimple = false;
