@@ -90,6 +90,27 @@ public sealed class AuthorTests : IDisposable
     }
 
     [Fact]
+    public void IdenticalAmendVerifiesTheSnapshotWithoutLoggingAChange()
+    {
+        var repo = Repository.Init(Root);
+        Put("file", "staged");
+        repo.StageAll();
+        var tip = repo.Commit(Author, Actor, "first"u8);
+        var log = File.ReadAllText(At(".git/logs/HEAD"));
+        var blob = Assert.Single(repo.ReadIndex()).File.Id;
+        var id = blob.ToString();
+        File.Delete(At($".git/objects/{id[..2]}/{id[2..]}"));
+        var full = Repository.Open(Root, new() { FullVerification = true });
+        Assert.Equal(blob, Assert.Throws<GitObjectNotFoundException>(() => Amend(repo)).Id);
+        Assert.Equal(blob, Assert.Throws<GitObjectNotFoundException>(() => Amend(full)).Id);
+        repo.WriteObject(GitObjectKind.Blob, "staged"u8);
+        Assert.Equal(tip, Amend(repo));
+        Assert.Equal(log, File.ReadAllText(At(".git/logs/HEAD")));
+
+        static ObjectId Amend(Repository repo) => repo.Commit(Author, Actor, "first"u8, new() { Amend = true });
+    }
+
+    [Fact]
     public void OnlyFullVerificationRequiresBlobsFromPreviousSnapshots()
     {
         var repo = Repository.Init(Root);

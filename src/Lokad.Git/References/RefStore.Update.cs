@@ -77,6 +77,7 @@ internal sealed partial class RefStore
             var newHead = ResolveId("HEAD", planned: true);
             if (oldHead != newHead) logs.Add("HEAD", (oldHead, newHead));
         }
+        if (logs.Count == 0) return;
 
         // Transfers supply the published shallow boundaries. Local ref edits
         // only need their direct targets unless a full check was requested.
