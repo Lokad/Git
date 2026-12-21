@@ -3,32 +3,6 @@ namespace Lokad.Git;
 internal sealed partial class RefStore
 {
     private const int MaxTableBytes = 32 * 1024 * 1024;
-    // Per spelling, charge the actual prefix length plus the descriptor or
-    // string overhead and array entry, in UTF-16 units.
-    private const int ParentPathBudget = 16 * 1024;
-    private const int DirectoryOverhead = 128;
-    private const int CompactOverhead = 32; // Holder and array header.
-    private const int ArraySlot = 4;
-
-    // Allow 20 bytes for the header, two for the terminator and round up
-    // to eight-byte alignment on 64-bit .NET.
-    private static int StringCost(int length) => (length + 11 + 3) & ~3;
-
-    internal static (int Count, bool Compact) ParentCapacity(int levels, string path, int rootLength)
-    {
-        if (levels <= ParentPathBudget / (path.Length + DirectoryOverhead)) return (levels, false);
-
-        int length = 0, end = rootLength, compact = CompactOverhead;
-        for (int i = 0; i < levels; i++)
-        {
-            end = path.IndexOf('/', end + 1);
-            length += end;
-            compact += ArraySlot + StringCost(end);
-            if (compact > ParentPathBudget) return (i, true);
-        }
-        return (levels, length + levels * DirectoryOverhead > ParentPathBudget);
-    }
-
     private readonly PackedTable _table = new();
 
     private readonly RepositoryLayout _layout;
@@ -103,86 +77,7 @@ internal sealed partial class RefStore
     private struct ParentProbes
     {
         internal DirectoryInfo?[]? Directories;
-        internal CompactParents? Compact;
-        // Length of the prefix to probe with readlink. Recheck every component.
         internal int LinkChecks;
-    }
-
-    // Linux only. The caller supplies absolute, validated paths and
-    // refreshes metadata before reading attributes at a new path.
-    private sealed class ParentProbe : FileSystemInfo
-    {
-        private string? _name;
-        private WeakReference<string?[]>? _previous;
-        private int _previousLinks;
-
-        public override string Name => _name ??= Path.GetFileName(FullPath);
-        public override bool Exists => Attributes != (FileAttributes)(-1);
-        public override void Delete() => throw new NotSupportedException();
-
-        internal void SetPath(string path, string? name = null)
-        {
-            OriginalPath = FullPath = path;
-            _name = name;
-        }
-
-        // A fresh reader on this thread can borrow immutable prefix strings.
-        // The previous reader may now be on a different thread, clearing slots
-        // after a miss. Match each component of the current path independently.
-        internal int CopyPrefixes(CompactParents parents, string leaf, int offset)
-        {
-            if (_previous == null || !_previous.TryGetTarget(out var paths)) return 0;
-            int limit = Math.Min(_previousLinks, parents.Paths.Length);
-            int count = 0;
-            for (; count < limit; count++)
-            {
-                var path = Volatile.Read(ref paths[count]);
-                offset = leaf.IndexOf('/', offset + 1);
-                if (path == null || !leaf.AsSpan(0, offset).SequenceEqual(path)) break;
-                parents.Add(count, path);
-            }
-            if (count != 0) _previousLinks = 0;
-            return count;
-        }
-
-        internal void RememberPrefixes(CompactParents parents, int linkChecks)
-        {
-            // A missing root in another spelling should leave the deep walk available.
-            int count = Math.Min(linkChecks, parents.Paths.Length);
-            if (count <= 1) return;
-            if (_previous == null) _previous = new(parents.Paths);
-            else _previous.SetTarget(parents.Paths);
-            _previousLinks = count;
-        }
-    }
-
-    [ThreadStatic] private static ParentProbe? _spareProbe;
-
-    // For very deep names keep strings instead of a DirectoryInfo per prefix.
-    // Attributes asks for the last component even on a miss. Keep it
-    // only for the first missing directory, which we refresh on every call.
-    private sealed class CompactParents(int count)
-    {
-        internal readonly string?[] Paths = new string?[count];
-        internal string? MissingName;
-        private int _remaining = ParentPathBudget - CompactOverhead - ArraySlot * count;
-
-        internal void Add(int index, string path)
-        {
-            _remaining -= StringCost(path.Length);
-            Paths[index] = path;
-        }
-
-        internal void RememberMissing(int index, string name)
-        {
-            // Descendants of a missing directory can give up their space.
-            for (int j = index + 1; j < Paths.Length && Paths[j] is { } path; j++)
-            {
-                _remaining += StringCost(path.Length);
-                Paths[j] = null;
-            }
-            if (_remaining >= StringCost(name.Length)) MissingName = name;
-        }
     }
 
     private sealed class NestedShort(string name, string[] roots, int levels) : ShortNames(name, roots)
@@ -718,87 +613,32 @@ internal sealed partial class RefStore
 
         private static bool CheckNestedDirectories(ref ParentProbes probes, string root, FileInfo leaf, int levels)
         {
-            bool first = probes.Directories is null && probes.Compact is null;
-            if (first)
+            // Keep one bounded set of directory descriptors per spelling.
+            // Longer paths are still checked in full, without retaining every prefix.
+            var path = leaf.FullName;
+            int offset = root.Length;
+            var directories = probes.Directories ??= new DirectoryInfo?[Math.Min(levels, 16384 / (path.Length + 128))];
+            for (int i = 0; i < levels; i++)
             {
-                var (count, compact) = ParentCapacity(levels, leaf.FullName, root.Length);
-                if (compact) probes.Compact = new CompactParents(count);
-                else probes.Directories = new DirectoryInfo?[count];
-            }
-            if (probes.Compact is { } paths)
-                return CheckCompactParents(paths, ref probes.LinkChecks, root.Length, leaf.FullName, levels, first);
-
-            var directories = probes.Directories!;
-            for (int i = 0; i < directories.Length; i++)
-            {
-                var directory = directories[i];
+                var directory = i < directories.Length ? directories[i] : null;
+                if (directory == null)
+                {
+                    int end = path.IndexOf('/', offset + 1);
+                    directory = new DirectoryInfo(path[..end]);
+                    if (i < directories.Length) directories[i] = directory;
+                }
+                offset = directory.FullName.Length;
                 if (i < probes.LinkChecks)
                 {
-                    if (CheckExistingDirectory(directory!.FullName, directory)) continue;
+                    if (CheckExistingDirectory(directory.FullName, directory)) continue;
                     probes.LinkChecks = i;
                     return false;
-                }
-                // Only build the next path once its parent exists. Start with a
-                // metadata query to avoid throwing on a missing directory.
-                if (directory is null)
-                {
-                    int start = i == 0 ? root.Length : directories[i - 1]!.FullName.Length;
-                    int end = leaf.FullName.IndexOf('/', start + 1);
-                    directory = directories[i] = new DirectoryInfo(leaf.FullName[..end]);
                 }
                 directory.Refresh();
                 if (Attributes(directory) == null) return false;
                 probes.LinkChecks = i + 1;
             }
             return true;
-        }
-
-        private static bool CheckCompactParents(CompactParents parents, ref int linkChecks, int offset, string leaf,
-            int levels, bool first)
-        {
-            // Borrow once per walk. Reentrant lookups get a separate probe.
-            var probe = _spareProbe ?? new ParentProbe();
-            _spareProbe = null;
-            try
-            {
-                // A match selects the link probe. Every directory is checked again.
-                if (first) linkChecks = probe.CopyPrefixes(parents, leaf, offset);
-                for (int i = 0; i < levels; i++)
-                {
-                    bool cache = i < parents.Paths.Length;
-                    var path = cache ? parents.Paths[i] : null;
-                    if (path is null)
-                    {
-                        path = leaf[..leaf.IndexOf('/', offset + 1)];
-                        if (cache) parents.Add(i, path);
-                    }
-                    offset = path.Length;
-                    if (i < linkChecks)
-                    {
-                        probe.SetPath(path);
-                        if (CheckExistingDirectory(path, probe)) continue;
-                        linkChecks = i;
-                        parents.MissingName = null;
-                        return false;
-                    }
-                    probe.SetPath(path, parents.MissingName);
-                    probe.Refresh();
-                    if (Attributes(probe) == null)
-                    {
-                        if (cache && parents.MissingName is null) parents.RememberMissing(i, probe.Name);
-                        return false;
-                    }
-                    parents.MissingName = null;
-                    linkChecks = i + 1;
-                }
-                return true;
-            }
-            finally
-            {
-                probe.SetPath(string.Empty);
-                if (first) probe.RememberPrefixes(parents, linkChecks);
-                _spareProbe = probe;
-            }
         }
 
         private string? ReadQualified(Qualified paths)

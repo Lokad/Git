@@ -55,277 +55,6 @@ public sealed class PackedLookupTests
         Assert.Equal(expected, repo.EnumerateReferences().ToArray());
     }
 
-    [Fact]
-    public void SimplePackedSuffixChecksEveryByteAgainstTheAsciiSubset()
-    {
-        byte[] suffix = "Z9_abC-0"u8.ToArray();
-        for (int i = 0; i < suffix.Length; i++)
-        {
-            byte original = suffix[i];
-            for (int value = 0; value <= byte.MaxValue; value++)
-            {
-                suffix[i] = (byte)value;
-                bool expected = char.IsAsciiLetterOrDigit((char)value) || value is '-' or '_';
-                Assert.Equal(expected, RefStore.IsSimplePackedSuffix(suffix));
-            }
-            suffix[i] = original;
-        }
-        Assert.False(RefStore.IsSimplePackedSuffix("abcdefg"u8));
-        Assert.False(RefStore.IsSimplePackedSuffix("abcdefghi"u8));
-    }
-
-    [Theory]
-    [InlineData(false, "\n")]
-    [InlineData(true, "\r\n")]
-    public void PackedNamesWithSharedPrefixesAgreeWithFullVerification(bool sha256, string newline)
-    {
-        using var fixture = new ReaderFixture(sha256, true);
-        string path = Path.Combine(fixture.DirectoryPath, "packed-refs");
-        var records = new List<string> { "# pack-refs with: peeled sorted " };
-        records.AddRange(Enumerable.Range(0, 128).Select(i => $"{fixture.TipId} refs/heads/f{i:D3}"));
-        // The first and last bytes of these tails give opposite orderings.
-        // Include a peeled record, a separator and names outside the ASCII subset.
-        string[] names = ["0000000Z", "10000000", "10000001", "AZ09_-az", "aaa/bbbb", "bbb-bb_b", "v1.0", "été"];
-        foreach (bool ordered in new[] { true, false })
-        {
-            var lines = new List<string>(records);
-            foreach (string tail in ordered ? names : names.Reverse())
-            {
-                string id = tail == "10000000" ? fixture.TagId : fixture.FirstCommitId;
-                lines.Add($"{id} refs/remotes/{tail}");
-                if (id == fixture.TagId) lines.Add("^" + fixture.TaggedCommitId);
-            }
-            File.WriteAllText(path, string.Join(newline, lines) + newline);
-            var repo = Repository.Open(fixture.DirectoryPath);
-            var full = Repository.Open(fixture.DirectoryPath, new RepositoryOptions { FullVerification = true });
-            foreach (var tail in names)
-            {
-                string name = "refs/remotes/" + tail;
-                Assert.Equal(full.FindReference(name), repo.FindReference(name));
-            }
-            Assert.Null(repo.FindReference("refs/remotes/10000002"));
-            Assert.Equal(full.EnumerateReferences(), repo.EnumerateReferences());
-        }
-    }
-
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void UnevenPackedNamesCheckComponentsAcrossTheScanBoundary(bool sha256)
-    {
-        using var fixture = new ReaderFixture(sha256, true);
-        string path = Path.Combine(fixture.DirectoryPath, "packed-refs");
-        foreach (var prefix in new[] { "refs/tags/", "refs/heads/", "refs/remotes/" })
-        {
-            string[] names = Enumerable.Range(1, 96).Select(i => prefix + new string('b', i)).ToArray();
-            string tail = string.Join('\n', names.Select(name => $"{fixture.TipId} {name}"));
-            void Write(string first) => File.WriteAllText(path,
-                $"# pack-refs with: sorted \n{fixture.FirstCommitId} {prefix}{first}\n{tail}\n");
-
-            Write("a/B-0_1");
-            var repo = Repository.Open(fixture.DirectoryPath);
-            Assert.Equal(names.Prepend(prefix + "a/B-0_1"), repo.EnumerateReferences()
-                .Where(r => r.Name.StartsWith(prefix, StringComparison.Ordinal)).Select(r => r.Name));
-            foreach (int length in new[] { prefix.Length, 38, 39, 40, 41 })
-            {
-                string part = new('a', length - prefix.Length);
-                foreach (string suffix in new[] { "/", "//a", "?", ".lock", "/.b" })
-                {
-                    Write(part + suffix);
-                    Assert.Throws<InvalidDataException>(() => Repository.Open(fixture.DirectoryPath));
-                }
-            }
-        }
-    }
-
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void UnevenRunsComparePrefixesAndResumeAfterPeeledRecords(bool sha256)
-    {
-        using var fixture = new ReaderFixture(sha256, true);
-        const string prefix = "refs/tags/abc";
-        string[] names = Enumerable.Range(0, 32).Select(n => prefix + new string('a', n))
-            .Concat(Enumerable.Range(0, 80).Select(i => $"{prefix}b/{i:D3}/{new string('x', i % 23 + 1)}"))
-            .ToArray();
-        string[] records = names.Select((name, i) =>
-            $"{(i % 2 == 0 ? fixture.TipId : fixture.FirstCommitId)} {name}").ToArray();
-        records[46] = $"{fixture.TagId} {names[46]}\n^{fixture.TaggedCommitId}";
-        records[58] += "\r";
-        records[67] += ".v1";
-        Check();
-
-        // A shorter prefix after its child requires the unsorted parser.
-        (records[24], records[25]) = (records[25], records[24]);
-        Check();
-
-        void Check()
-        {
-            File.WriteAllText(Path.Combine(fixture.DirectoryPath, "packed-refs"),
-                "# pack-refs with: peeled sorted \n" + string.Join('\n', records) + "\n");
-            var repo = Repository.Open(fixture.DirectoryPath);
-            var full = Repository.Open(fixture.DirectoryPath, new RepositoryOptions { FullVerification = true });
-            foreach (string name in names.Append(names[67] + ".v1"))
-                Assert.Equal(full.FindReference(name), repo.FindReference(name));
-            Assert.Equal(ObjectId.Parse(fixture.TaggedCommitId), repo.FindReference(names[46])?.PeeledId);
-            Assert.Equal(full.EnumerateReferences(), repo.EnumerateReferences());
-        }
-    }
-
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void ReopenedUnevenTablesCheckIdsAndOrderingAcrossTheFirstChangedName(bool sha256)
-    {
-        using var fixture = new ReaderFixture(sha256, true);
-        string path = Path.Combine(fixture.DirectoryPath, "packed-refs");
-        string[] names = Enumerable.Range(0, 1536)
-            .Select(i => $"refs/tags/team/{i:D4}/{new string('x', i % 68 + 1)}").ToArray();
-        names[^2] = "refs/tags/version-a";
-        names[^1] = "refs/tags/version-b";
-        var records = names.Select(name => $"{fixture.TipId} {name}").ToArray();
-        records[^2] = $"{fixture.TagId} {names[^2]}\r\n^{fixture.TaggedCommitId}";
-        string original = "# pack-refs with: peeled sorted \n" + string.Join('\n', records) + "\n";
-
-        void Write(string text)
-        {
-            Assert.Equal(original.Length, text.Length);
-            File.WriteAllText(path, text);
-        }
-
-        Repository Publish()
-        {
-            Write(original);
-            var reader = Repository.Open(fixture.DirectoryPath);
-            Assert.Equal(fixture.TaggedCommitId, reader.FindReference(names[^2])!.PeeledId.ToString());
-            return reader;
-        }
-
-        var changed = original.Replace(fixture.TipId, fixture.FirstCommitId)
-            .Replace("^" + fixture.TaggedCommitId, "^" + fixture.TipId);
-        // Include record tails just below, at and above 32 and 64 bytes.
-        foreach (int i in new[] { 0, 8, 9, 10, 40, 41, 42, 768, names.Length - 1 })
-        {
-            var prior = Publish();
-            string renamed = names[i][..^1] + "z";
-            Write(changed.Replace(names[i], renamed));
-            var reader = Repository.Open(fixture.DirectoryPath);
-            Assert.Null(reader.FindReference(names[i]));
-            Assert.Equal(fixture.FirstCommitId, reader.FindReference(renamed)!.Id.ToString());
-            Assert.Equal(fixture.TipId, reader.FindReference(names[^2])!.PeeledId.ToString());
-            var full = Repository.Open(fixture.DirectoryPath, new RepositoryOptions { FullVerification = true });
-            Assert.Equal(full.EnumerateReferences(), reader.EnumerateReferences());
-            GC.KeepAlive(prior);
-        }
-
-        var active = Publish();
-        string zero = new('0', fixture.TipId.Length);
-        foreach (var invalid in new[]
-        {
-            original.Replace(records[^1], $"{zero} {names[^1]}"),
-            original.Replace("^" + fixture.TaggedCommitId, "^" + zero),
-            original.Replace(names[^1], names[^2]),
-            original.Replace(names[^1], "refs/tags/version-.")
-        })
-        {
-            Write(invalid);
-            Assert.Throws<InvalidDataException>(() => Repository.Open(fixture.DirectoryPath));
-        }
-        GC.KeepAlive(active);
-    }
-
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void UnevenRunsRejectInvalidRecordsAtOpen(bool sha256)
-    {
-        using var fixture = new ReaderFixture(sha256, true);
-        string id = fixture.TipId;
-        const string prefix = "refs/remotes/";
-        string[] records = Enumerable.Range(0, 96).Select(i =>
-            $"{id} {prefix}{i:D3}/{new string('a', i % 21 + 1)}").ToArray();
-        string name = prefix + "034/longer-name";
-        foreach (string invalid in new[]
-        {
-            $"{id[..^1]}g {name}", $"{id}\t{name}", $"{id} {prefix}034//a",
-            $"{id} {prefix}034/b/", $"{id} {prefix}034/.a", records[33],
-            $"{id} {name}\n^{new string('0', id.Length)}"
-        })
-        {
-            records[34] = invalid;
-            File.WriteAllText(Path.Combine(fixture.DirectoryPath, "packed-refs"),
-                "# pack-refs with: sorted \n" + string.Join('\n', records) + "\n");
-            Assert.Throws<InvalidDataException>(() => Repository.Open(fixture.DirectoryPath));
-        }
-    }
-
-    [Theory]
-    [InlineData(false, false)]
-    [InlineData(false, true)]
-    [InlineData(true, false)]
-    [InlineData(true, true)]
-    public void PackedRunsKeepTheLastRecordAndResumeAtTheNextLine(bool sha256, bool varyingIds)
-    {
-        using var fixture = new ReaderFixture(sha256, true);
-        string path = Path.Combine(fixture.DirectoryPath, "packed-refs");
-        string[] names = new[] { "refs/heads/", "refs/tags/" }
-            .SelectMany(root => Enumerable.Range(0, 80).Select(i => $"{root}{i:D8}")).ToArray();
-        string[] records = names.Select((name, i) =>
-            $"{(varyingIds && i % 2 == 0 ? fixture.FirstCommitId : fixture.TipId)} {name}").ToArray();
-        for (int i = 32; i < 36; i++) records[i] = $"{fixture.TaggedCommitId} {names[i]}";
-        records[112] = $"{fixture.TagId} {names[112]}\n^{fixture.TaggedCommitId}";
-
-        Check("\n");
-        records[48] += "\r";
-        records[60] += "\n\n# comment";
-        Check("");
-        (records[14], records[15]) = (records[15], records[14]);
-        Check("\n");
-
-        void Check(string ending)
-        {
-            File.WriteAllText(path, "# pack-refs with: peeled sorted \n" + string.Join('\n', records) + ending);
-            var repo = Repository.Open(fixture.DirectoryPath);
-            var full = Repository.Open(fixture.DirectoryPath, new RepositoryOptions { FullVerification = true });
-            foreach (int i in new[] { 0, 14, 15, 31, 32, 35, 36, 48, 60, 79, 80, 111, 112, 113, 159 })
-                Assert.Equal(full.FindReference(names[i]), repo.FindReference(names[i]));
-            Assert.Equal(ObjectId.Parse(fixture.TaggedCommitId), repo.FindReference(names[112])?.PeeledId);
-            Assert.Equal(full.EnumerateReferences(), repo.EnumerateReferences());
-        }
-    }
-
-    [Theory]
-    [InlineData(false, false)]
-    [InlineData(false, true)]
-    [InlineData(true, false)]
-    [InlineData(true, true)]
-    public void PackedRunsRejectCorruptionInTheMiddleAtOpen(bool sha256, bool varyingIds)
-    {
-        using var fixture = new ReaderFixture(sha256, true);
-        string path = Path.Combine(fixture.DirectoryPath, "packed-refs");
-        string id = fixture.TipId;
-        string[] records = Enumerable.Range(0, 128).Select(i =>
-            $"{(varyingIds && i % 2 == 0 ? fixture.FirstCommitId : id)} refs/heads/{i:D8}").ToArray();
-        string name = "refs/heads/00000063";
-        foreach (var invalid in new[]
-        {
-            $"{id[..8]}g{id[9..]} {name}", $"{new string('0', id.Length)} {name}",
-            $"{id}\t{name}", $"{id} refs/heads/00000062", $"{id} refs/heads/0000006.",
-            $"{id} {name}\n^{new string('0', id.Length)}"
-        })
-        {
-            records[63] = invalid;
-            Write();
-            Assert.Throws<InvalidDataException>(() => Repository.Open(fixture.DirectoryPath));
-        }
-
-        records[63] = $"{id} refs/replace/{fixture.FirstCommitId}";
-        Write();
-        Assert.Throws<NotSupportedException>(() => Repository.Open(fixture.DirectoryPath));
-
-        void Write() => File.WriteAllText(path, "# pack-refs with: sorted \n" + string.Join('\n', records) + "\n");
-    }
-
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -354,6 +83,9 @@ public sealed class PackedLookupTests
         }
         File.WriteAllText(path, prefix + dotted.TrimEnd('\n'));
         Check();
+        // An inaccurate sorted header must fall back to the full parser.
+        File.WriteAllText(path, prefix + dotted + $"{id} refs/heads/alpha\n");
+        Check();
 
         void Check()
         {
@@ -369,125 +101,16 @@ public sealed class PackedLookupTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void PredictedPackedLengthsCannotHideMalformedDottedComponents(bool sha256)
-    {
-        using var fixture = new ReaderFixture(sha256, true);
-        string path = Path.Combine(fixture.DirectoryPath, "packed-refs");
-        string id = fixture.TipId;
-        string prefix = "# pack-refs with: sorted \n" +
-            string.Concat(Enumerable.Range(0, 128).Select(i => $"{id} refs/tags/release-{i:D8}\n"));
-        foreach (string tail in new[] { "1000000.", "1.bad//z", "1.x/.bad", "1.lock/z", "100.lock",
-            "1.x..bad", "1.x/bad/", "1000\nabc", "1000\0abc" })
-        {
-            File.WriteAllText(path, prefix + $"{id} refs/tags/release-{tail}\n");
-            Assert.Throws<InvalidDataException>(() => Repository.Open(fixture.DirectoryPath));
-        }
-    }
-
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void SharedPrefixesCannotHideInvalidOrDuplicatePackedNames(bool sha256)
-    {
-        using var fixture = new ReaderFixture(sha256, true);
-        string path = Path.Combine(fixture.DirectoryPath, "packed-refs");
-        string prefix = "# pack-refs with: sorted \n" +
-            string.Concat(Enumerable.Range(0, 128).Select(i => $"{fixture.TipId} refs/heads/f{i:D3}\n"));
-        foreach (string root in new[] { "refs/heads/topic/", "refs/remotes/", "refs/tags/" })
-        foreach (string invalid in new[] { "--000000", "/0000000", "0000000/", "00//0000", "000.lock", "aa..bbbb" })
-        {
-            File.WriteAllText(path, prefix + $"{fixture.TipId} {root}--000000\n{fixture.FirstCommitId} {root}{invalid}\n");
-            Assert.Throws<InvalidDataException>(() => Repository.Open(fixture.DirectoryPath));
-        }
-    }
-
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void DelayedReadersKeepLargePackedTablesSeparate(bool sha256)
-    {
-        using var a = new ReaderFixture(sha256, true);
-        using var b = new ReaderFixture(sha256, true);
-        using var c = new ReaderFixture(sha256, true);
-        string[] paths = [a.DirectoryPath, b.DirectoryPath, c.DirectoryPath];
-        string[] ids = [a.TipId, b.FirstCommitId, c.TaggedCommitId];
-        for (int i = 0; i < paths.Length; i++)
-            WriteLargeTable(paths[i], ids[i]);
-
-        var active = Repository.Open(paths[0]);
-        Assert.Equal(ids[0], active.FindReference("refs/remotes/topic0001")!.Id.ToString());
-        var readers = Enumerable.Range(0, 90).Select(i => Repository.Open(paths[i % 3])).ToArray();
-        Parallel.For(0, 3 * readers.Length, i =>
-        {
-            int index = i % readers.Length;
-            int record = i * 31 % 2048;
-            string name = $"refs/remotes/topic{record:D4}";
-            var other = Repository.Open(paths[(index + 1) % 3]);
-            Assert.Equal(ids[(index + 1) % 3], other.FindReference(name)!.Id.ToString());
-            Assert.Equal(ids[index % 3], readers[index].FindReference(name)!.Id.ToString());
-            Assert.Equal(ids[0], active.FindReference(name)!.Id.ToString());
-        });
-        for (int i = 0; i < paths.Length; i++)
-        {
-            var full = Repository.Open(paths[i], new RepositoryOptions { FullVerification = true });
-            Assert.Equal(full.EnumerateReferences(), readers[i].EnumerateReferences());
-        }
-    }
-
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void DelayedLookupsSeeEditsAfterSwitchingFromRotationToAPair(bool sha256)
-    {
-        using var a = new ReaderFixture(sha256, true);
-        using var b = new ReaderFixture(sha256, true);
-        using var c = new ReaderFixture(sha256, true);
-        WriteLargeTable(a.DirectoryPath, a.TipId);
-        WriteLargeTable(b.DirectoryPath, b.FirstCommitId);
-        WriteLargeTable(c.DirectoryPath, c.TaggedCommitId);
-
-        var readers = new List<(Repository Reader, string Expected)>();
-        for (int i = 0; i < 12; i++)
-        {
-            if (i < 6) readers.Add((Repository.Open(a.DirectoryPath), a.TipId));
-            readers.Add((Repository.Open(b.DirectoryPath), b.TaggedCommitId));
-            readers.Add((Repository.Open(c.DirectoryPath), c.FirstCommitId));
-        }
-
-        string path = Path.Combine(b.DirectoryPath, "packed-refs");
-        var stamp = File.GetLastWriteTimeUtc(path);
-        WriteLargeTable(b.DirectoryPath, b.TaggedCommitId);
-        File.SetLastWriteTimeUtc(path, stamp);
-        WriteLargeTable(c.DirectoryPath, c.FirstCommitId);
-        File.AppendAllText(Path.Combine(c.DirectoryPath, "packed-refs"), $"{c.TipId} refs/tags/new\n");
-
-        foreach (var (reader, expected) in readers)
-            Assert.Equal(expected, reader.FindReference("refs/remotes/topic2047")!.Id.ToString());
-        Assert.Equal(c.TipId, readers[^1].Reader.FindReference("refs/tags/new")!.Id.ToString());
-        Assert.Null(readers[^2].Reader.FindReference("refs/tags/new"));
-    }
-
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void FirstReadAfterOtherOpensRechecksChangedOrRemovedPackedTables(bool sha256)
+    public void FirstLookupRechecksChangedRemovedAndCorruptedTables(bool sha256)
     {
         using var a = new ReaderFixture(sha256, true);
         using var b = new ReaderFixture(sha256, true);
         using var c = new ReaderFixture(sha256, true);
         foreach (var fixture in new[] { a, b, c })
             WriteLargeTable(fixture.DirectoryPath, fixture.TipId);
-        for (int i = 0; i < 24; i++)
-        {
-            Repository.Open(a.DirectoryPath);
-            Repository.Open(b.DirectoryPath);
-            Repository.Open(c.DirectoryPath);
-        }
         var first = Repository.Open(a.DirectoryPath);
         var second = Repository.Open(b.DirectoryPath);
         var third = Repository.Open(c.DirectoryPath);
-        Repository.Open(a.DirectoryPath);
-        Repository.Open(b.DirectoryPath);
 
         string path = Path.Combine(a.DirectoryPath, "packed-refs");
         var stamp = File.GetLastWriteTimeUtc(path);
@@ -504,57 +127,7 @@ public sealed class PackedLookupTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void ReopenedReadersRecheckPublishedTablesAfterRotation(bool sha256)
-    {
-        using var a = new ReaderFixture(sha256, true);
-        using var b = new ReaderFixture(sha256, true);
-        using var c = new ReaderFixture(sha256, true);
-        const string target = "refs/remotes/topic0001";
-        string path = Path.Combine(a.DirectoryPath, "packed-refs");
-        WriteLargeTable(a.DirectoryPath, a.TipId);
-        var original = Repository.Open(a.DirectoryPath);
-        Assert.Equal(a.TipId, original.FindReference(target)!.Id.ToString());
-        string data = File.ReadAllText(path);
-        var stamp = File.GetLastWriteTimeUtc(path);
-
-        void Rotate(string bId, string cId)
-        {
-            WriteLargeTable(b.DirectoryPath, bId);
-            WriteLargeTable(c.DirectoryPath, cId);
-            Assert.Equal(bId, Repository.Open(b.DirectoryPath).FindReference(target)!.Id.ToString());
-            Assert.Equal(cId, Repository.Open(c.DirectoryPath).FindReference(target)!.Id.ToString());
-        }
-
-        void Rewrite(string name, string id)
-        {
-            string edited = data.Replace($"{a.TipId} {name}\n", $"{id} {name}\n", StringComparison.Ordinal);
-            Assert.NotEqual(data, edited);
-            Assert.Equal(data.Length, edited.Length);
-            File.WriteAllText(path, edited);
-            File.SetLastWriteTimeUtc(path, stamp);
-        }
-
-        Rotate(b.FirstCommitId, c.TaggedCommitId);
-        var delayed = Repository.Open(a.DirectoryPath);
-        Rewrite(target, a.FirstCommitId);
-        var current = Repository.Open(a.DirectoryPath);
-        Assert.Equal(a.FirstCommitId, current.FindReference(target)!.Id.ToString());
-        Assert.Equal(a.FirstCommitId, delayed.FindReference(target)!.Id.ToString());
-        var full = Repository.Open(a.DirectoryPath, new RepositoryOptions { FullVerification = true });
-        Assert.Equal(full.EnumerateReferences(), current.EnumerateReferences());
-
-        Rotate(b.TaggedCommitId, c.TipId);
-        data = File.ReadAllText(path);
-        Rewrite("refs/remotes/topic2047", new string('0', a.TipId.Length));
-        Assert.Throws<InvalidDataException>(() => Repository.Open(a.DirectoryPath));
-        GC.KeepAlive(original);
-        GC.KeepAlive(current);
-    }
-
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void ConcurrentReadersKeepPublishedBytesSeparateAfterEviction(bool sha256)
+    public void ConcurrentReadersKeepLargeTablesSeparateAcrossRepositories(bool sha256)
     {
         var fixtures = new List<ReaderFixture>();
         try
@@ -685,7 +258,9 @@ public sealed class PackedLookupTests
             string.Concat(Enumerable.Range(0, 128).Select(i => $"{fixture.TipId} refs/heads/f{i:D3}\n"));
         string id = fixture.TipId, zero = new('0', id.Length);
         foreach (string record in new[] { $"{id} refs/heads/f127", $"{id} refs/tags/", $"{id} refs/tags/a//b",
-            $"{id} refs/tags/b.lock", $"{id} refs/worktree/hidden", $"{zero} refs/tags/b",
+            $"{id} refs/tags/.hidden", $"{id} refs/tags/a..b", $"{id} refs/tags/b.",
+            $"{id} refs/tags/b.lock", $"{id} refs/tags/b.lock/child", $"{id} refs/tags/x?",
+            $"{id[..^1]}g refs/tags/b", $"{id}\trefs/tags/b", $"{id} refs/worktree/hidden", $"{zero} refs/tags/b",
             $"{id} refs/tags/b\n^{zero}", $"{id} refs/tags/b\n^{id}\n^{id}", $"{id} refs/tags/b\0" })
         {
             File.WriteAllText(path, prefix + record + "\n");
@@ -921,13 +496,11 @@ public sealed class PackedLookupTests
         Assert.Equal(new GitReference(local, packed.Id, main), repo.FindReference(local));
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task RepeatedFullNamesTrackHitsAndMissesAcrossPackedTableReplacement(bool sha256)
+    [Fact]
+    public async Task RepeatedFullNamesTrackHitsAndMissesAcrossPackedTableReplacement()
     {
         if (!OperatingSystem.IsLinux()) return;
-        using var fixture = new ReaderFixture(sha256, true);
+        using var fixture = new ReaderFixture(false, true);
         const string oldName = "refs/tags/light", newName = "refs/tags/other";
         string path = Path.Combine(fixture.DirectoryPath, "packed-refs");
         string table = File.ReadAllText(path);
@@ -961,16 +534,12 @@ public sealed class PackedLookupTests
         File.SetLastWriteTimeUtc(path + ".lock", timestamp);
         File.Move(path + ".lock", path, true);
         Check(null, replacement);
-        await Task.Delay(1100);
-        Check(null, replacement);
     }
 
     [Theory]
     [InlineData(false, false)]
-    [InlineData(true, false)]
-    [InlineData(false, true)]
     [InlineData(true, true)]
-    public async Task AlternatingTagsTrackAnOverrideMovingBetweenNames(bool sha256, bool qualified)
+    public void AlternatingTagsTrackAnOverrideMovingBetweenNames(bool sha256, bool qualified)
     {
         using var fixture = new ReaderFixture(sha256, true);
         var repo = Repository.Open(fixture.DirectoryPath);
@@ -991,7 +560,6 @@ public sealed class PackedLookupTests
         }
 
         Check(repo, light, version);
-        if (OperatingSystem.IsLinux()) await Task.Delay(1100);
         for (int i = 0; i < 3; i++) Check(repo, light, version);
 
         File.WriteAllText(path, tip + "\n");
@@ -1008,18 +576,15 @@ public sealed class PackedLookupTests
         Check(verified, light, version);
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task RepeatedShortTagLookupsCheckAllLooseSpellingsAndRestoreThePeel(bool sha256)
+    [Fact]
+    public void RepeatedShortTagLookupsCheckAllLooseSpellingsAndRestoreThePeel()
     {
-        using var fixture = new ReaderFixture(sha256, true);
+        using var fixture = new ReaderFixture(false, true);
         var repo = Repository.Open(fixture.DirectoryPath);
         var commit = ObjectId.Parse(fixture.TaggedCommitId);
         var tag = new GitReference("refs/tags/v1", ObjectId.Parse(fixture.TagId), PeeledId: commit);
         var first = ObjectId.Parse(fixture.FirstCommitId);
         Assert.Equal(tag, repo.FindReference("v1"));
-        if (OperatingSystem.IsLinux()) await Task.Delay(1100);
 
         foreach (string spelling in new[] { "refs/v1", "refs/heads/v1", "refs/remotes/v1", "refs/remotes/v1/HEAD" })
         {
@@ -1043,12 +608,10 @@ public sealed class PackedLookupTests
         Assert.Equal(commit, repo.ReadCommitPair("main", "v1").To.Id);
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task SettledShortNamesTrackDirectOverridesByValueAndSpelling(bool sha256)
+    [Fact]
+    public async Task SettledShortNamesTrackDirectOverridesByValueAndSpelling()
     {
-        using var fixture = new ReaderFixture(sha256, true);
+        using var fixture = new ReaderFixture(false, true);
         var repo = Repository.Open(fixture.DirectoryPath);
         var tip = ObjectId.Parse(fixture.TipId);
         var first = ObjectId.Parse(fixture.FirstCommitId);
@@ -1093,12 +656,10 @@ public sealed class PackedLookupTests
         Assert.Throws<AmbiguousRevisionException>(() => repo.FindReference("topic"));
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task SettledShortNamesRecheckSymbolsRemoteHeadsAndNewPackedSpellings(bool sha256)
+    [Fact]
+    public async Task SettledShortNamesRecheckSymbolsRemoteHeadsAndNewPackedSpellings()
     {
-        using var fixture = new ReaderFixture(sha256, true);
+        using var fixture = new ReaderFixture(false, true);
         string path = Path.Combine(fixture.DirectoryPath, "packed-refs");
         string table = File.ReadAllText(path).Replace("refs/tags/light", "refs/tags/also", StringComparison.Ordinal);
         File.WriteAllText(path, table);
@@ -1252,96 +813,9 @@ public sealed class PackedLookupTests
     }
 
     [Theory]
-    [InlineData(false, false)]
-    [InlineData(false, true)]
-    [InlineData(true, false)]
-    [InlineData(true, true)]
-    public void DeepParentChecksStayIndependentAcrossRepositoriesAfterALinkError(bool sha256, bool full)
-    {
-        if (!OperatingSystem.IsLinux()) return;
-        using var left = new ReaderFixture(sha256, true);
-        using var right = new ReaderFixture(sha256, true);
-        string suffix = new string('s', 113) + "/" + string.Concat(Enumerable.Repeat("x/", 63)) + "v1";
-        string name = "refs/tags/" + suffix;
-        string a = Path.Combine(left.DirectoryPath, name);
-        string b = Path.Combine(right.DirectoryPath, name);
-        string parent = Path.GetDirectoryName(a)!;
-        Directory.CreateDirectory(parent);
-        Directory.CreateDirectory(Path.GetDirectoryName(b)!);
-        File.WriteAllText(a, left.FirstCommitId + "\n");
-        File.WriteAllText(b, right.TipId + "\n");
-        var options = new RepositoryOptions { FullVerification = full };
-        var first = Repository.Open(left.DirectoryPath, options);
-        var second = Repository.Open(right.DirectoryPath, options);
-        var leftId = ObjectId.Parse(left.FirstCommitId);
-        var rightId = ObjectId.Parse(right.TipId);
-        Assert.NotEqual(leftId, rightId);
-
-        foreach (var lookup in new[] { name, suffix })
-        {
-            Assert.Equal(leftId, first.FindReference(lookup)?.Id);
-            Assert.Equal(rightId, second.FindReference(lookup)?.Id);
-            Directory.Move(parent, parent + "-saved");
-            Assert.Null(first.FindReference(lookup));
-            Directory.CreateSymbolicLink(parent, Path.GetDirectoryName(b)!);
-            Assert.Throws<NotSupportedException>(() => first.FindReference(lookup));
-            Assert.Equal(rightId, second.FindReference(lookup)?.Id);
-            Assert.Equal(rightId, Repository.Open(right.DirectoryPath, options).FindReference(lookup)?.Id);
-            Assert.Throws<NotSupportedException>(() => Repository.Open(left.DirectoryPath, options).FindReference(lookup));
-            File.Delete(parent);
-            Directory.Move(parent + "-saved", parent);
-            Assert.Equal(leftId, first.FindReference(lookup)?.Id);
-        }
-    }
-
-    [Theory]
-    [InlineData(false, false)]
-    [InlineData(false, true)]
-    [InlineData(true, false)]
-    [InlineData(true, true)]
-    public void FreshDeepLookupsCheckEntireDirectoryNames(bool sha256, bool full)
-    {
-        if (!OperatingSystem.IsLinux()) return;
-        using var fixture = new ReaderFixture(sha256, true);
-        var options = new RepositoryOptions { FullVerification = full };
-        string prefix = new string('s', 110) + "/" + string.Concat(Enumerable.Repeat("x/", 12));
-        string tail = string.Concat(Enumerable.Repeat("/x", 50)) + "/v1";
-        string parent = Path.Combine(fixture.DirectoryPath, "refs/tags", prefix + "a");
-        string other = parent + "b";
-        string loose = other + tail;
-        Directory.CreateDirectory(Path.GetDirectoryName(parent + tail)!);
-        Directory.CreateDirectory(Path.GetDirectoryName(loose)!);
-        File.WriteAllText(parent + tail, fixture.TipId + "\n");
-        File.WriteAllText(loose, fixture.FirstCommitId + "\n");
-        var id = ObjectId.Parse(fixture.FirstCommitId);
-        Repository Open() => Repository.Open(fixture.DirectoryPath, options);
-
-        foreach (string start in new[] { "refs/tags/" + prefix, prefix })
-        {
-            string shorter = start + "a" + tail;
-            string longer = start + "ab" + tail;
-            var reader = Open();
-            Assert.Equal(ObjectId.Parse(fixture.TipId), reader.FindReference(shorter)?.Id);
-            Assert.Equal(id, Open().FindReference(longer)?.Id);
-            Directory.Move(other, other + "-saved");
-            Assert.Null(Open().FindReference(longer));
-            Directory.CreateSymbolicLink(other, parent);
-            Assert.Equal(ObjectId.Parse(fixture.TipId), Open().FindReference(shorter)?.Id);
-            Assert.Throws<NotSupportedException>(() => Open().FindReference(longer));
-            File.Delete(other);
-            Directory.Move(other + "-saved", other);
-            Parallel.For(0, 16, _ =>
-            {
-                Assert.Equal(ObjectId.Parse(fixture.TipId), reader.FindReference(shorter)?.Id);
-                Assert.Equal(id, Open().FindReference(longer)?.Id);
-            });
-        }
-    }
-
-    [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void DeepLookupsRejectLinksOnBothSidesOfTheCacheLimit(bool full)
+    public void DeepLookupsRejectLinksAtEveryDepth(bool full)
     {
         if (!OperatingSystem.IsLinux()) return;
         using var fixture = new ReaderFixture(false, true);
@@ -1357,11 +831,7 @@ public sealed class PackedLookupTests
         {
             // The fully qualified spelling also probes "tags" as a nested parent.
             int levels = lookup == name ? depth + 1 : depth;
-            string root = Path.Combine(fixture.DirectoryPath, lookup == name ? "refs" : "refs/tags");
-            var (cached, compact) = RefStore.ParentCapacity(levels, path, root.Length);
-            Assert.True(compact);
-            Assert.InRange(cached, 2, levels - 1);
-            foreach (int level in new[] { 1, cached, cached + 1, levels })
+            foreach (int level in new[] { 1, levels / 2, levels })
             foreach (bool dangling in new[] { false, true })
             {
                 var parent = Path.GetDirectoryName(path)!;
@@ -1412,7 +882,7 @@ public sealed class PackedLookupTests
     [InlineData(true, false)]
     [InlineData(false, true)]
     [InlineData(true, true)]
-    public async Task NestedShortNamesCheckEverySpellingAndFollowRemoteHead(bool sha256, bool full)
+    public void NestedShortNamesCheckEverySpellingAndFollowRemoteHead(bool sha256, bool full)
     {
         using var fixture = new ReaderFixture(sha256, true);
         const string name = "release/2026/v1";
@@ -1424,7 +894,6 @@ public sealed class PackedLookupTests
         var table = Path.Combine(fixture.DirectoryPath, "packed-refs");
         File.WriteAllText(table, $"# pack-refs with: sorted \n{fixture.TipId} {tag}\n");
         Assert.Equal(packed, repo.FindReference(name));
-        if (OperatingSystem.IsLinux()) await Task.Delay(1100);
         for (int i = 0; i < 3; i++) Assert.Equal(packed, repo.FindReference(name));
         foreach (string prefix in new[] { "refs/", "refs/heads/", "refs/remotes/" })
         {

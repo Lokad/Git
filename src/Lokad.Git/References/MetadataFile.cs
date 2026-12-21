@@ -1,6 +1,4 @@
 using System.Buffers;
-using System.Runtime.InteropServices;
-using System.Runtime.Intrinsics;
 using System.Text;
 using Microsoft.Win32.SafeHandles;
 
@@ -65,9 +63,8 @@ internal static class MetadataFile
     // Return the previous array only after comparing every byte from one
     // newly opened file. A rename can preserve both size and timestamp.
     // Comparison alone returns null on a change without copying the table.
-    // A reused buffer must be exclusively owned and of the requested length.
     internal static byte[]? ReadSnapshot(string path, int maxBytes, byte[]? previous,
-        CancellationToken token, bool compareOnly = false, Func<int, byte[]?>? reuse = null)
+        CancellationToken token, bool compareOnly = false)
     {
         try
         {
@@ -79,7 +76,7 @@ internal static class MetadataFile
             if (previous?.Length != length)
             {
                 if (compareOnly) return null;
-                var bytes = reuse?.Invoke((int)length) ?? GC.AllocateUninitializedArray<byte>((int)length);
+                var bytes = GC.AllocateUninitializedArray<byte>((int)length);
                 ReadExactly(file, bytes, 0);
                 return bytes;
             }
@@ -94,7 +91,7 @@ internal static class MetadataFile
                     token.ThrowIfCancellationRequested();
                     var chunk = buffer[..Math.Min(buffer.Length, previous.Length - offset)];
                     ReadExactly(file, chunk, offset);
-                    if (!Matches(chunk, previous.AsSpan(offset, chunk.Length)))
+                    if (!chunk.SequenceEqual(previous.AsSpan(offset, chunk.Length)))
                     {
                         if (compareOnly) return null;
                         var updated = GC.AllocateUninitializedArray<byte>(previous.Length);
@@ -117,28 +114,6 @@ internal static class MetadataFile
         {
             return null;
         }
-    }
-
-    // Both spans have the same length. On an unchanged table, check four
-    // vectors per branch. No differing byte can cancel another.
-    private static bool Matches(ReadOnlySpan<byte> current, ReadOnlySpan<byte> previous)
-    {
-        if (Vector512.IsHardwareAccelerated && current.Length >= 256)
-        {
-            var a = MemoryMarshal.Cast<byte, Vector512<ulong>>(current);
-            var b = MemoryMarshal.Cast<byte, Vector512<ulong>>(previous);
-            int i = 0;
-            for (; i <= a.Length - 4; i += 4)
-            {
-                var x = (a[i] ^ b[i]) | (a[i + 1] ^ b[i + 1]);
-                var y = (a[i + 2] ^ b[i + 2]) | (a[i + 3] ^ b[i + 3]);
-                if ((x | y) != Vector512<ulong>.Zero) return false;
-            }
-            int consumed = i * Vector512<byte>.Count;
-            current = current[consumed..];
-            previous = previous[consumed..];
-        }
-        return current.SequenceEqual(previous);
     }
 
     internal static void ReadExactly(SafeFileHandle file, Span<byte> bytes, int offset)
