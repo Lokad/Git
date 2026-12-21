@@ -28,7 +28,7 @@ public sealed partial class Repository
         var repo = WorkingCopy(false, null);
         var paths = new WorktreePaths(repo);
         var index = paths.Validate(repo.ReadIndex(cancellationToken).Where(e => e.Stage == 0).Select(e => e.File), cancellationToken);
-        var reader = new WorktreeReader(repo, paths, new(repo, paths, index, cancellationToken, preferWorking: true));
+        var reader = new WorktreeReader(repo, paths, index, cancellationToken);
         foreach (var (name, entry) in index)
         {
             byte[]? content = null;

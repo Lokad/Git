@@ -66,7 +66,7 @@ public sealed class DiffTests : IDisposable
         var repo = Repository.Init(Root);
         Put("file", "abc");
         var paths = new WorktreePaths(repo);
-        var reader = new WorktreeReader(repo, paths, new(repo, paths, [], default));
+        var reader = new WorktreeReader(repo, paths, [], default);
         Assert.Throws<IOException>(() => reader.Read("file", null, false, default, _ => "xyz"u8.ToArray()));
     }
 

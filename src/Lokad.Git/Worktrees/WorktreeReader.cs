@@ -3,13 +3,16 @@ using System.Security.Cryptography;
 namespace Lokad.Git;
 
 // Read the bytes Git would store, independent of stat cache timestamps.
-internal sealed class WorktreeReader(Repository repo, WorktreePaths paths, WorktreeAttributes attributes)
+internal sealed class WorktreeReader(Repository repo, WorktreePaths paths,
+    Dictionary<string, GitTreeEntry> index, CancellationToken cancellationToken)
 {
+    private readonly WorktreeAttributes _attributes = new(repo, paths, index, cancellationToken, preferWorking: true);
+
     internal GitTreeEntry? Read(string name, GitTreeEntry? previous, bool write, CancellationToken token,
         Func<Stream, byte[]>? inspect = null)
     {
         token.ThrowIfCancellationRequested();
-        var kind = paths.Inspect(name);
+        var kind = paths.Inspect(name, !write && previous.HasValue ? index : null);
         if (kind == DiskKind.Missing) return null;
         if (kind == DiskKind.Directory)
         {
@@ -42,7 +45,7 @@ internal sealed class WorktreeReader(Repository repo, WorktreePaths paths, Workt
         // buffer dominates allocation for repositories full of small files.
         using var disk = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, bufferSize: 1);
         long length = disk.Length;
-        var conversion = mode == GitFileMode.SymbolicLink ? default : attributes.For(name, token);
+        var conversion = mode == GitFileMode.SymbolicLink ? default : _attributes.For(name, token);
         using var normalized = conversion.Clean(disk, repo, previous, token);
         var entry = FileEntry(normalized ?? disk, mode);
         if (disk.Length != length) throw new IOException("Working file changed length while reading.");

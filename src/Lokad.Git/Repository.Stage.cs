@@ -42,7 +42,7 @@ public sealed partial class Repository
         var entries = repo.ReadIndex(cancellationToken);
         var index = paths.Validate(entries.DistinctBy(e => e.Path).Select(e => e.File), cancellationToken);
         var conflicts = entries.Where(e => e.Stage != 0).Select(e => e.Path).ToHashSet();
-        var files = new WorktreeReader(repo, paths, new(repo, paths, index, cancellationToken, preferWorking: true));
+        var files = new WorktreeReader(repo, paths, index, cancellationToken);
         var changes = new Dictionary<GitPath, GitStatusEntry>();
         foreach (var staged in repo.StagedChanges(entries, cancellationToken))
             changes.Add(staged.Path, new(staged.Path, staged, null, false, false));
@@ -132,7 +132,7 @@ public sealed partial class Repository
         var paths = new WorktreePaths(this);
         var glob = pattern == null ? null : new WorktreePattern(pattern, paths.IgnoreCase);
         var tracked = paths.Validate(entries.DistinctBy(e => e.Path).Select(e => e.File), token);
-        var reader = new WorktreeReader(this, paths, new(this, paths, tracked, token, preferWorking: true));
+        var reader = new WorktreeReader(this, paths, tracked, token);
         var names = new HashSet<string>(paths.Comparer);
         foreach (string name in tracked.Keys)
             if (Matches(name)) names.Add(name);

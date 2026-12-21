@@ -121,6 +121,36 @@ public sealed class StagingTests : IDisposable
     }
 
     [Fact]
+    public void ReadsTrackedBareRepositoryFilesWithoutCleaningOrOverwritingThem()
+    {
+        var repo = Repository.Init(Root);
+        Directory.CreateDirectory(At("fixture/objects"));
+        Directory.CreateDirectory(At("fixture/refs"));
+        Put("fixture/objects/example", "data");
+        Put("fixture/refs/example", "ref");
+        repo.StageAll();
+        Put("fixture/HEAD", "ref: refs/heads/main\n");
+        Assert.Throws<GitCheckoutConflictException>(() => repo.Status());
+
+        var tip = TreeMergeTests.Commit(repo, [], ("fixture/HEAD", "ref: refs/heads/main\n"),
+            ("fixture/objects/example", "data"), ("fixture/refs/example", "ref"));
+        repo.MixedReset(tip, AuthorTests.Actor);
+        Assert.Empty(repo.Status());
+        Put("fixture/objects/example", "edit");
+        Put("fixture/other", "private");
+        Assert.Equal("fixture/objects/example", Assert.Single(repo.Status()).Path.ToString());
+        Assert.Single(repo.DiffUnstaged());
+        Assert.Empty(repo.Clean(new() { Directories = true, IncludeIgnored = true, Delete = true }));
+        Assert.True(File.Exists(At("fixture/other")));
+        Assert.Throws<GitCheckoutConflictException>(() => repo.StageAll());
+        Assert.Throws<GitCheckoutConflictException>(() => repo.HardReset(tip, AuthorTests.Actor));
+        Assert.Equal("edit", File.ReadAllText(At("fixture/objects/example")));
+
+        Directory.CreateDirectory(At("fixture/.git"));
+        Assert.Throws<GitCheckoutConflictException>(() => repo.Status());
+    }
+
+    [Fact]
     public void HandlesDirectoryReplacementsWithoutReadingThroughLinks()
     {
         var repo = Repository.Init(Root);

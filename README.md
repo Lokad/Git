@@ -165,8 +165,11 @@ readable. Split, sparse, extended and assume-unchanged entries are unsupported.
 untracked directories, `IncludeIgnored` to include ignored paths and
 `Delete` to remove the selected paths. Deletion in a clone requires
 `ExpectedOrigin` to match its current effective origin URL. Nested
-repositories and gitlinks stay in place. A `GitWorktreeException` lists
-paths already changed if a write fails or cancellation interrupts it.
+repositories and gitlinks stay in place. If a project tracks a bare repository
+as data, status and diff can inspect its indexed files when the enclosing
+index also tracks its `HEAD`. Staging and worktree writes still refuse
+to enter that repository. A `GitWorktreeException` lists paths already
+changed if a write fails or cancellation interrupts it.
 Keep other processes from editing the worktree until the operation ends.
 Files change individually before index and ref publication.
 

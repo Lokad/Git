@@ -12,7 +12,7 @@ internal sealed class WorktreeAttributes
     private readonly bool _auto;
     private readonly bool _crlf;
     private readonly bool _ignoreCase;
-    private readonly WorktreePaths? _working;
+    private readonly (WorktreePaths Paths, Dictionary<string, GitTreeEntry> Index)? _working;
     private readonly HashSet<string> _loaded;
     private int _budget = 4 << 20;
 
@@ -21,7 +21,7 @@ internal sealed class WorktreeAttributes
     {
         _ignoreCase = paths.IgnoreCase;
         _rules = new(paths.Comparer);
-        _working = preferWorking ? paths : null;
+        _working = preferWorking ? (paths, entries) : null;
         _loaded = new(paths.Comparer);
         GitConfigEntry? Core(string key) =>
             repo.Configuration.LastOrDefault(e => e.Section == "core" && e.Subsection == null && e.Name == key);
@@ -61,12 +61,12 @@ internal sealed class WorktreeAttributes
 
     private bool LoadWorking(string prefix, CancellationToken token)
     {
-        if (_working == null || !_loaded.Add(prefix)) return false;
+        if (_working is not { } working || !_loaded.Add(prefix)) return false;
         string name = prefix + ".gitattributes";
-        var kind = _working.Inspect(name);
+        var kind = working.Paths.Inspect(name, working.Index);
         if (kind == DiskKind.Link) throw new NotSupportedException("Linked attributes are unsupported.");
         if (kind != DiskKind.File) return false;
-        using var stream = File.OpenRead(_working.Full(name));
+        using var stream = File.OpenRead(working.Paths.Full(name));
         var rules = new List<Rule>();
         Load(stream, rules, token);
         _rules.Add(prefix, rules);

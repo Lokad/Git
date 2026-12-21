@@ -53,7 +53,7 @@ public sealed partial class Repository
         var kind = paths.Inspect(name);
         if (kind == DiskKind.Directory || file.Mode == GitFileMode.GitLink)
             throw new GitCheckoutConflictException(name);
-        var reader = new WorktreeReader(repo, paths, new(repo, paths, files, cancellationToken, preferWorking: true));
+        var reader = new WorktreeReader(repo, paths, files, cancellationToken);
         bool modified = repo.HeadEntry(path, cancellationToken) != file;
         bool dirty = reader.Read(name, file, false, cancellationToken) != file;
         if (cached ? modified && dirty : modified || dirty && kind != DiskKind.Missing)

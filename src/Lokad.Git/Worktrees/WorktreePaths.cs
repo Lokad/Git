@@ -46,19 +46,23 @@ internal sealed class WorktreePaths
         return (attributes & FileAttributes.Directory) != 0 ? DiskKind.Directory : DiskKind.File;
     }
 
-    internal bool Nested(string directory) => Kind(directory + "/.git") != DiskKind.Missing ||
+    // A project can track a bare repository as data. Only inspection of
+    // indexed content and its attributes may cross that boundary, and only
+    // if the enclosing index owns HEAD. Always protect nested worktrees.
+    internal bool Nested(string directory, Dictionary<string, GitTreeEntry>? readIndex = null) =>
+        Kind(directory + "/.git") != DiskKind.Missing ||
         Kind(directory + "/HEAD") == DiskKind.File && Kind(directory + "/objects") == DiskKind.Directory &&
-        Kind(directory + "/refs") == DiskKind.Directory;
+        Kind(directory + "/refs") == DiskKind.Directory && readIndex?.ContainsKey(directory + "/HEAD") != true;
 
     // A symlink or file replacing a directory hides the old indexed
     // children. Never follow it to discover what replaced them.
-    internal DiskKind Inspect(string name)
+    internal DiskKind Inspect(string name, Dictionary<string, GitTreeEntry>? readIndex = null)
     {
         for (int end = name.IndexOf('/'); end > 0; end = name.IndexOf('/', end + 1))
         {
             string parent = name[..end];
             if (Kind(parent) != DiskKind.Directory) return DiskKind.Missing;
-            if (Nested(parent)) throw new GitCheckoutConflictException(parent);
+            if (Nested(parent, readIndex)) throw new GitCheckoutConflictException(parent);
         }
         return Kind(name);
     }
