@@ -5,7 +5,7 @@ namespace Lokad.Git;
 
 // One cursor's view of a pack. Offsets and size are stable for the lifetime
 // of the open file, including when a repack unlinks its name.
-internal sealed class PackReader : Stream
+internal sealed class PackReader : ReadOnlyStream
 {
     internal const int SnapshotLimit = 64 * 1024;
     private const int DefaultWindow = 16 * 1024;
@@ -124,7 +124,7 @@ internal sealed class PackReader : Stream
         _start = exact ? Position : Math.Max(0, Position - behind);
         int size = exact ? count : (int)Math.Min(Length - _start, window);
         _count = 0;
-        ReadAt(_file, _buffer.AsSpan(0, size), _start);
+        _file.ReadExactly(_buffer.AsSpan(0, size), _start);
         _count = size;
     }
 
@@ -133,17 +133,6 @@ internal sealed class PackReader : Stream
         var next = ArrayPool<byte>.Shared.Rent(length);
         ArrayPool<byte>.Shared.Return(_buffer);
         _buffer = next;
-    }
-
-    internal static void ReadAt(SafeFileHandle file, Span<byte> bytes, long offset)
-    {
-        while (!bytes.IsEmpty)
-        {
-            int read = RandomAccess.Read(file, bytes, offset);
-            if (read == 0) throw new EndOfStreamException();
-            bytes = bytes[read..];
-            offset += read;
-        }
     }
 
     public override int ReadByte()
@@ -175,18 +164,5 @@ internal sealed class PackReader : Stream
 
     public override long Length { get; }
     public override long Position { get; set; }
-    public override int Read(byte[] buffer, int offset, int count) => Read(buffer.AsSpan(offset, count));
-    public override bool CanRead => true;
-    public override bool CanWrite => false;
     public override bool CanSeek => true;
-    public override void Flush() { }
-    public override long Seek(long offset, SeekOrigin origin) => Position = origin switch
-    {
-        SeekOrigin.Begin => offset,
-        SeekOrigin.Current => checked(Position + offset),
-        SeekOrigin.End => checked(Length + offset),
-        _ => throw new ArgumentOutOfRangeException(nameof(origin))
-    };
-    public override void SetLength(long value) => throw new NotSupportedException();
-    public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
 }

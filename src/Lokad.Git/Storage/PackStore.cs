@@ -417,7 +417,7 @@ internal sealed partial class PackStore(string objectsDirectory, GitObjectFormat
                 using var pack = snapshot is null ? new PackReader(file, size) : new PackReader(snapshot);
                 try
                 {
-                    if (snapshot is not null) PackReader.ReadAt(file, snapshot, 0);
+                    if (snapshot is not null) file.ReadExactly(snapshot, 0);
                     index.ValidatePack(pack);
                 }
                 catch (EndOfStreamException error)

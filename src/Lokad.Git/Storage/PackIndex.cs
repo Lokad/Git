@@ -37,7 +37,7 @@ internal sealed class PackIndex
         LastWriteTimeUtc = File.GetLastWriteTimeUtc(file);
         _hashSize = format.ByteLength();
         Span<byte> header = stackalloc byte[NamesStart];
-        PackReader.ReadAt(file, header, 0);
+        file.ReadExactly(header, 0);
         ValidateHeader(header);
 
         long count = BinaryPrimitives.ReadUInt32BigEndian(header[^4..]);
@@ -199,13 +199,13 @@ internal sealed class PackIndex
         while (bytes.Length > 65536)
         {
             token.ThrowIfCancellationRequested();
-            PackReader.ReadAt(file, bytes[..32768], offset);
+            file.ReadExactly(bytes[..32768], offset);
             hash.AppendData(bytes[..32768]);
             offset += 32768;
             bytes = bytes[32768..];
         }
         token.ThrowIfCancellationRequested();
-        PackReader.ReadAt(file, bytes, offset);
+        file.ReadExactly(bytes, offset);
         hash.AppendData(bytes[..^trailer]);
     }
 

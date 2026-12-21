@@ -2,7 +2,7 @@ namespace Lokad.Git;
 
 // Feed the reconstructed bytes directly to the same length and hash verifier
 // as whole objects. The caller owns both streams, including the seekable base.
-internal sealed class PackDeltaStream : Stream
+internal sealed class PackDeltaStream : ReadOnlyStream
 {
     private readonly Stream _basis;
     private readonly Stream _instructions;
@@ -92,13 +92,5 @@ internal sealed class PackDeltaStream : Stream
     }
 
     public override long Length { get; }
-    public override int Read(byte[] buffer, int offset, int count) => Read(buffer.AsSpan(offset, count));
-    public override bool CanRead => true;
-    public override bool CanWrite => false;
-    public override bool CanSeek => false;
     public override long Position { get => Length - _remaining; set => throw new NotSupportedException(); }
-    public override void Flush() { }
-    public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
-    public override void SetLength(long value) => throw new NotSupportedException();
-    public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
 }

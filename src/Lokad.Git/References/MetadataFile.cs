@@ -29,7 +29,7 @@ internal static class MetadataFile
         if (length > maxBytes)
             throw new InvalidDataException("Repository metadata file exceeds the supported size.");
         Span<byte> bytes = length <= 1024 ? stackalloc byte[(int)length] : new byte[(int)length];
-        ReadExactly(file, bytes, 0);
+        file.ReadExactly(bytes, 0);
         return Decode(bytes);
     }
 
@@ -77,7 +77,7 @@ internal static class MetadataFile
             {
                 if (compareOnly) return null;
                 var bytes = GC.AllocateUninitializedArray<byte>((int)length);
-                ReadExactly(file, bytes, 0);
+                file.ReadExactly(bytes, 0);
                 return bytes;
             }
 
@@ -90,7 +90,7 @@ internal static class MetadataFile
                 {
                     token.ThrowIfCancellationRequested();
                     var chunk = buffer[..Math.Min(buffer.Length, previous.Length - offset)];
-                    ReadExactly(file, chunk, offset);
+                    file.ReadExactly(chunk, offset);
                     if (!chunk.SequenceEqual(previous.AsSpan(offset, chunk.Length)))
                     {
                         if (compareOnly) return null;
@@ -98,7 +98,7 @@ internal static class MetadataFile
                         previous.AsSpan(0, offset).CopyTo(updated);
                         chunk.CopyTo(updated.AsSpan(offset));
                         offset += chunk.Length;
-                        ReadExactly(file, updated.AsSpan(offset), offset);
+                        file.ReadExactly(updated.AsSpan(offset), offset);
                         return updated;
                     }
                     offset += chunk.Length;
@@ -113,17 +113,6 @@ internal static class MetadataFile
         catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
         {
             return null;
-        }
-    }
-
-    internal static void ReadExactly(SafeFileHandle file, Span<byte> bytes, int offset)
-    {
-        while (!bytes.IsEmpty)
-        {
-            int count = RandomAccess.Read(file, bytes, offset);
-            if (count == 0) throw new EndOfStreamException();
-            bytes = bytes[count..];
-            offset += count;
         }
     }
 

@@ -152,7 +152,7 @@ internal sealed class WirePack(Repository repo, IncomingPack output, FileStream 
     }
 
 #if NET10_0
-    private sealed class MemberInput(Stream input, long end, int limit = 8192) : Stream
+    private sealed class MemberInput(Stream input, long end, int limit = 8192) : ReadOnlyStream
     {
         internal long LastRead { get; private set; }
         public override int Read(Span<byte> buffer)
@@ -163,16 +163,6 @@ internal sealed class WirePack(Repository repo, IncomingPack output, FileStream 
             int n = input.Read(buffer[..count]);
             return n > 0 ? n : throw new EndOfStreamException();
         }
-        public override int Read(byte[] buffer, int offset, int count) => Read(buffer.AsSpan(offset, count));
-        public override bool CanRead => true;
-        public override bool CanSeek => false;
-        public override bool CanWrite => false;
-        public override long Length => throw new NotSupportedException();
-        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
-        public override void Flush() { }
-        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
-        public override void SetLength(long value) => throw new NotSupportedException();
-        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
     }
 #endif
 
@@ -227,7 +217,7 @@ internal sealed class WirePack(Repository repo, IncomingPack output, FileStream 
         return new Slice(scratch, data.Start, data.Length);
     }
 
-    private sealed class Slice(FileStream file, long start, long length) : Stream
+    private sealed class Slice(FileStream file, long start, long length) : ReadOnlyStream
     {
         public override long Length => length;
         public override long Position { get; set; }
@@ -240,19 +230,6 @@ internal sealed class WirePack(Repository repo, IncomingPack output, FileStream 
             Position += n;
             return n;
         }
-        public override int Read(byte[] buffer, int offset, int count) => Read(buffer.AsSpan(offset, count));
-        public override long Seek(long offset, SeekOrigin origin) => Position = origin switch
-        {
-            SeekOrigin.Begin => offset,
-            SeekOrigin.Current => checked(Position + offset),
-            SeekOrigin.End => checked(length + offset),
-            _ => throw new ArgumentOutOfRangeException(nameof(origin))
-        };
-        public override bool CanRead => true;
         public override bool CanSeek => true;
-        public override bool CanWrite => false;
-        public override void Flush() { }
-        public override void SetLength(long value) => throw new NotSupportedException();
-        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
     }
 }

@@ -251,7 +251,7 @@ internal sealed partial class RefStore
                 {
                     if (end - start > bytes.Length) return null;
                     var actual = bytes[..(end - start)];
-                    MetadataFile.ReadExactly(file, actual, start);
+                    file.ReadExactly(actual, start);
                     if (actual.SequenceEqual(table[start..end])) continue;
                     // If only direct IDs moved, retain just the names that
                     // this lookup will consult. Never mutate the snapshot.

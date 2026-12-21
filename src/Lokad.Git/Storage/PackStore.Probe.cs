@@ -36,7 +36,7 @@ internal sealed partial class PackStore
                     if (ordinal < 0) continue;
                     pack = TryOpen(Path.ChangeExtension(path, ".pack"));
                     if (pack is null) break;
-                    PackReader.ReadAt(index, expected, PackIndex.NamesStart + count * (width + 8));
+                    index.ReadExactly(expected, PackIndex.NamesStart + count * (width + 8));
                     reader = new PackReader(pack, RandomAccess.GetLength(pack));
                     PackIndex.ValidatePack(reader, count, 12, expected);
                     var probe = new Probe(index, pack, reader, header, width, count, ordinal);
@@ -62,7 +62,7 @@ internal sealed partial class PackStore
     {
         internal static int ReadHeader(SafeFileHandle index, byte[] header, int width)
         {
-            PackReader.ReadAt(index, header, 0);
+            index.ReadExactly(header, 0);
             PackIndex.ValidateHeader(header);
             int count = 0;
             for (int i = 0; i < 256; i++)
@@ -99,7 +99,7 @@ internal sealed partial class PackStore
                 {
                     start = Math.Max(low, Math.Min(high - capacity, guess - capacity / 2));
                     end = Math.Min(high, start + capacity);
-                    PackReader.ReadAt(index, buffer[..((end - start) * width)], PackIndex.NamesStart + start * width);
+                    index.ReadExactly(buffer[..((end - start) * width)], PackIndex.NamesStart + start * width);
                 }
                 int a = start, b = end;
                 while (a < b)
@@ -132,7 +132,7 @@ internal sealed partial class PackStore
             if (_columns != null)
                 return BinaryPrimitives.ReadUInt32BigEndian(_columns.AsSpan(_nameBytes + position));
             Span<byte> bytes = stackalloc byte[4];
-            PackReader.ReadAt(index, bytes, PackIndex.NamesStart + count * width + position);
+            index.ReadExactly(bytes, PackIndex.NamesStart + count * width + position);
             return BinaryPrimitives.ReadUInt32BigEndian(bytes);
         }
 
@@ -158,7 +158,7 @@ internal sealed partial class PackStore
                     if (size <= 4 << 20)
                     {
                         _columns = ArrayPool<byte>.Shared.Rent(size);
-                        PackReader.ReadAt(index, _columns.AsSpan(0, size), PackIndex.NamesStart + count * width - _nameBytes);
+                        index.ReadExactly(_columns.AsSpan(0, size), PackIndex.NamesStart + count * width - _nameBytes);
                     }
                 }
                 else ordinal = Find(index, header, width, id, _nameBytes == 0 ? null : _columns);
@@ -203,7 +203,7 @@ internal sealed partial class PackStore
             int basisOrdinal = BaseOrdinal((int)(offset - distance));
             if (basisOrdinal < 0) return null;
             Span<byte> name = stackalloc byte[width];
-            if (_nameBytes == 0) PackReader.ReadAt(index, name, PackIndex.NamesStart + width * basisOrdinal);
+            if (_nameBytes == 0) index.ReadExactly(name, PackIndex.NamesStart + width * basisOrdinal);
             else _columns.AsSpan(width * basisOrdinal, width).CopyTo(name);
             using var basis = Read(new ObjectId(name), basisOrdinal, cursor, token, pending + 1, out depth);
             if (basis is null) return null;
