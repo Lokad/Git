@@ -7,26 +7,12 @@ public sealed partial class Repository
     public async Task<GitFetchResult> FetchAsync(string remote, GitIdentity committer, GitFetchOptions? options = null,
         GitTransferOptions? transfer = null, CancellationToken cancellationToken = default)
     {
-        ArgumentNullException.ThrowIfNull(committer);
-        cancellationToken.ThrowIfCancellationRequested();
         options ??= new();
-        options.Validate(Format);
-        var settings = FindRemote(remote) ?? throw new KeyNotFoundException("Missing remote.");
-        var url = settings.FetchUrls[0];
-        var connection = await OpenConnectionAsync(url, transfer ?? new(), cancellationToken).ConfigureAwait(false);
-        if (connection == null) return Fetch(remote, committer, options, cancellationToken);
+        var settings = PrepareFetch(remote, committer, options, cancellationToken);
+        var connection = await IGitConnection.OpenAsync(settings.FetchUrls[0], transfer, cancellationToken).ConfigureAwait(false);
+        if (connection == null) return FetchLocal(settings, committer, options, cancellationToken);
         return await FetchOverProtocolAsync(connection, settings, committer, options, transfer?.Progress, cancellationToken)
             .ConfigureAwait(false);
-    }
-
-    private static async Task<IGitConnection?> OpenConnectionAsync(string url, GitTransferOptions options,
-        CancellationToken token)
-    {
-        if (GitSshRequest.IsSsh(url))
-            return await SshConnection.OpenAsync(options.SshTransport, GitSshRequest.Parse(url, GitSshService.UploadPack), token)
-                .ConfigureAwait(false);
-        if (url.StartsWith("https://", StringComparison.OrdinalIgnoreCase)) return new HttpsConnection(url, options);
-        return null;
     }
 
     internal async Task<GitFetchResult> FetchOverProtocolAsync(IGitConnection connection, GitRemote remote,
@@ -52,7 +38,6 @@ public sealed partial class Repository
         RemoteRefs refs, FetchSelection selection, GitIdentity? committer, GitFetchOptions options,
         IProgress<long>? progress, CancellationToken token)
     {
-        options.Validate(Format);
         if (refs.Format != Format) throw new NotSupportedException("The remote has a different object format.");
         var local = EnumerateReferences(token).ToDictionary(r => r.Name, StringComparer.Ordinal);
         using var transaction = new ReferenceFiles();

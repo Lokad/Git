@@ -13,7 +13,7 @@ public sealed partial class Repository
         CheckSigning("push");
         string url = PushUrl(remote, options?.DestinationIndex);
         bool atomic = options?.Atomic == true;
-        var connection = await OpenPushAsync(url, transfer ?? new(), cancellationToken).ConfigureAwait(false);
+        var connection = await IGitConnection.OpenAsync(url, transfer, cancellationToken, push: true).ConfigureAwait(false);
         if (connection == null) return PushLocal(url, updates, actor, atomic, cancellationToken);
         return await PushOverProtocolAsync(connection, updates, atomic, cancellationToken).ConfigureAwait(false);
     }
@@ -24,7 +24,7 @@ public sealed partial class Repository
     {
         cancellationToken.ThrowIfCancellationRequested();
         string url = PushUrl(remote, destinationIndex);
-        var connection = await OpenPushAsync(url, transfer ?? new(), cancellationToken).ConfigureAwait(false);
+        var connection = await IGitConnection.OpenAsync(url, transfer, cancellationToken, push: true).ConfigureAwait(false);
         if (connection == null)
             return LocalReceiver(url).EnumerateReferences(cancellationToken).Where(r => r.Id != null && !new RefName(r.Name).IsPrivate)
                 .ToDictionary(r => r.Name, r => r.Id!.Value, StringComparer.Ordinal);
@@ -35,16 +35,7 @@ public sealed partial class Repository
         return refs;
     }
 
-    private static async Task<IPushConnection?> OpenPushAsync(string url, GitTransferOptions options, CancellationToken token)
-    {
-        if (GitSshRequest.IsSsh(url))
-            return await SshConnection.OpenAsync(options.SshTransport, GitSshRequest.Parse(url, GitSshService.ReceivePack), token)
-                .ConfigureAwait(false);
-        if (url.StartsWith("https://", StringComparison.OrdinalIgnoreCase)) return new HttpsConnection(url, options, push: true);
-        return null;
-    }
-
-    internal async Task<GitPushResult> PushOverProtocolAsync(IPushConnection connection,
+    internal async Task<GitPushResult> PushOverProtocolAsync(IGitConnection connection,
         IReadOnlyList<GitPushUpdate> updates, bool atomic, CancellationToken token)
     {
         await using var lifetime = connection.ConfigureAwait(false);

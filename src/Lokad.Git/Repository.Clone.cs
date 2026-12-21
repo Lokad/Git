@@ -31,7 +31,7 @@ public sealed partial class Repository
     {
         ArgumentException.ThrowIfNullOrEmpty(source);
         cancellationToken.ThrowIfCancellationRequested();
-        var connection = await OpenConnectionAsync(source, transfer ?? new(), cancellationToken).ConfigureAwait(false);
+        var connection = await IGitConnection.OpenAsync(source, transfer, cancellationToken).ConfigureAwait(false);
         if (connection == null) return Clone(source, destination, revision, bare, cancellationToken);
         await using var lifetime = connection.ConfigureAwait(false);
         try

@@ -32,7 +32,7 @@ public sealed class GitSshExitException : IOException
     public int ExitStatus { get; }
 }
 
-internal sealed class SshConnection : IPushConnection
+internal sealed class SshConnection : IGitConnection
 {
     private readonly IGitSshSession _session;
     private readonly CancellationTokenSource _stop;

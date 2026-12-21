@@ -8,16 +8,24 @@ public sealed partial class Repository
     /// The new pack becomes visible before the conditional reference batch.</summary>
     public GitFetchResult Fetch(string remote, GitIdentity committer, GitFetchOptions? options = null,
         CancellationToken cancellationToken = default)
-        => FetchLocal(remote, committer, options, cancellationToken);
+    {
+        options ??= new();
+        var settings = PrepareFetch(remote, committer, options, cancellationToken);
+        return FetchLocal(settings, committer, options, cancellationToken);
+    }
 
-    internal GitFetchResult FetchLocal(string remote, GitIdentity committer, GitFetchOptions? options,
-        CancellationToken cancellationToken, Action? afterPack = null, Action<ReferenceWriteStep, string>? before = null)
+    private GitRemote PrepareFetch(string remote, GitIdentity committer, GitFetchOptions options,
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(committer);
         cancellationToken.ThrowIfCancellationRequested();
-        options ??= new();
         options.Validate(Format);
-        var settings = FindRemote(remote) ?? throw new KeyNotFoundException("Missing remote.");
+        return FindRemote(remote) ?? throw new KeyNotFoundException("Missing remote.");
+    }
+
+    internal GitFetchResult FetchLocal(GitRemote settings, GitIdentity committer, GitFetchOptions options,
+        CancellationToken cancellationToken, Action? afterPack = null, Action<ReferenceWriteStep, string>? before = null)
+    {
         var (source, _) = OpenLocal(settings.FetchUrls[0], WorkingDirectory ?? GitDirectory);
         if (source.Format != Format) throw new NotSupportedException("The remote has a different object format.");
         if (options.ExactCommit is { } exact)
@@ -36,7 +44,7 @@ public sealed partial class Repository
         var advertised = options.ExactCommit != null ? new(StringComparer.Ordinal) : source.EnumerateReferences(cancellationToken)
             .Where(r => r.Id != null && !new RefName(r.Name).IsPrivate)
             .ToDictionary(r => r.Name, r => r.Id!.Value, StringComparer.Ordinal);
-        var head = options.ExactCommit ?? source.FindReference("HEAD")?.Id;
+        var head = options.ExactCommit ?? source.FindReference("HEAD", cancellationToken)?.Id;
         var selection = new FetchSelection(settings, options, advertised, head, cancellationToken);
         var local = EnumerateReferences(cancellationToken).ToDictionary(r => r.Name, StringComparer.Ordinal);
         using var transaction = new ReferenceFiles(before);

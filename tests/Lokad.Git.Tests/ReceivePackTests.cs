@@ -41,7 +41,7 @@ public sealed class ReceivePackTests
         await GitCli.RunAsync(target.DirectoryPath, "fsck", "--strict");
 
         Task<GitPushResult> Push(GitPushUpdate[] commands, bool lose = false) =>
-            repo.PushOverProtocolAsync(new GitConnection(target.DirectoryPath, lose), commands, true, default);
+            repo.PushOverProtocolAsync(new GitCliConnection(target.DirectoryPath, "receive-pack", dropReply: lose), commands, true, default);
     }
 
     [GitTheory]
@@ -57,36 +57,18 @@ public sealed class ReceivePackTests
         var first = repo.Resolve("main~2");
         var other = repo.Resolve("main~1");
         remote.CreateBranch("release", tip, Actor);
-        var service = new GitConnection(target.DirectoryPath, false,
-            () => remote.UpdateReferences([new(Branch, new(tip), new(other))], Actor, "concurrent"));
+        var service = new GitCliConnection(target.DirectoryPath, "receive-pack",
+            beforeSend: () => remote.UpdateReferences([new(Branch, new(tip), new(other))], Actor, "concurrent"));
         var result = await repo.PushOverProtocolAsync(service, [new(Branch, first, Lease: new(tip)), new(Tag, first)], true, default);
         Assert.All(result.Updates, r => Assert.Equal(GitPushStatus.Rejected, r.Status));
         Assert.Equal(other, remote.Resolve(Branch));
         Assert.Null(remote.FindReference(Tag));
         remote.SetConfigValues("receive", null, "denyDeletes", ["true"]);
-        var partial = await repo.PushOverProtocolAsync(new GitConnection(target.DirectoryPath),
+        var partial = await repo.PushOverProtocolAsync(new GitCliConnection(target.DirectoryPath, "receive-pack"),
             [new(Branch, null), new(Tag, first)], false, default);
         Assert.Equal(GitPushStatus.Rejected, partial.Updates[0].Status);
         Assert.Equal(GitPushStatus.Updated, partial.Updates[1].Status);
         Assert.Equal(first, remote.Resolve(Tag));
         await GitCli.RunAsync(target.DirectoryPath, "fsck", "--strict");
-    }
-
-    private sealed class GitConnection(string root, bool drop = false, Action? before = null) : IPushConnection
-    {
-        public async ValueTask<Stream> ExchangeAsync(ReadOnlyMemory<byte> request, CancellationToken token) =>
-            new MemoryStream(await GitCli.RunAsync(root, "receive-pack", "--stateless-rpc", "--advertise-refs", "."));
-
-        public async ValueTask<Stream> SendAsync(Stream commands, CancellationToken token)
-        {
-            using var memory = new MemoryStream();
-            await commands.CopyToAsync(memory, token);
-            before?.Invoke();
-            var response = await GitCli.RunWithInputAsync(root, memory.ToArray(), "receive-pack", "--stateless-rpc", ".");
-            return new MemoryStream(drop ? [] : response);
-        }
-
-        public ValueTask CompleteAsync(CancellationToken token) => ValueTask.CompletedTask;
-        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 }

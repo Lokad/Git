@@ -2,7 +2,7 @@ namespace Lokad.Git;
 
 // Receive-pack uses the original advertisement and command format, even
 // when the same repository serves fetches using protocol v2.
-internal sealed class ReceivePack(IPushConnection connection, GitObjectFormat format)
+internal sealed class ReceivePack(IGitConnection connection, GitObjectFormat format)
 {
     private readonly HashSet<string> _capabilities = new(StringComparer.Ordinal);
     private readonly string _name = format == GitObjectFormat.Sha1 ? "sha1" : "sha256";

@@ -1,17 +1,5 @@
 namespace Lokad.Git;
 
-// The connection owns response streams until the next request or disposal.
-internal interface IGitConnection : IAsyncDisposable
-{
-    ValueTask<Stream> ExchangeAsync(ReadOnlyMemory<byte> request, CancellationToken token);
-    ValueTask CompleteAsync(CancellationToken token);
-}
-
-internal interface IPushConnection : IGitConnection
-{
-    ValueTask<Stream> SendAsync(Stream commands, CancellationToken token);
-}
-
 internal sealed record RemoteRefs(GitObjectFormat Format, Dictionary<string, ObjectId> Refs,
     ObjectId? Head, string? HeadTarget, Dictionary<string, ObjectId> Peeled);
 

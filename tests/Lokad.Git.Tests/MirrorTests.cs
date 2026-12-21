@@ -68,7 +68,7 @@ public sealed class MirrorTests : IDisposable
             }
             using var pause = new ManualResetEventSlim();
             using var resume = new ManualResetEventSlim();
-            var update = Task.Run(() => repo.FetchLocal("origin", Actor, options, default, () =>
+            var update = Task.Run(() => repo.FetchLocal(repo.FindRemote("origin")!, Actor, options, default, () =>
             {
                 pause.Set();
                 if (!resume.Wait(TimeSpan.FromSeconds(15))) throw new TimeoutException();
@@ -196,7 +196,7 @@ public sealed class MirrorTests : IDisposable
         UpdateSource(source, id, true);
         using var stop = new CancellationTokenSource();
         int publishes = 0;
-        void Attempt() => repo.FetchLocal("origin", Actor, options, stop.Token, () =>
+        void Attempt() => repo.FetchLocal(repo.FindRemote("origin")!, Actor, options, stop.Token, () =>
         {
             if (cancel) stop.Cancel();
         }, (step, _) =>

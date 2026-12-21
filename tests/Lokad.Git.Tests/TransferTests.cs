@@ -25,7 +25,7 @@ public sealed class TransferTests
             string path = Path.Combine(root.FullName, "copy");
             string url = ssh ? SshUrl : HttpsUrl;
             var script = new Script(source);
-            var session = new Session(new UploadPackTests.ShortStream(script.All));
+            var session = new Session(new ShortStream(script.All));
             using var handler = new SmartHttp(script, false, false);
             var options = ssh ? new GitTransferOptions { SshTransport = new Provider(session) }
                 : new GitTransferOptions { HttpHandler = handler };
@@ -113,7 +113,7 @@ public sealed class TransferTests
         await Assert.ThrowsAsync<NotSupportedException>(() => repo.FetchAsync("origin", Actor));
         Assert.Empty(Directory.GetFiles(Path.Combine(local.DirectoryPath, "objects/pack")));
         var server = new Script(remote);
-        var session = new Session(new UploadPackTests.ShortStream(server.All));
+        var session = new Session(new ShortStream(server.All));
         var provider = new Provider(session);
         var settings = new GitTransferOptions { SshTransport = provider };
         var result = await repo.FetchAsync("origin", Actor, transfer: settings);
@@ -216,7 +216,7 @@ public sealed class TransferTests
         status.Line("unpack ok");
         status.Line("ok refs/heads/main");
         byte[] response = truncate ? [] : status.Finish().ToArray();
-        var session = new Session(new UploadPackTests.ShortStream([.. Advertisement(atomic), .. response]));
+        var session = new Session(new ShortStream([.. Advertisement(atomic), .. response]));
         var provider = new Provider(session);
         Task<GitPushResult> Push() => repo.PushAsync("deploy", [new("refs/heads/main", repo.Resolve("main"))], Actor,
             new() { Atomic = true }, new() { SshTransport = provider });

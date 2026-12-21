@@ -10,7 +10,7 @@ public sealed class GitAuthenticationException : IOException
     internal GitAuthenticationException() : base("Git service authentication failed.") { }
 }
 
-internal sealed class HttpsConnection : IPushConnection
+internal sealed class HttpsConnection : IGitConnection
 {
     private readonly Uri _repository;
     private readonly HttpClient _client;
@@ -19,7 +19,7 @@ internal sealed class HttpsConnection : IPushConnection
     private HttpResponseMessage? _response;
     private readonly string _service;
 
-    internal HttpsConnection(string url, GitTransferOptions options, bool push = false)
+    internal HttpsConnection(string url, GitTransferOptions options, bool push)
     {
         _service = push ? "git-receive-pack" : "git-upload-pack";
         if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Scheme != "https" ||

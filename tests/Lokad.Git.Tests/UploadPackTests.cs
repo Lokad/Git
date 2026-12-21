@@ -16,7 +16,7 @@ public sealed class UploadPackTests
         using var target = new ReaderFixture(sha256, false, empty: true);
         var repo = Repository.Open(target.DirectoryPath);
         repo.AddRemote("origin", "https://example.invalid/repository");
-        Task<GitFetchResult> Fetch() => repo.FetchOverProtocolAsync(new GitConnection(source.DirectoryPath),
+        Task<GitFetchResult> Fetch() => repo.FetchOverProtocolAsync(new GitCliConnection(source.DirectoryPath, "upload-pack"),
             repo.FindRemote("origin")!, Actor, new() { Prune = true }, null, default);
         var result = await Fetch();
         Assert.Equal(3, result.Updates.Count);
@@ -43,7 +43,7 @@ public sealed class UploadPackTests
         repo.AddRemote("origin", "ssh://example.invalid/repository");
         var tip = ObjectId.Parse(source.TipId);
         Task<GitFetchResult> Fetch(GitFetchOptions options) => repo.FetchOverProtocolAsync(
-            new GitConnection(source.DirectoryPath), repo.FindRemote("origin")!, Actor, options, null, default);
+            new GitCliConnection(source.DirectoryPath, "upload-pack"), repo.FindRemote("origin")!, Actor, options, null, default);
         var first = await Fetch(new() { ExactCommit = tip, Depth = 1 });
         Assert.Equal(tip, first.FetchHead);
         Assert.True(repo.IsShallow(tip));
@@ -55,33 +55,6 @@ public sealed class UploadPackTests
         Assert.Equal(source.FirstCommitId, repo.Resolve("FETCH_HEAD~2").ToString());
         Assert.Empty(repo.EnumerateReferences());
         await GitCli.RunAsync(target.DirectoryPath, "fsck", "--strict");
-    }
-
-    internal sealed class ShortStream(byte[] bytes) : MemoryStream(bytes, writable: false)
-    {
-        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken token = default) =>
-            base.ReadAsync(buffer[..Math.Min(buffer.Length, 3)], token);
-    }
-
-    internal sealed class GitConnection(string root) : IGitConnection
-    {
-        private Stream? _stream;
-        public async ValueTask<Stream> ExchangeAsync(ReadOnlyMemory<byte> request, CancellationToken token)
-        {
-            _stream?.Dispose();
-            string[] args = request.IsEmpty
-                ? ["upload-pack", "--stateless-rpc", "--advertise-refs", "."]
-                : ["upload-pack", "--stateless-rpc", "."];
-            var bytes = await GitCli.RunWithInputAsync(root, request, args);
-            return _stream = new ShortStream(bytes);
-        }
-
-        public ValueTask CompleteAsync(CancellationToken token) => ValueTask.CompletedTask;
-        public ValueTask DisposeAsync()
-        {
-            _stream?.Dispose();
-            return ValueTask.CompletedTask;
-        }
     }
 
     [Fact]
@@ -121,7 +94,7 @@ public sealed class UploadPackTests
         using var source = new ReaderFixture(sha256, false);
         using var target = new ReaderFixture(sha256, false, empty: true);
         var repo = Repository.Open(target.DirectoryPath);
-        await using var connection = new GitConnection(source.DirectoryPath);
+        await using var connection = new GitCliConnection(source.DirectoryPath, "upload-pack");
         var server = new UploadPack(connection);
         var refs = await server.DiscoverAsync(default);
         Assert.Equal(repo.Format, refs.Format);
