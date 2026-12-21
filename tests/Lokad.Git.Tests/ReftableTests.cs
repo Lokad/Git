@@ -138,26 +138,33 @@ public sealed class ReftableTests : IDisposable
         const string left = "refs/heads/left", right = "refs/heads/right";
         repo.UpdateReferences([new(left, null, new(a)), new(right, null, new(a))], Actor, "both");
         var observer = Repository.Open(Root);
-        using var go = new Barrier(2);
+        // Hold one enumeration across a guaranteed change, even if the
+        // scheduler runs the writer to completion before another read.
+        using var held = observer.EnumerateReferences().GetEnumerator();
+        Assert.True(held.MoveNext());
+        Assert.Equal(a, held.Current.Id);
         var writer = Task.Run(() =>
         {
-            if (!go.SignalAndWait(TimeSpan.FromSeconds(10))) throw new TimeoutException();
-            for (int i = 0; i < 32; i++)
+            for (int i = 0; i < 33; i++)
             {
                 GitReferenceValue from = new(i % 2 == 0 ? a : b), to = new(i % 2 == 0 ? b : a);
                 repo.UpdateReferences([new(left, from, to), new(right, from, to)], Actor, "both");
             }
         });
-        Assert.True(go.SignalAndWait(TimeSpan.FromSeconds(10)));
-        do
+        try
         {
-            var pair = observer.EnumerateReferences().ToArray();
-            Assert.Equal(2, pair.Length);
-            Assert.Equal(pair[0].Id, pair[1].Id);
-            Assert.True(pair[0].Id == a || pair[0].Id == b);
-        } while (!writer.IsCompleted);
-        await writer;
-        Assert.Equal(a, observer.Resolve("left"));
+            do
+            {
+                var pair = observer.EnumerateReferences().ToArray();
+                Assert.Equal(2, pair.Length);
+                Assert.Equal(pair[0].Id, pair[1].Id);
+                Assert.True(pair[0].Id == a || pair[0].Id == b);
+            } while (!writer.IsCompleted);
+        }
+        finally { await writer; }
+        Assert.True(held.MoveNext());
+        Assert.Equal(a, held.Current.Id);
+        Assert.Equal(b, observer.Resolve("left"));
     }
 
     [Fact]

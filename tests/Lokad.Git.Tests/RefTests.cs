@@ -272,12 +272,15 @@ public sealed class RefTests
             for (int i = 0; i < 50; i++)
                 Publish(i % 2 == 0 ? fixture.TipId : fixture.FirstCommitId);
         });
-        for (int i = 0; i < 100; i++)
+        try
         {
-            var pair = reader.ReadCommitPair("a", "b");
-            Assert.Equal(pair.From.Id, pair.To.Id);
+            for (int i = 0; i < 100; i++)
+            {
+                var pair = reader.ReadCommitPair("a", "b");
+                Assert.Equal(pair.From.Id, pair.To.Id);
+            }
         }
-        await worker;
+        finally { await worker; }
         Assert.Equal(fixture.FirstCommitId, reader.ResolveCommit("b").ToString());
         Publish(new string('0', 40));
         Assert.Throws<InvalidDataException>(() => reader.ResolveCommit("b"));

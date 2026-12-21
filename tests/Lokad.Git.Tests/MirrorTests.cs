@@ -66,21 +66,15 @@ public sealed class MirrorTests : IDisposable
                 missing = System.Text.Encoding.ASCII.GetString(required).Split('\n')
                     .Except(System.Text.Encoding.ASCII.GetString(present).Split('\n')).Count();
             }
-            using var pause = new ManualResetEventSlim();
-            using var resume = new ManualResetEventSlim();
-            var update = Task.Run(() => repo.FetchLocal(repo.FindRemote("origin")!, Actor, options, default, () =>
+            bool observedPack = false;
+            var update = repo.FetchLocal(repo.FindRemote("origin")!, Actor, options, default, afterPack: () =>
             {
-                pause.Set();
-                if (!resume.Wait(TimeSpan.FromSeconds(15))) throw new TimeoutException();
-            }));
-            try
-            {
-                Assert.True(pause.Wait(TimeSpan.FromSeconds(15)));
                 Assert.Equal(old, repo.Resolve(branch));
                 Assert.Equal(id, repo.ReadCommit(id).Id);
-            }
-            finally { resume.Set(); }
-            Assert.Equal(missing, (await update).ReceivedObjects);
+                observedPack = true;
+            });
+            Assert.True(observedPack);
+            Assert.Equal(missing, update.ReceivedObjects);
             Assert.Equal(id, repo.Resolve(branch));
             Assert.Equal(i % 2 == 0, repo.FindReference(prefix + "topic") != null);
             if (scoped)
