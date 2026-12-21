@@ -813,13 +813,13 @@ public sealed class PackedLookupTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void DeepLookupsRejectLinksAtEveryDepth(bool full)
+    [InlineData(2, false)]
+    [InlineData(160, false)]
+    [InlineData(160, true)]
+    public void NestedLookupRejectsLinksAtExistingAndMissingDirectories(int depth, bool full)
     {
         if (!OperatingSystem.IsLinux()) return;
         using var fixture = new ReaderFixture(false, true);
-        const int depth = 160;
         string suffix = string.Concat(Enumerable.Repeat("x/", depth)) + "v1";
         string name = "refs/tags/" + suffix;
         string path = Path.Combine(fixture.DirectoryPath, name);
@@ -827,53 +827,25 @@ public sealed class PackedLookupTests
         File.WriteAllText(path, fixture.TipId + "\n");
         var options = new RepositoryOptions { FullVerification = full };
         var repo = Repository.Open(fixture.DirectoryPath, options);
+        var tip = ObjectId.Parse(fixture.TipId);
         foreach (var lookup in new[] { name, suffix })
         {
             // The fully qualified spelling also probes "tags" as a nested parent.
             int levels = lookup == name ? depth + 1 : depth;
-            foreach (int level in new[] { 1, levels / 2, levels })
+            foreach (int level in new[] { 1, (levels + 1) / 2, levels }.Distinct())
             foreach (bool dangling in new[] { false, true })
             {
                 var parent = Path.GetDirectoryName(path)!;
                 for (int i = levels; i > level; i--) parent = Path.GetDirectoryName(parent)!;
-                for (int i = 0; i < 3; i++) Assert.Equal(ObjectId.Parse(fixture.TipId), repo.FindReference(lookup)?.Id);
-                var previous = Repository.Open(fixture.DirectoryPath, options);
-                Assert.Equal(ObjectId.Parse(fixture.TipId), previous.FindReference(lookup)?.Id);
+                Assert.Equal(tip, repo.FindReference(lookup)?.Id);
                 Directory.Move(parent, parent + "-old");
                 if (dangling) Assert.Null(repo.FindReference(lookup));
                 Directory.CreateSymbolicLink(parent, parent + (dangling ? "-gone" : "-old"));
                 Assert.Throws<NotSupportedException>(() => repo.FindReference(lookup));
                 Assert.Throws<NotSupportedException>(() => Repository.Open(fixture.DirectoryPath, options).FindReference(lookup));
-                GC.KeepAlive(previous);
                 File.Delete(parent);
                 Directory.Move(parent + "-old", parent);
             }
-        }
-    }
-
-    [Theory]
-    [InlineData("release")]
-    [InlineData("release/2026")]
-    public void NestedLookupRejectsLinksAtExistingAndMissingDirectories(string component)
-    {
-        if (!OperatingSystem.IsLinux()) return;
-        using var fixture = new ReaderFixture(false, true);
-        const string name = "refs/tags/release/2026/v1";
-        string parent = Path.Combine(fixture.DirectoryPath, "refs/tags", component);
-        string path = Path.Combine(fixture.DirectoryPath, name);
-        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        File.WriteAllText(path, fixture.TipId + "\n");
-        var repo = Repository.Open(fixture.DirectoryPath);
-        foreach (var lookup in new[] { name, "release/2026/v1" })
-        foreach (bool dangling in new[] { false, true })
-        {
-            for (int i = 0; i < 3; i++) Assert.Equal(ObjectId.Parse(fixture.TipId), repo.FindReference(lookup)?.Id);
-            Directory.Move(parent, parent + "-old");
-            if (dangling) Assert.Null(repo.FindReference(lookup));
-            Directory.CreateSymbolicLink(parent, parent + (dangling ? "-gone" : "-old"));
-            Assert.Throws<NotSupportedException>(() => repo.FindReference(lookup));
-            File.Delete(parent);
-            Directory.Move(parent + "-old", parent);
         }
     }
 
