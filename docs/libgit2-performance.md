@@ -37,6 +37,36 @@ Each case carries the same weight. The 114 reference cases include
 Of the other 156 cases, 107 met the limit in both runs. The moving
 release report is measured separately.
 
+## What this means for an application
+
+The [moving release report](#what-happens-when-a-release-moves) took
+69 µs with unchanged tips and 175 µs across updates, compared with
+110 and 192 µs for libgit2. For this workload, keep a repository open
+and resolve names once per report. The two full runs leave **74 cases
+over the 10% limit in both**. The largest extra time per operation is
+under 0.18 ms in either run.
+
+- A warm, fully qualified tag 64 directories deep takes 180–182 µs
+  versus 7.4 µs. Git and libgit2 probe the loose path directly and can
+  search sorted packed records by mapping the file. Lokad.Git checks
+  every parent for links, even on a packed hit. Caching that decision
+  across requests would miss a directory replaced by a link.
+- Opening three repositories in rotation with 10,000 packed refs each
+  costs about 28–56 µs extra per open. Lokad.Git validates the table at
+  open. Including a fully qualified tag lookup brings all four layouts
+  within the limit. Reusing an open repository avoids that startup work.
+- The three remaining blob gaps cost about 2 µs per warm
+  raw read. Each read of a 4 KiB chain allocates 4,320 managed bytes.
+
+These are warm Linux measurements with the default reader. They support
+closing this round of tuning for release inspection. They do not establish
+parity for all operations or platforms. The [public repository walks](#public-repositories)
+show a more useful target if history dominates an application. A short
+range crossing side branches can still take 35–47 ms. Git and libgit2 can
+use a commit-graph to avoid parsing commits. Supporting that optional index
+would require validating it and handling stale or incomplete graphs.
+The public repository timings have no paired native baseline.
+
 ## Paired measurements
 
 Times are in **µs per operation**. A sequence of 3,000 paths or 64 raw
