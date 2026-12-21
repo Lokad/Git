@@ -51,6 +51,26 @@ public sealed class ShallowFetchTests : IDisposable
     }
 
     [Fact]
+    public void DeepenFollowsTheRequestedTipAndPreservesUnrelatedBoundaries()
+    {
+        using var source = new ReaderFixture(false, false);
+        using var other = new ReaderFixture(false, false);
+        var repo = Create(source);
+        repo.AddRemote("other", new Uri(other.DirectoryPath).AbsoluteUri);
+        var unrelated = ObjectId.Parse(other.Commit(other.TipTreeId, null, 1700000300, "other\n"));
+        repo.Fetch("other", Ada, new() { ExactCommit = unrelated, Depth = 1 });
+        var tip = ObjectId.Parse(source.TipId);
+        repo.Fetch("origin", Ada, new() { ExactCommit = tip, Depth = 1 });
+
+        var next = ObjectId.Parse(source.Commit(source.TipTreeId, source.TipId, 1700000400, "next\n"));
+        repo.Fetch("origin", Ada, new() { ExactCommit = next, Deepen = 1 });
+        Assert.True(repo.IsShallow(unrelated));
+        Assert.False(repo.IsShallow(tip));
+        Assert.True(repo.IsShallow(ObjectId.Parse(source.TaggedCommitId)));
+        Assert.Throws<GitObjectNotFoundException>(() => repo.ReadObject(ObjectId.Parse(source.FirstCommitId)));
+    }
+
+    [Fact]
     public void RejectsSubstitutionAndLeavesPreviousResultAndCheckoutIntact()
     {
         using var source = new ReaderFixture(false, false);

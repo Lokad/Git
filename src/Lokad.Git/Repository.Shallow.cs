@@ -18,30 +18,43 @@ public sealed partial class Repository
         if (options.Depth == null && options.Deepen == null)
             return remote.Count == 0 ? previous : remote.Concat(previous).ToHashSet();
 
-        var limit = options.Depth ?? options.Deepen!.Value + 1;
+        if (options.Deepen.HasValue && previous.Count == 0) return remote;
         HashSet<ObjectId> result = [];
         HashSet<ObjectId> seen = [];
         Queue<(ObjectId Id, int Depth)> pending = new();
         using var cursor = new PackStore.Cursor(_packs);
-        foreach (var id in options.Deepen.HasValue ? previous : roots)
+        foreach (var id in roots)
         {
             token.ThrowIfCancellationRequested();
             var target = PeelWithInfo(id, null, token, cursor);
             if (target.Kind == GitObjectKind.Commit && seen.Add(target.Id)) pending.Enqueue((target.Id, 1));
         }
-        while (pending.TryDequeue(out var item))
+        // For a relative fetch, first find the old boundaries reachable
+        // from the selected tips. Other boundaries can belong to a different remote.
+        Walk(options.Depth);
+        if (options.Deepen is { } extra)
         {
-            token.ThrowIfCancellationRequested();
-            if (item.Depth == limit || remote.Contains(item.Id))
-            {
-                result.Add(item.Id);
-                continue;
-            }
-            foreach (var parent in ReadCommit(item.Id, token, cursor).Parents)
-                if (seen.Add(parent)) pending.Enqueue((parent, item.Depth + 1));
+            foreach (var id in result) pending.Enqueue((id, 0));
+            result.Clear();
+            Walk(extra);
         }
         result.UnionWith(remote);
         return result;
+
+        void Walk(int? limit)
+        {
+            while (pending.TryDequeue(out var item))
+            {
+                token.ThrowIfCancellationRequested();
+                if (remote.Contains(item.Id) || (limit.HasValue ? item.Depth == limit : previous.Contains(item.Id)))
+                {
+                    result.Add(item.Id);
+                    continue;
+                }
+                foreach (var parent in ReadCommit(item.Id, token, cursor).Parents)
+                    if (seen.Add(parent)) pending.Enqueue((parent, item.Depth + 1));
+            }
+        }
     }
 
     private static void StageBoundaries(ReferenceFiles transaction, string path, IReadOnlySet<ObjectId> boundaries,
