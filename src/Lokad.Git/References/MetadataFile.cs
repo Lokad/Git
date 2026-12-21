@@ -35,7 +35,7 @@ internal static class MetadataFile
 
     // A loose ID normally fits in one short read. Confirm EOF on the
     // same handle before comparing bytes, even after a short read.
-    internal static string? ReadLoose(FileInfo source, ref string? recent)
+    internal static string? ReadLoose(FileInfo source, string? recent)
     {
         const int bufferSize = 128;
         // The earlier link check supplied a size hint. The file opened
@@ -52,7 +52,7 @@ internal static class MetadataFile
 
             var value = bytes[..n].TrimEnd("\r\n \t"u8);
             if (recent != null && Ascii.Equals(value, recent)) return recent;
-            return recent = Decode(value);
+            return Decode(value);
         }
         catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
         {

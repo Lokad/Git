@@ -197,18 +197,6 @@ internal sealed partial class RefStore
             return false;
         }
 
-        internal Snapshot? Settled(string path, RepositoryLayout layout, CancellationToken token, out Stamp? stamp)
-        {
-            var cached = _last;
-            if (cached?.Stamp is { } current && IsStable(cached, path, layout.CommonDirectory, token))
-            {
-                stamp = current;
-                return cached;
-            }
-            stamp = null;
-            return null;
-        }
-
         internal Snapshot? CheckCandidates(string path, RepositoryLayout layout, CancellationToken token,
             ReadOnlySpan<Files.Candidate> first, ReadOnlySpan<Files.Candidate> second,
             out Dictionary<string, GitReference>? changes)

@@ -2,8 +2,8 @@
 
 ## What this means for an application
 
-On this Linux VM, a release report after publication took **167–168 µs**
-with Lokad.Git and **191–193 µs** with libgit2. Opening a repository with
+On this Linux VM, a release report after publication took **173–176 µs**
+with Lokad.Git and **about 196 µs** with libgit2. Opening a repository with
 10,000 packed refs cost Lokad.Git about 27 µs extra. For a service that
 repeatedly queries the same repository, keep a reader open.
 
@@ -21,8 +21,8 @@ start of the current version. Publication time is excluded.
 
 | Request | Lokad.Git µs | libgit2 µs | Time ratio | Managed B |
 | --- | ---: | ---: | ---: | ---: |
-| After publication | 167.1–168.0 | 191.4–193.3 | 0.87 | 45,122 |
-| Unchanged refs | 62.3–62.8 | 109.0 | 0.57 | 12,064 |
+| After publication | 173.4–175.9 | 196.0–196.3 | 0.89–0.90 | 45,118 |
+| Unchanged refs | 62.6–65.4 | 109.1–110.6 | 0.58 | 11,808 |
 
 ## Individual operations
 
@@ -33,8 +33,8 @@ parents. The Git-repacked inputs use default compression and delta search.
 
 | Request | Lokad.Git µs | libgit2 µs | Time ratio | Managed B |
 | --- | ---: | ---: | ---: | ---: |
-| Packed release, fresh | 74.1–74.4 | 111.8–111.9 | 0.66 | 28,865 |
-| Packed release, warm | 13.3–13.4 | 21.6–21.8 | 0.61–0.62 | 2,448 |
+| Packed release, fresh | 73.6–74.4 | 110.9–111.6 | 0.66–0.67 | 28,833 |
+| Packed release, warm | 13.3–13.5 | 21.6 | 0.62 | 2,448 |
 | 1,000 first parents, fresh | 1,078–1,085 | 2,160–2,199 | 0.49–0.50 | 1,280,600 |
 | Same walk after Git repack, fresh | 1,735 | 3,255–3,278 | 0.53 | 1,280,601 |
 | All parents, 10,000 commits, fresh | 13,311–14,769 | 24,672–24,703 | 0.54–0.60 | 14,119,608 |
@@ -63,13 +63,13 @@ report needs two commits. It shares packed table checks within a request.
 | --- | ---: | ---: | ---: | ---: |
 | Open with 10 refs | 25.3 | 28.7–29.2 | 0.87–0.88 | 12,368 |
 | Open with 10,000 refs | 55.8–56.8 | 29.0 | 1.92–1.96 | 7,096 |
-| Qualified tag, fresh | 64.4–65.6 | 68.3–68.5 | 0.94–0.96 | 8,016 |
-| Qualified tag, warm | 3.82 | 3.01–3.06 | 1.25–1.27 | 0 |
-| Short tag, warm | 6.49–6.63 | 5.88–5.95 | 1.10–1.13 | 0 |
-| Loose override, warm | 12.6–12.7 | 10.7–10.8 | 1.17–1.19 | 56 |
-| Read tag and branch commits, fresh | 104.8–106.8 | 127.2–128.2 | 0.82–0.83 | 21,232 |
-| Read tag and branch commits, warm | 10.6–10.9 | 15.2 | 0.70–0.71 | 0 |
-| 64 existing tag directories, warm | 6.91–6.92 | 7.39–7.40 | 0.93–0.94 | 0 |
+| Qualified tag, fresh | 65.7–66.2 | 68.1–69.7 | 0.95–0.97 | 8,000 |
+| Qualified tag, warm | 3.88 | 2.98 | 1.30–1.31 | 0 |
+| Short tag, warm | 6.66–6.72 | 5.84–5.86 | 1.14–1.15 | 0 |
+| Loose override, warm | 12.8 | 10.7 | 1.19–1.20 | 56 |
+| Read tag and branch commits, fresh | 105.2–106.6 | 127.0–127.7 | 0.83 | 21,200 |
+| Read tag and branch commits, warm | 10.7–10.8 | 15.0–15.2 | 0.71 | 0 |
+| 64 existing tag directories, warm | 7.12–7.13 | 7.33–7.40 | 0.97 | 0 |
 
 The last row measures a packed tag with 64 existing directories below
 `refs/tags/`. Both readers probe the full path for a loose override.

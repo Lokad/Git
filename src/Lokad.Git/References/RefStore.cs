@@ -19,10 +19,7 @@ internal sealed partial class RefStore
         internal readonly string Name;
         internal readonly RefName[] Candidates;
         internal readonly FileInfo[] Loose;
-        internal string? Recent;
-        internal PackedTable.Stamp? MatchStamp;
-        internal GitReference? Match;
-        internal string? MatchLoose;
+        internal (string? Text, GitReference? Direct) Recent;
 
         internal LookupPaths(string name, RepositoryLayout layout)
         {
@@ -110,12 +107,8 @@ internal sealed partial class RefStore
     internal GitReference? Resolve(string name, CancellationToken token = default)
     {
         token.ThrowIfCancellationRequested();
-        // Only validated names enter the slots. Take exclusive ownership
-        // of the mutable paths before checking for loose overrides.
         var files = new Files(this, token);
         Files.Candidates candidates = default;
-        if (TakePaths(name) is { } paths)
-            return files.MatchCached(paths, candidates);
         var matches = files.ReadCandidates(name, candidates);
         files.CheckPacked(matches);
         return files.Match(name, matches);
@@ -126,7 +119,6 @@ internal sealed partial class RefStore
         const string prefix = "refs/heads/";
         Files.Candidates candidates = default;
         var head = new Files(this).ReadCandidates("HEAD", candidates)[0];
-        if (head.Loose != null) ParseId(head.Loose, _layout.Format);
         var target = head.Target.Value;
         return target.StartsWith(prefix, StringComparison.Ordinal) ? target[prefix.Length..] : null;
     }
@@ -249,15 +241,14 @@ internal sealed partial class RefStore
             private Candidate _first;
         }
 
-        internal readonly record struct Candidate(RefName Name, RefName Target, string? FirstTarget, string? Loose);
+        internal readonly record struct Candidate(RefName Name, RefName Target, string? FirstTarget, GitReference? Loose);
 
         internal GitReference? Resolve(RefName name) => Resolve(Follow(name, ReadLoose(name)));
 
         private GitReference? Resolve(Candidate candidate)
         {
             var (name, target, firstTarget, loose) = candidate;
-            if (loose is not null)
-                return new GitReference(name.Value, ParseId(loose, store._layout.Format), firstTarget);
+            if (loose != null) return loose;
             var packed = store._common == null && target.IsPrivate ? null :
                 _checked != null ? _checked.GetValueOrDefault(target.Value) : Packed.GetValueOrDefault(target.Value);
             if (packed == null)
@@ -299,7 +290,8 @@ internal sealed partial class RefStore
                 firstTarget ??= current.Value;
                 loose = ReadLoose(current);
             }
-            return new Candidate(name, current, firstTarget, loose);
+            var value = loose == null ? null : new GitReference(name.Value, ParseId(loose, store._layout.Format), firstTarget);
+            return new Candidate(name, current, firstTarget, value);
         }
 
         internal bool SnapshotLoose(IEnumerable<string> names)
@@ -326,9 +318,9 @@ internal sealed partial class RefStore
         {
             ArgumentException.ThrowIfNullOrEmpty(name);
             if (name == "@") name = "HEAD";
-            // Only names validated here can enter the two path slots.
-            if (Volatile.Read(ref store._recent)?.Name != name &&
-                Volatile.Read(ref store._other)?.Name != name && !RefName.IsValid(name))
+            // Only previously validated spellings can occupy a path slot.
+            var paths = store.TakePaths(name);
+            if (paths == null && !RefName.IsValid(name))
                 throw new ArgumentException("Invalid reference name.", nameof(name));
             if (name == "FETCH_HEAD" || name == "ORIG_HEAD" && store._common == null)
             {
@@ -337,12 +329,13 @@ internal sealed partial class RefStore
                 if (string.IsNullOrEmpty(lines)) return candidates[..0];
                 int end = lines.AsSpan().IndexOfAny('\t', '\r', '\n');
                 var key = new RefName(name);
-                candidates[0] = new(key, key, null, end < 0 ? lines : lines[..end]);
+                var id = ParseId(end < 0 ? lines : lines.AsSpan(0, end), store._layout.Format);
+                candidates[0] = new(key, key, null, new GitReference(name, id));
                 return candidates[..1];
             }
             if (store._common == null && !store._layout.FullVerification && name != "HEAD")
             {
-                var paths = store.TakePaths(name) ?? new LookupPaths(name, store._layout);
+                paths ??= new LookupPaths(name, store._layout);
                 var matches = ReadPaths(paths, candidates);
                 store.ReturnPaths(paths);
                 return matches;
@@ -375,8 +368,17 @@ internal sealed partial class RefStore
                 file.Refresh();
                 var attributes = Attributes(file);
                 directory = (attributes.GetValueOrDefault() & FileAttributes.Directory) != 0;
-                string? value = attributes.HasValue && !directory ? MetadataFile.ReadLoose(file, ref paths.Recent) : null;
-                candidates[i] = Follow(paths.Candidates[i], value);
+                var name = paths.Candidates[i];
+                string? value = attributes.HasValue && !directory ? MetadataFile.ReadLoose(file, paths.Recent.Text) : null;
+                // Reuse a direct ID only for the same spelling and freshly
+                // compared bytes. Always follow symbolic targets again.
+                if (value != null && ReferenceEquals(value, paths.Recent.Text) && paths.Recent.Direct?.Name == name.Value)
+                    candidates[i] = new(name, name, null, paths.Recent.Direct);
+                else
+                {
+                    candidates[i] = Follow(name, value);
+                    if (value != null && candidates[i].FirstTarget == null) paths.Recent = (value, candidates[i].Loose);
+                }
             }
             // Only a directory at refs/remotes/<name> can contain a loose HEAD.
             if (paths.Candidates.Length > 1)
@@ -385,44 +387,6 @@ internal sealed partial class RefStore
                 candidates[^1] = Follow(head, directory ? ReadLoose(head) : null);
             }
             return candidates[..paths.Candidates.Length];
-        }
-
-        internal GitReference? MatchCached(LookupPaths paths, Span<Candidate> buffer)
-        {
-            var candidates = ReadPaths(paths, buffer);
-            if (CanReuseMatch(candidates, out var direct) &&
-                store._table.Settled(store._packedPath, store._layout, token, out var stamp) is { } packed)
-            {
-                // A fresh byte comparison permits reusing a loose ID string.
-                // The same ID can move between spellings under one packed stamp.
-                if (!ReferenceEquals(paths.MatchStamp, stamp) || !ReferenceEquals(paths.MatchLoose, direct.Loose) ||
-                    (direct.Loose is not null && paths.Match?.Name != direct.Name.Value))
-                {
-                    _checked = packed;
-                    paths.Match = Match(paths.Name, candidates);
-                    paths.MatchLoose = direct.Loose;
-                    paths.MatchStamp = stamp;
-                }
-                var match = paths.Match;
-                store.ReturnPaths(paths);
-                return match;
-            }
-            store.ReturnPaths(paths);
-            CheckPacked(candidates);
-            return Match(paths.Name, candidates);
-        }
-
-        private static bool CanReuseMatch(ReadOnlySpan<Candidate> candidates, out Candidate direct)
-        {
-            direct = default;
-            foreach (ref readonly var candidate in candidates)
-            {
-                if (candidate.FirstTarget is not null) return false;
-                if (candidate.Loose is null) continue;
-                if (candidates.Length == 1 || direct.Loose is not null) return false;
-                direct = candidate;
-            }
-            return true;
         }
 
         private string? ReadLoose(RefName name)
