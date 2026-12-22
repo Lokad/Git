@@ -29,6 +29,9 @@ public sealed class CloneTests : IDisposable
         Assert.Equal(["refs/heads/main", "refs/tags/light", "refs/tags/v1"],
             repo.EnumerateReferences().Select(r => r.Name).Order());
         Assert.Equal(source.TagId, repo.Resolve("v1").ToString());
+        Assert.Equal(ObjectId.Parse(source.TaggedCommitId), repo.FindReference("refs/tags/v1")!.PeeledId);
+        Assert.True(File.Exists(Path.Combine(Target, "packed-refs")));
+        Assert.False(File.Exists(Path.Combine(Target, "refs/heads/main")));
         var remote = Assert.Single(repo.EnumerateRemotes());
         Assert.Equal("origin", remote.Name);
         Assert.Equal(url, Assert.Single(remote.FetchUrls));

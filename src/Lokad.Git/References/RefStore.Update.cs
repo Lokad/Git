@@ -18,7 +18,7 @@ internal sealed partial class RefStore
     internal void StageUpdates(MetadataTransaction transaction, Repository repo, IReadOnlyList<GitReferenceUpdate> changes,
         GitIdentity? actor, string message, CancellationToken token, ObjectWalk walk = ObjectWalk.Targets,
         IReadOnlySet<ObjectId>? boundaries = null,
-        (string From, string To)? rename = null, bool allowRootRefs = false)
+        (string From, string To)? rename = null, bool allowRootRefs = false, bool initial = false)
     {
         token.ThrowIfCancellationRequested();
         string? logSuffix = actor == null ? null : ReflogSuffix(actor, message);
@@ -41,12 +41,18 @@ internal sealed partial class RefStore
         var files = new Files(this, token);
         var packed = common == null ? files.Packed : Combine(common.Table.Refs, local?.Table.Refs);
         CheckHierarchy(packed.Keys, updates, token);
+        // Only a private clone can install an initial table. HEAD and
+        // symbolic refs still use ordinary files in the same transaction.
+        bool Pack(string name) => initial && name != "HEAD" && updates[name].Value?.Id != null;
+        if (initial && (packed.Count != 0 || File.Exists(_packedPath)))
+            throw new InvalidOperationException("Initial references require an empty ref store.");
         var paths = new Dictionary<string, string>(StringComparer.Ordinal);
         if (common == null)
         {
             foreach (string name in updates.Keys.Order(StringComparer.Ordinal))
             {
                 token.ThrowIfCancellationRequested();
+                if (Pack(name)) continue;
                 string path = Destination(name, log: false);
                 transaction.Reserve(path);
                 paths.Add(name, path);
@@ -132,6 +138,22 @@ internal sealed partial class RefStore
             ReftableStack.Edit Owner(string name) => local != null && new RefName(name).IsPrivate ? local : common;
         }
 
+        if (initial && updates.Keys.Any(Pack))
+        {
+            transaction.Stage(_packedPath, output =>
+            {
+                output.Write("# pack-refs with: peeled fully-peeled sorted \n"u8);
+                foreach (string name in updates.Keys.Where(Pack).Order(Comparer<string>.Create(CompareNames)))
+                {
+                    token.ThrowIfCancellationRequested();
+                    var id = logs[name].New!.Value;
+                    output.Write(StrictUtf8.GetBytes($"{id} {name}\n"));
+                    if (targets[id] == GitObjectKind.Tag)
+                        output.Write(StrictUtf8.GetBytes($"^{repo.Peel(id, null, token)}\n"));
+                }
+            }, token);
+        }
+
         // As with git update-ref, new loose values shadow packed entries.
         // On deletion, drop a packed fallback before removing the loose file.
         var drop = updates.Values.Where(e => e.Value == null && packed.ContainsKey(e.Name))
@@ -140,7 +162,7 @@ internal sealed partial class RefStore
 
         foreach (var update in updates.Values)
         {
-            if (update.Expected == update.Value) continue;
+            if (update.Expected == update.Value || Pack(update.Name)) continue;
             var path = paths[update.Name];
             if (update.Value is not { } value) transaction.Stage(path, null, token);
             else

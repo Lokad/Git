@@ -85,7 +85,7 @@ public sealed partial class Repository
             changes.Add(new("HEAD", clone.FindReference("HEAD", cancellationToken)!.Value, new(selected!.Value)));
         using (var transaction = new MetadataTransaction())
         {
-            clone._refs.StageUpdates(transaction, clone, changes, null, "", cancellationToken);
+            clone._refs.StageUpdates(transaction, clone, changes, null, "", cancellationToken, initial: true);
             transaction.Publish(cancellationToken);
         }
         if (!bare && selected is { } tip) WorktreeWriter.Populate(clone, tip, cancellationToken);
