@@ -39,8 +39,8 @@ internal sealed class IncomingPack : IDisposable
 
     internal void Add(GitObject obj, CancellationToken token) => _writer.Add(obj, token);
 
-    internal void Import(Stream input, byte version, byte[] checksum, IEnumerable<(ObjectId Id, long Offset)> members, CancellationToken token)
-        => _writer.Import(input, version, checksum, members, token);
+    internal void Import(Stream input, byte[] checksum, IEnumerable<(ObjectId Id, long Offset)> members, CancellationToken token)
+        => _writer.Import(input, checksum, members, token);
 
     internal void Prepare(CancellationToken token)
     {

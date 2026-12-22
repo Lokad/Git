@@ -9,6 +9,28 @@ public sealed class CloneTests : IDisposable
     public void Dispose() => _root.DeleteFixture();
 
     [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public void CopiesOnlyCompleteSelectedPacks(bool sha256, bool extra)
+    {
+        using var source = new ReaderFixture(sha256, false);
+        string objects = Path.Combine(source.DirectoryPath, "objects");
+        foreach (var dir in Directory.GetDirectories(objects))
+            if (Path.GetFileName(dir).Length == 2) Directory.Delete(dir, recursive: true);
+        var rows = source.Objects.Reverse().ToList();
+        var unused = PackFixture.Blob("unreachable"u8.ToArray(), sha256);
+        if (extra) rows.Add(unused);
+        string file = PackFixture.Write(Path.Combine(objects, "pack"), sha256, rows);
+        var repo = Repository.Clone(source.DirectoryPath, Target, bare: true);
+        string installed = Assert.Single(Directory.GetFiles(Path.Combine(Target, "objects/pack"), "*.pack"));
+        Assert.Equal(!extra, File.ReadAllBytes(file).SequenceEqual(File.ReadAllBytes(installed)));
+        Assert.Throws<GitObjectNotFoundException>(() => repo.ReadObject(ObjectId.Parse(unused.Id)));
+        File.WriteAllText(file, "overwritten");
+        Assert.Equal(source.TipId, Repository.Open(Target).ReadCommit(ObjectId.Parse(source.TipId)).Id.ToString());
+    }
+
+    [Theory]
     [InlineData(true, false)]
     [InlineData(false, true)]
     [InlineData(true, true)]

@@ -116,7 +116,7 @@ internal sealed class WirePack(Repository repo, IncomingPack output, Cancellatio
         {
             // Each base is in this pack. Preserve its offsets and compressed
             // programs instead of writing a second copy as whole objects.
-            output.Import(input, header[7], checksum, _emitted.Select(e => (e.Key, e.Value.Offset)), token);
+            output.Import(input, checksum, _emitted.Select(e => (e.Key, e.Value.Offset)), token);
             return;
         }
         // A thin pack cannot stand alone. Store only received objects.

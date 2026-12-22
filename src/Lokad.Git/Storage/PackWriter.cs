@@ -69,7 +69,7 @@ internal sealed class PackWriter : IDisposable
         }
     }
 
-    internal void Import(Stream input, byte version, byte[] checksum, IEnumerable<(ObjectId Id, long Offset)> members, CancellationToken token)
+    internal void Import(Stream input, byte[] checksum, IEnumerable<(ObjectId Id, long Offset)> members, CancellationToken token)
     {
         foreach (var (id, offset) in members)
         {
@@ -79,7 +79,9 @@ internal sealed class PackWriter : IDisposable
         // Delta resolution order can differ from physical pack order.
         _members.Sort(static (a, b) => a.Offset.CompareTo(b.Offset));
         _expected = checksum;
-        _version = version;
+        // Both readers have validated the v2/v3 pack header.
+        input.Position = 7;
+        _version = (byte)input.ReadByte();
         long end = input.Length - checksum.Length;
         input.Position = 12;
         while (input.Position < end)

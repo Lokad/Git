@@ -173,6 +173,7 @@ public sealed partial class Repository
         {
             var shallow = repository._refs.ReadShallow(token);
             var selection = new FetchSelection(Refs, Tip, new() { Tags = GitFetchTags.None });
+            if (shallow.Count == 0 && TryCopyPack(repository, destination, selection.Wants.Values, token)) return;
             using var pack = new IncomingPack(destination);
             var visited = repository.VisitObjects(selection.Wants.Values, ObjectWalk.Reachable, obj => pack.Add(obj, token),
                 token, shallow);
@@ -187,6 +188,43 @@ public sealed partial class Repository
                 file.Content.Write(System.Text.Encoding.ASCII.GetBytes(item + "\n"));
             }
             file.Commit(overwrite: false);
+        }
+
+        // A fresh mirror commonly has a single self-contained pack. Build
+        // a new index and verify the selected graph in the private copy.
+        // Fall back to selective encoding if the pack contains extra objects.
+        private static bool TryCopyPack(Repository source, Repository destination, IEnumerable<ObjectId> roots,
+            CancellationToken token)
+        {
+            string objects = Path.Combine(source.CommonDirectory, "objects");
+            string directory = Path.Combine(objects, "pack");
+            if (!Directory.Exists(directory) ||
+                Directory.EnumerateDirectories(objects).Any(d => Path.GetFileName(d).Length == 2)) return false;
+            EnsureRegular(directory);
+            var paths = Directory.EnumerateFiles(directory, "pack-*.idx").Take(2).ToArray();
+            if (paths.Length != 1) return false;
+            string path = paths[0];
+            string data = Path.ChangeExtension(path, ".pack");
+            EnsureRegular(path);
+            EnsureRegular(data);
+            using var file = RepositoryFile.OpenRead(path);
+            var index = new PackIndex(file, source.Format, PackStore.CacheLimit, token);
+            string name = Path.GetFileName(path);
+            if (index.Count == 0 || !index.MatchesName(name)) return false;
+            using var input = new FileStream(RepositoryFile.OpenRead(data), FileAccess.Read);
+            index.ValidatePack(input);
+            using var copy = new IncomingPack(destination);
+            copy.Import(input, Convert.FromHexString(name[5..^4]),
+                index.Find("", token).Select((id, i) => (id, index.Offset(i))), token);
+            copy.Prepare(token);
+            using (var cursor = new PackStore.Cursor(copy.VerifiedStore!))
+            {
+                GitObject? Find(ObjectId id) => cursor.TryReadActiveOrCached(id, token) ?? cursor.TryRead(id, token);
+                var visited = destination.VisitObjects(roots, ObjectWalk.Reachable, null, token, quarantine: Find);
+                if (visited.Count != copy.Count) return false;
+            }
+            copy.Publish(token);
+            return true;
         }
     }
 }
