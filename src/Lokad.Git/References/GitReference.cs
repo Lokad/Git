@@ -1,15 +1,31 @@
 namespace Lokad.Git;
 
 /// <summary>A resolved reference at the time of a lookup.</summary>
-/// <param name="Name">Full reference name, or HEAD.</param>
-/// <param name="Id">Direct object ID after following symbolic references, or null for a dangling symbolic reference such as unborn HEAD.</param>
-/// <param name="SymbolicTarget">First symbolic target name, if any.</param>
-/// <param name="PeeledId">Peeled ID recorded in reference storage, when present.</param>
-public sealed record GitReference(string Name, ObjectId? Id, string? SymbolicTarget = null, ObjectId? PeeledId = null)
+public sealed record GitReference
 {
+    internal GitReference(string name, ObjectId? id, string? symbolicTarget = null, ObjectId? peeledId = null)
+    {
+        if (symbolicTarget == null && id == null) throw new InvalidDataException("Missing direct reference ID.");
+        Name = name;
+        Id = id;
+        SymbolicTarget = symbolicTarget;
+        PeeledId = peeledId;
+    }
+
+    /// <summary>Full reference name, or HEAD.</summary>
+    public string Name { get; }
+
+    /// <summary>Resolved object ID, or null for a dangling symbolic reference such as unborn HEAD.</summary>
+    public ObjectId? Id { get; }
+
+    /// <summary>First symbolic target name, if any.</summary>
+    public string? SymbolicTarget { get; }
+
+    /// <summary>Peeled ID recorded in reference storage, when present.</summary>
+    public ObjectId? PeeledId { get; }
+
     /// <summary>The stored value for use as a conditional update's expected value.</summary>
-    public GitReferenceValue Value => SymbolicTarget is { } target ? new(target) :
-        new(Id ?? throw new InvalidOperationException("Missing direct ID."));
+    public GitReferenceValue Value => SymbolicTarget is { } target ? new(target) : new(Id!.Value);
 }
 
 internal readonly record struct RefName(string Value)

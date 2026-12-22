@@ -561,7 +561,7 @@ public sealed class PackedLookupTests
         var verified = Repository.Open(fixture.DirectoryPath, new RepositoryOptions { FullVerification = true });
         var light = new GitReference("refs/tags/light", ObjectId.Parse(fixture.FirstCommitId));
         var version = new GitReference("refs/tags/v1", ObjectId.Parse(fixture.TagId),
-            PeeledId: ObjectId.Parse(fixture.TaggedCommitId));
+            peeledId: ObjectId.Parse(fixture.TaggedCommitId));
         var tip = ObjectId.Parse(fixture.TipId);
         string left = qualified ? light.Name : "light";
         string right = qualified ? version.Name : "v1";
@@ -597,7 +597,7 @@ public sealed class PackedLookupTests
         using var fixture = new ReaderFixture(false, true);
         var repo = Repository.Open(fixture.DirectoryPath);
         var commit = ObjectId.Parse(fixture.TaggedCommitId);
-        var tag = new GitReference("refs/tags/v1", ObjectId.Parse(fixture.TagId), PeeledId: commit);
+        var tag = new GitReference("refs/tags/v1", ObjectId.Parse(fixture.TagId), peeledId: commit);
         var first = ObjectId.Parse(fixture.FirstCommitId);
         Assert.Equal(tag, repo.FindReference("v1"));
 

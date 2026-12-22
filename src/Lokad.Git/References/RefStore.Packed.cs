@@ -64,7 +64,7 @@ internal sealed partial class RefStore
                     peeled = ObjectId.FromHeader(record.Slice(length + 1, width), format);
                     length += record[length..].IndexOf((byte)'\n') + 1;
                 }
-                return new GitReference(name, id, PeeledId: peeled);
+                return new GitReference(name, id, peeledId: peeled);
             }
 
             internal Dictionary<string, GitReference> Materialize(CancellationToken token)
@@ -390,7 +390,7 @@ internal sealed partial class RefStore
                 {
                     if (previous is null)
                         throw new InvalidDataException("Unexpected peeled reference.");
-                    result[previous.Name] = previous with { PeeledId = ParseId(line[1..], format) };
+                    result[previous.Name] = new(previous.Name, previous.Id, peeledId: ParseId(line[1..], format));
                     previous = null;
                     continue;
                 }
@@ -448,7 +448,7 @@ internal sealed partial class RefStore
                 if (prior.GetValueOrDefault(key) is not { } reference) return null;
                 // Other operations may still be enumerating the prior dictionary.
                 updated ??= new Dictionary<string, GitReference>(prior.References!, StringComparer.Ordinal);
-                updated[reference.Name] = reference with { Id = new ObjectId(digest[..count]) };
+                updated[reference.Name] = new(reference.Name, new ObjectId(digest[..count]), peeledId: reference.PeeledId);
                 offset = space;
             }
             return updated;
