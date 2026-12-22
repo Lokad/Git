@@ -40,6 +40,7 @@ public sealed partial class Repository
         var repo = LocalReceiver(url);
         var refs = repo.EnumerateReferences(token).ToDictionary(r => r.Name, StringComparer.Ordinal);
         var advertised = refs.Values.Where(r => r.Id != null).ToDictionary(r => r.Name, r => r.Id!.Value, StringComparer.Ordinal);
+        HashSet<string>? active = null;
         var batch = new PushBatch(this, updates, advertised, token, Policy);
         var commands = batch.Commands(atomic);
         if (commands.Length == 0) return batch.Result();
@@ -63,9 +64,7 @@ public sealed partial class Repository
             if (refs.GetValueOrDefault(name)?.SymbolicTarget != null) return "Symbolic destination.";
             if (update.Target == null && Denied("denydeletes")) return "Deletion denied.";
             if (!name.StartsWith(HeadsPrefix, StringComparison.Ordinal)) return null;
-            if (!repo.IsBare && repo.FindReference("HEAD")?.SymbolicTarget == name) return "Branch is checked out.";
-            try { repo.CheckOtherWorktrees(name, token); }
-            catch (InvalidOperationException) { return "Branch is checked out."; }
+            if ((active ??= repo.CheckedOutBranches(token)).Contains(name)) return "Branch is checked out.";
             if (old.HasValue && update.Target.HasValue && Denied("denynonfastforwards") &&
                 !PushBatch.FastForward(this, old.Value, update.Target.Value, token))
                 return "Non-fast-forward denied.";
@@ -84,13 +83,12 @@ public sealed partial class Repository
                 transaction.Reserve(config);
                 if (!repo.Configuration.SequenceEqual(repo._layout.PreviewConfig(config).Configuration))
                     throw new GitReferenceConflictException("config");
-                if (!repo.IsBare)
-                {
-                    var head = repo.RequireHead(token);
-                    if (group.Any(r => r.Name == head.SymbolicTarget)) throw new GitReferenceConflictException("HEAD");
-                    changes.Add(new("HEAD", head.Value, head.Value));
-                }
                 repo._refs.StageUpdates(transaction, repo, changes, actor, "push", token, ObjectWalk.Reachable);
+                if (repo.UpdatesCheckedOutBranch(changes, token))
+                {
+                    foreach (var result in group) batch.Reject(result.Name, "Branch is checked out.");
+                    return;
+                }
                 transaction.Publish(token);
                 foreach (var result in group) batch.Accept(result.Name);
             }

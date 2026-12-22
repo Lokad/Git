@@ -146,25 +146,41 @@ public sealed partial class Repository
 
     private void CheckOtherWorktrees(string branch, CancellationToken token)
     {
-        if (GitDirectory != CommonDirectory) Check(CommonDirectory);
+        if (OtherWorktreeBranches(token).Contains(branch))
+            throw new InvalidOperationException("The selected branch is checked out in another working tree.");
+    }
+
+    private HashSet<string> CheckedOutBranches(CancellationToken token)
+    {
+        var branches = OtherWorktreeBranches(token).ToHashSet(StringComparer.Ordinal);
+        if (!IsBare && RequireHead(token).SymbolicTarget is { } current) branches.Add(current);
+        return branches;
+    }
+
+    // StageUpdates holds the branch locks (or reftable writer lock) until
+    // publication. A checkout can have completed since transfer planning.
+    private bool UpdatesCheckedOutBranch(IEnumerable<GitReferenceUpdate> changes, CancellationToken token)
+    {
+        HashSet<string>? active = null;
+        return changes.Any(c => c.Name.StartsWith(HeadsPrefix, StringComparison.Ordinal) &&
+            (active ??= CheckedOutBranches(token)).Contains(c.Name));
+    }
+
+    private IEnumerable<string> OtherWorktreeBranches(CancellationToken token)
+    {
+        if (GitDirectory != CommonDirectory && Branch(CommonDirectory) is { } main) yield return main;
         string linked = Path.Combine(CommonDirectory, "worktrees");
         if (Directory.Exists(linked))
             foreach (string dir in Directory.EnumerateDirectories(linked))
-                if (dir != GitDirectory) Check(dir);
+                if (dir != GitDirectory && Branch(dir) is { } branch) yield return branch;
 
-        void Check(string dir)
+        string? Branch(string dir)
         {
             token.ThrowIfCancellationRequested();
-            string? target;
             if (ReferenceStorage == GitReferenceStorage.Reftable)
-                target = new ReftableStack(dir, Format).References(token).GetValueOrDefault("HEAD")?.SymbolicTarget;
-            else
-            {
-                string? head = MetadataFile.Read(Path.Combine(dir, "HEAD"), 8192);
-                target = head?.StartsWith("ref:", StringComparison.Ordinal) == true ? head[4..].Trim() : null;
-            }
-            if (target == branch)
-                throw new InvalidOperationException("The selected branch is checked out in another working tree.");
+                return new ReftableStack(dir, Format).References(token).GetValueOrDefault("HEAD")?.SymbolicTarget;
+            string? head = MetadataFile.Read(Path.Combine(dir, "HEAD"), 8192);
+            return head?.StartsWith("ref:", StringComparison.Ordinal) == true ? head[4..].Trim() : null;
         }
     }
 }

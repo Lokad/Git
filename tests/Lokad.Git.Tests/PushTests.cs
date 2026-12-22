@@ -134,4 +134,28 @@ public sealed class PushTests : IDisposable
         await GitCli.RunAsync(remote.GitDirectory, "fsck", "--strict");
         await GitCli.RunAsync(At("fresh"), "fsck", "--strict");
     }
+
+    [GitTheory]
+    [InlineData(GitReferenceStorage.Files)]
+    [InlineData(GitReferenceStorage.Reftable)]
+    public async Task LinkedCheckoutDuringPushRejectsAtomicBatch(GitReferenceStorage storage)
+    {
+        var remote = Repository.Init(At("receiver"), new() { ReferenceStorage = storage });
+        var first = Commit(remote, [], ("x", "base"));
+        remote.HardReset(first, Actor);
+        var sender = Repository.Clone(At("receiver"), At("sender"), bare: true);
+        var next = Commit(sender, [first], ("x", "next"));
+        remote.CreateBranch("topic", first, Actor);
+        await GitCli.RunAsync(At("receiver"), "worktree", "add", "--quiet", "--detach", At("linked"));
+        var linked = Repository.Open(At("linked"));
+
+        var result = sender.PushLocal(At("receiver"), [new("refs/heads/topic", next), new(Tag, next)],
+            Actor, true, default, afterPack: () => linked.Checkout("topic", Actor));
+
+        Assert.All(result.Updates, update => Assert.Equal(GitPushStatus.Rejected, update.Status));
+        Assert.Null(remote.FindReference(Tag));
+        Assert.Equal(first, linked.Resolve("HEAD"));
+        Assert.Equal("base", File.ReadAllText(At("linked/x")));
+        Assert.Empty(linked.Status());
+    }
 }

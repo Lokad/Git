@@ -106,6 +106,8 @@ public sealed partial class Repository
             StageBoundaries(transaction, Path.Combine(CommonDirectory, "shallow"), next, token);
         var primary = StageFetchHead(transaction, selection, options.WriteFetchHead, head, token);
         _refs.StageUpdates(transaction, this, changes, committer, "fetch", token, ObjectWalk.Reachable, next);
+        if (UpdatesCheckedOutBranch(changes, token))
+            throw new GitFetchRejectedException("Cannot fetch into a checked-out branch.");
         transaction.Publish(token);
         return new(changes.AsReadOnly(), primary, objects, bytes);
     }
@@ -120,7 +122,6 @@ public sealed partial class Repository
             var old = local.GetValueOrDefault(name);
             if (old?.SymbolicTarget != null) throw new GitFetchRejectedException("Cannot fetch into a symbolic ref.");
             if (old?.Id == target.Id) continue;
-            CheckDestination(name);
             if (!target.Forced && old?.Id is { } previous)
             {
                 if (name.StartsWith("refs/tags/", StringComparison.Ordinal))
@@ -139,18 +140,11 @@ public sealed partial class Repository
         {
             token.ThrowIfCancellationRequested();
             if (old.SymbolicTarget != null || new RefName(name).IsPrivate || !selection.Stale(name)) continue;
-            CheckDestination(name);
             changes.Add(new(name, old.Value, null));
         }
+        if (UpdatesCheckedOutBranch(changes, token))
+            throw new GitFetchRejectedException("Cannot fetch into a checked-out branch.");
         return changes;
-
-        void CheckDestination(string name)
-        {
-            if (!name.StartsWith("refs/heads/", StringComparison.Ordinal)) return;
-            if (!IsBare && FindReference("HEAD", token)?.SymbolicTarget == name)
-                throw new GitFetchRejectedException("Cannot fetch into a checked-out branch.");
-            CheckOtherWorktrees(name, token);
-        }
     }
 
     private ObjectId? StageFetchHead(MetadataTransaction transaction, FetchSelection selection, bool write,

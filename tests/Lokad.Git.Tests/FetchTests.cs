@@ -187,4 +187,32 @@ public sealed class FetchTests : IDisposable
             Assert.Equal(expected, actual);
         }
     }
+
+    [Theory]
+    [InlineData(GitReferenceStorage.Files, false)]
+    [InlineData(GitReferenceStorage.Files, true)]
+    [InlineData(GitReferenceStorage.Reftable, false)]
+    [InlineData(GitReferenceStorage.Reftable, true)]
+    public void CheckoutDuringTransferBlocksBranchUpdateOrPrune(GitReferenceStorage storage, bool prune)
+    {
+        var repo = Repository.Init(Target, new() { ReferenceStorage = storage });
+        var first = Commit(repo, [], ("x", "base"));
+        repo.HardReset(first, Ada);
+        var source = Repository.Clone(Target, Path.Combine(_root.FullName, "source"), bare: true);
+        var next = Commit(source, [first], ("x", "next"));
+        source.CreateBranch("extra", next, Ada);
+        if (!prune) source.CreateBranch("topic", next, Ada);
+        repo.CreateBranch("topic", first, Ada);
+        repo.AddRemote("source", source.GitDirectory);
+        var options = new GitFetchOptions { RefSpecs = ["+refs/heads/*:refs/heads/*"], Prune = prune };
+
+        Assert.Throws<GitFetchRejectedException>(() => repo.FetchLocal(repo.FindRemote("source")!, Ada, options,
+            default, afterPack: () => Repository.Open(Target).Checkout("topic", Ada)));
+
+        Assert.Equal(first, repo.Resolve("topic"));
+        Assert.Null(repo.FindReference("refs/heads/extra"));
+        Assert.False(File.Exists(At(".git/FETCH_HEAD")));
+        Assert.Equal("base", File.ReadAllText(At("x")));
+        Assert.Empty(repo.Status());
+    }
 }
