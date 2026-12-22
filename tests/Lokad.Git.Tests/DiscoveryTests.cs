@@ -59,6 +59,24 @@ public sealed class DiscoveryTests : IDisposable
     }
 
     [Fact]
+    public void WorktreeOperationsRejectRedirectedOrMissingGitfiles()
+    {
+        CreateStore("store", false);
+        CreateStore("other", false);
+        string file = Path.Combine(Directory.CreateDirectory(Path.Combine(_root, "checkout")).FullName, ".git");
+        File.WriteAllText(file, "gitdir: ../store\n");
+        var repo = Repository.Open(Path.GetDirectoryName(file)!);
+        Assert.Empty(repo.Status());
+        File.WriteAllText(file, "gitdir: ../other\n");
+        Assert.Throws<NotSupportedException>(() => repo.Status());
+        File.Delete(file);
+        Assert.Throws<NotSupportedException>(() => repo.Status());
+        if (OperatingSystem.IsWindows()) return;
+        Directory.CreateSymbolicLink(file, "../store");
+        Assert.Throws<NotSupportedException>(() => repo.Status());
+    }
+
+    [Fact]
     public void LinkedCheckoutKeepsItsOwnHeadAndPrivateRefsButUsesCommonObjectsAndShallowFile()
     {
         const string tip = "1234567890123456789012345678901234567890";

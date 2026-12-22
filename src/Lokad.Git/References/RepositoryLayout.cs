@@ -51,12 +51,11 @@ internal sealed class RepositoryLayout
         throw new DirectoryNotFoundException("No Git repository found.");
     }
 
-    private static RepositoryLayout FromGitFile(string file, RepositoryOptions? options)
-    {
-        var directory = MetadataFile.ReadPath(file, "gitdir: ")
-            ?? throw new InvalidDataException("Missing gitfile.");
-        return new RepositoryLayout(directory, Path.GetDirectoryName(file), options);
-    }
+    private static RepositoryLayout FromGitFile(string file, RepositoryOptions? options) =>
+        new(ReadGitFile(file), Path.GetDirectoryName(file), options);
+
+    internal static string ReadGitFile(string file) =>
+        MetadataFile.ReadPath(file, "gitdir: ") ?? throw new InvalidDataException("Missing gitfile.");
 
     internal RepositoryLayout PreviewConfig(string stagedConfig)
     {

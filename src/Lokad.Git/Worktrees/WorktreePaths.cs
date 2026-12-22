@@ -20,9 +20,10 @@ internal sealed class WorktreePaths
         if (!Directory.Exists(Root) || new DirectoryInfo(Root).Attributes.HasFlag(FileAttributes.ReparsePoint))
             throw new NotSupportedException("A regular working directory is required.");
         var metadata = Path.Combine(Root, ".git");
-        if (!File.Exists(metadata) && !Directory.Exists(metadata) || new FileInfo(metadata).LinkTarget != null ||
-            !string.Equals(Repository.Open(Root).GitDirectory, repo.GitDirectory,
-                OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
+        var attributes = new FileInfo(metadata).Attributes;
+        if (attributes == (FileAttributes)(-1) || (attributes & FileAttributes.ReparsePoint) != 0 ||
+            !string.Equals((attributes & FileAttributes.Directory) != 0 ? metadata : RepositoryLayout.ReadGitFile(metadata),
+                repo.GitDirectory, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
             throw new NotSupportedException("The working directory must belong to this repository.");
         GitConfigEntry? Core(string key) =>
             repo.Configuration.LastOrDefault(e => e.Section == "core" && e.Subsection == null && e.Name == key);
