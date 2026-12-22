@@ -4,15 +4,18 @@ using System.Text;
 
 namespace Lokad.Git;
 
+internal enum PacketKind { Flush, Delimiter, ResponseEnd, Data }
+
 // Packet lengths include the four ASCII hex digits. Control packets have
 // their own lengths. An empty data packet (0004) is distinct from a flush.
 internal sealed class GitPackets(Stream input, bool receivePack = false)
 {
     internal const int Limit = 65520;
     private readonly byte[] _buffer = new byte[Limit];
+    internal int WireLength { get; private set; }
     internal ReadOnlyMemory<byte> Data { get; private set; }
 
-    internal async ValueTask<int> ReadAsync(CancellationToken token)
+    internal async ValueTask<PacketKind> ReadAsync(CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         await input.ReadExactlyAsync(_buffer.AsMemory(0, 4), token).ConfigureAwait(false);
@@ -20,10 +23,17 @@ internal sealed class GitPackets(Stream input, bool receivePack = false)
             used != 4 || length == 3 || length > Limit) throw new InvalidDataException("Invalid Git packet length.");
         var payload = _buffer.AsMemory(0, Math.Max(0, length - 4));
         if (!payload.IsEmpty) await input.ReadExactlyAsync(payload, token).ConfigureAwait(false);
+        WireLength = length;
         Data = payload;
         if (payload.Span.StartsWith("ERR "u8) && !receivePack)
             throw new GitFetchRejectedException("The remote refused the Git request.");
-        return length;
+        return length switch
+        {
+            0 => PacketKind.Flush,
+            1 => PacketKind.Delimiter,
+            2 => PacketKind.ResponseEnd,
+            _ => PacketKind.Data
+        };
     }
 
     internal string Text => MetadataFile.Decode(Data.Span).TrimEnd('\n');

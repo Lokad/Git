@@ -12,17 +12,17 @@ internal sealed class UploadPack(IGitConnection connection)
     {
         var stream = await connection.ExchangeAsync(default, token).ConfigureAwait(false);
         var packets = new GitPackets(stream);
-        int n = await packets.ReadAsync(token).ConfigureAwait(false);
-        if (n >= 4 && packets.Text == "# service=git-upload-pack")
+        var kind = await packets.ReadAsync(token).ConfigureAwait(false);
+        if (kind == PacketKind.Data && packets.Text == "# service=git-upload-pack")
         {
-            if (await packets.ReadAsync(token).ConfigureAwait(false) != 0) throw Malformed();
-            n = await packets.ReadAsync(token).ConfigureAwait(false);
+            if (await packets.ReadAsync(token).ConfigureAwait(false) != PacketKind.Flush) throw Malformed();
+            kind = await packets.ReadAsync(token).ConfigureAwait(false);
         }
-        if (n < 4 || packets.Text != "version 2")
+        if (kind != PacketKind.Data || packets.Text != "version 2")
             throw new NotSupportedException("The remote did not advertise Git protocol version 2.");
-        while ((n = await packets.ReadAsync(token).ConfigureAwait(false)) != 0)
+        while (await packets.ReadAsync(token).ConfigureAwait(false) != PacketKind.Flush)
         {
-            if (n < 5 || _capabilities.Count >= 128) throw Malformed();
+            if (packets.Data.IsEmpty || _capabilities.Count >= 128) throw Malformed();
             string[] pair = packets.Text.Split('=', 2);
             if (!_capabilities.TryAdd(pair[0], pair.Length == 1 ? "" : pair[1])) throw Malformed();
         }
@@ -46,9 +46,9 @@ internal sealed class UploadPack(IGitConnection connection)
         ObjectId? head = null;
         string? headTarget = null;
         int budget = 32 << 20;
-        while ((n = await packets.ReadAsync(token).ConfigureAwait(false)) != 0)
+        while (await packets.ReadAsync(token).ConfigureAwait(false) != PacketKind.Flush)
         {
-            if (n < 5 || (budget -= n) < 0) throw Malformed();
+            if (packets.Data.IsEmpty || (budget -= packets.WireLength) < 0) throw Malformed();
             string[] fields = packets.Text.Split(' ');
             if (fields.Length < 2) throw Malformed();
             string name = fields[1];
@@ -108,14 +108,14 @@ internal sealed class UploadPack(IGitConnection connection)
         int budget = 32 << 20;
         while (true)
         {
-            int length = await packets.ReadAsync(token).ConfigureAwait(false);
-            if (length < 5 || (budget -= length) < 0) throw Malformed();
+            await packets.ReadAsync(token).ConfigureAwait(false);
+            if (packets.Data.IsEmpty || (budget -= packets.WireLength) < 0) throw Malformed();
             string header = packets.Text;
             if (header == "packfile") break;
             if (header is not ("shallow-info" or "acknowledgments")) throw Malformed();
-            while ((length = await packets.ReadAsync(token).ConfigureAwait(false)) != 1)
+            while (await packets.ReadAsync(token).ConfigureAwait(false) != PacketKind.Delimiter)
             {
-                if (length < 5 || (budget -= length) < 0) throw Malformed();
+                if (packets.Data.IsEmpty || (budget -= packets.WireLength) < 0) throw Malformed();
                 string line = packets.Text;
                 if (header == "acknowledgments")
                 {
@@ -135,9 +135,8 @@ internal sealed class UploadPack(IGitConnection connection)
         long bytes = 0;
         while (true)
         {
-            int length = await packets.ReadAsync(token).ConfigureAwait(false);
-            if (length == 0) break;
-            if (length < 5) throw Malformed();
+            if (await packets.ReadAsync(token).ConfigureAwait(false) == PacketKind.Flush) break;
+            if (packets.Data.IsEmpty) throw Malformed();
             var data = packets.Data;
             switch (data.Span[0])
             {

@@ -12,19 +12,19 @@ internal sealed class ReceivePack(IGitConnection connection, GitObjectFormat for
     {
         var stream = await connection.ExchangeAsync(default, token).ConfigureAwait(false);
         var packets = new GitPackets(stream, receivePack: true);
-        int n = await packets.ReadAsync(token).ConfigureAwait(false);
-        if (n >= 4 && packets.Data.Span.StartsWith("# service="u8))
+        var kind = await packets.ReadAsync(token).ConfigureAwait(false);
+        if (kind == PacketKind.Data && packets.Data.Span.StartsWith("# service="u8))
         {
             if (packets.Text != "# service=git-receive-pack" ||
-                await packets.ReadAsync(token).ConfigureAwait(false) != 0) throw Malformed();
-            n = await packets.ReadAsync(token).ConfigureAwait(false);
+                await packets.ReadAsync(token).ConfigureAwait(false) != PacketKind.Flush) throw Malformed();
+            kind = await packets.ReadAsync(token).ConfigureAwait(false);
         }
         var result = new Dictionary<string, ObjectId>(StringComparer.Ordinal);
         int budget = 32 << 20;
         bool first = true;
-        while (n != 0)
+        while (kind != PacketKind.Flush)
         {
-            if (n < 5 || (budget -= n) < 0) throw Malformed();
+            if (packets.Data.IsEmpty || (budget -= packets.WireLength) < 0) throw Malformed();
             var data = packets.Data.Span;
             if (data.StartsWith("shallow "u8)) throw new NotSupportedException("Pushing to shallow remotes is unsupported.");
             if (first)
@@ -50,7 +50,7 @@ internal sealed class ReceivePack(IGitConnection connection, GitObjectFormat for
             }
             else if (name != ".have" && (!name.StartsWith("refs/", StringComparison.Ordinal) ||
                 !RefName.IsValid(name) || !result.TryAdd(name, id))) throw Malformed();
-            n = await packets.ReadAsync(token).ConfigureAwait(false);
+            kind = await packets.ReadAsync(token).ConfigureAwait(false);
         }
         if (first) throw Malformed();
         return result;
@@ -96,12 +96,12 @@ internal sealed class ReceivePack(IGitConnection connection, GitObjectFormat for
     {
         var input = await connection.SendAsync(request, token).ConfigureAwait(false);
         var packets = new GitPackets(input, receivePack: true);
-        if (await packets.ReadAsync(token).ConfigureAwait(false) < 5 ||
+        if (await packets.ReadAsync(token).ConfigureAwait(false) != PacketKind.Data ||
             !packets.Data.Span.StartsWith("unpack "u8)) throw Malformed();
         bool unpacked = packets.Text == "unpack ok";
         var missing = commands.Select(c => c.Name).ToHashSet(StringComparer.Ordinal);
         var reports = new List<(string Name, string? Reason)>();
-        while (await packets.ReadAsync(token).ConfigureAwait(false) != 0)
+        while (await packets.ReadAsync(token).ConfigureAwait(false) != PacketKind.Flush)
         {
             string line = packets.Text;
             if (line.Length < 4 || !(line.StartsWith("ok ", StringComparison.Ordinal) ||

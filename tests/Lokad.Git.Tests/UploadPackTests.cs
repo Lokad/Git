@@ -62,7 +62,14 @@ public sealed class UploadPackTests
     {
         using var stream = new ShortStream("00000001000200040007abc"u8.ToArray());
         var packets = new GitPackets(stream);
-        foreach (int length in new[] { 0, 1, 2, 4, 7 }) Assert.Equal(length, await packets.ReadAsync(default));
+        Assert.Equal(PacketKind.Flush, await packets.ReadAsync(default));
+        Assert.Equal(PacketKind.Delimiter, await packets.ReadAsync(default));
+        Assert.Equal(PacketKind.ResponseEnd, await packets.ReadAsync(default));
+        Assert.Equal(PacketKind.Data, await packets.ReadAsync(default));
+        Assert.True(packets.Data.IsEmpty);
+        Assert.Equal(4, packets.WireLength);
+        Assert.Equal(PacketKind.Data, await packets.ReadAsync(default));
+        Assert.Equal(7, packets.WireLength);
         Assert.Equal("abc", packets.Text);
         await Assert.ThrowsAsync<EndOfStreamException>(() => packets.ReadAsync(default).AsTask());
         await Assert.ThrowsAsync<OperationCanceledException>(() => packets.ReadAsync(new(true)).AsTask());
