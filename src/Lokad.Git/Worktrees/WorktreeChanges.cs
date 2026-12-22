@@ -52,9 +52,10 @@ internal sealed class WorktreeChanges(Repository repo, WorktreePaths paths, Canc
     internal void PrepareFiles(Dictionary<string, GitTreeEntry> staged,
         Dictionary<string, GitTreeEntry> next, bool hard, string? only = null)
     {
+        using var cursor = repo.OpenCursor();
         var oldAttributes = hard ? null : new WorktreeAttributes(repo, paths, staged, token);
-        var old = oldAttributes == null ? null : new WorktreeWriter(repo, paths, oldAttributes);
-        var writer = new WorktreeWriter(repo, paths, new WorktreeAttributes(repo, paths, next, token));
+        var old = oldAttributes == null ? null : new WorktreeWriter(repo, paths, oldAttributes, cursor);
+        var writer = new WorktreeWriter(repo, paths, new WorktreeAttributes(repo, paths, next, token), cursor);
         foreach (var (name, entry) in staged)
         {
             token.ThrowIfCancellationRequested();

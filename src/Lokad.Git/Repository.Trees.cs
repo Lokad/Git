@@ -133,18 +133,25 @@ public sealed partial class Repository
         }
 
         using var cursor = new PackStore.Cursor(_packs);
-        var obj = ReadObject(id, cancellationToken, cursor);
-        if (obj.Kind != GitObjectKind.Blob)
-        {
-            obj.Dispose();
-            throw new InvalidOperationException("The requested object is not a blob.");
-        }
-
+        var obj = ReadBlob(id, cancellationToken, cursor);
         // Bound each copy below the large object heap threshold. Never share
         // cached bytes with a caller, even through a stream's backing buffer.
         if (obj.Length <= 64 * 1024 && obj.Content is MemoryStream memory)
             _blobs.Remember(id, memory.ToArray(), (int)obj.Length + 128);
         return obj.Content;
+    }
+
+    internal PackStore.Cursor OpenCursor() => new(_packs);
+
+    internal GitObject ReadBlob(ObjectId id, CancellationToken token, PackStore.Cursor cursor)
+    {
+        var obj = ReadObject(id, token, cursor);
+        if (obj.Kind != GitObjectKind.Blob)
+        {
+            obj.Dispose();
+            throw new InvalidOperationException("The requested object is not a blob.");
+        }
+        return obj;
     }
 
     /// <summary>Opens a file or raw symbolic link target by commit. The caller must dispose the stream.</summary>

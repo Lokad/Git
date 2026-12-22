@@ -1,6 +1,7 @@
 namespace Lokad.Git;
 
-internal sealed class WorktreeWriter(Repository repo, WorktreePaths paths, WorktreeAttributes attributes)
+internal sealed class WorktreeWriter(Repository repo, WorktreePaths paths, WorktreeAttributes attributes,
+    PackStore.Cursor cursor)
 {
     // Only for a newly initialized directory still private to the clone.
     internal static void Populate(Repository repository, ObjectId tip, CancellationToken token)
@@ -8,7 +9,8 @@ internal sealed class WorktreeWriter(Repository repo, WorktreePaths paths, Workt
         var paths = new WorktreePaths(repository);
         var entries = paths.Validate(repository.EnumerateFiles(tip, token), token);
         var attributes = new WorktreeAttributes(repository, paths, entries, token);
-        var writer = new WorktreeWriter(repository, paths, attributes);
+        using var cursor = repository.OpenCursor();
+        var writer = new WorktreeWriter(repository, paths, attributes, cursor);
         using var index = new GitLockFile(Path.Combine(repository.GitDirectory, "index"));
         WorktreeIndex.Write(index.Content, repository.Format, entries.Values.Select(x => new GitIndexEntry(x)).ToArray(),
             token, repository.InitialIndexVersion());
@@ -31,7 +33,8 @@ internal sealed class WorktreeWriter(Repository repo, WorktreePaths paths, Workt
             return;
         }
 
-        using var stream = repo.OpenBlob(entry.Id, token);
+        using var blob = repo.ReadBlob(entry.Id, token, cursor);
+        var stream = blob.Content;
         if (entry.Mode == GitFileMode.SymbolicLink && paths.Symlinks)
         {
             File.CreateSymbolicLink(destination, WorktreePaths.LinkTarget(stream, name));
@@ -49,7 +52,8 @@ internal sealed class WorktreeWriter(Repository repo, WorktreePaths paths, Workt
     {
         string path = paths.Full(name);
         if (entry.Mode == GitFileMode.GitLink) return kind == DiskKind.Directory;
-        using var stream = repo.OpenBlob(entry.Id, token);
+        using var blob = repo.ReadBlob(entry.Id, token, cursor);
+        var stream = blob.Content;
         if (entry.Mode == GitFileMode.SymbolicLink && paths.Symlinks)
             return kind == DiskKind.Link && new FileInfo(path).LinkTarget == WorktreePaths.LinkTarget(stream, name);
         if (kind != DiskKind.File) return false;
