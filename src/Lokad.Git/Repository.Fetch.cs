@@ -55,7 +55,7 @@ public sealed partial class Repository
 
         selection.FindTags(local, (_, id) => source.Peel(id, null, cancellationToken), cancellationToken);
         using var stored = new PackStore.Cursor(_packs);
-        bool Present(ObjectId id) => stored.Contains(id, cancellationToken) || _loose.Contains(id);
+        bool Present(ObjectId id) => stored.Contains(id, cancellationToken, _loose);
         bool incremental = !_layout.FullVerification && previous.Count == 0 && boundaries.Count == 0 &&
             selection.CanStopAtExisting(Present);
         if (incremental && selection.PendingTags.Count == 0 && selection.Wants.Values.All(Present))

@@ -46,7 +46,10 @@ public sealed partial class Repository
         if (commands.Length == 0) return batch.Result();
         var roots = commands.Select(c => c.Target).OfType<ObjectId>();
         using var pack = new IncomingPack(repo);
-        repo.CopyMissing(this, roots, new HashSet<ObjectId>(), pack, token);
+        using var stored = new PackStore.Cursor(repo._packs);
+        bool Present(ObjectId id) => stored.Contains(id, token, repo._loose);
+        bool incremental = !_layout.FullVerification && repo._refs.ReadShallow(token).Count == 0;
+        repo.CopyMissing(this, roots, new HashSet<ObjectId>(), pack, token, present: incremental ? Present : null);
         pack.Prepare(token);
         pack.Publish(token);
         afterPack?.Invoke();
@@ -85,7 +88,8 @@ public sealed partial class Repository
                 transaction.Reserve(config);
                 if (!repo.Configuration.SequenceEqual(repo._layout.PreviewConfig(config).Configuration))
                     throw new GitReferenceConflictException("config");
-                repo._refs.StageUpdates(transaction, repo, changes, actor, "push", token, ObjectWalk.Reachable);
+                repo._refs.StageUpdates(transaction, repo, changes, actor, "push", token,
+                    incremental ? ObjectWalk.Targets : ObjectWalk.Reachable);
                 if (repo.UpdatesCheckedOutBranch(changes, token))
                 {
                     foreach (var result in group) batch.Reject(result.Name, "Branch is checked out.");

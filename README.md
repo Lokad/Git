@@ -293,6 +293,8 @@ foreach (var update in result.Updates)
 
 `Push` accepts local paths and file URLs through the configured remote.
 Choose `DestinationIndex` when `PushUrls` contains several entries.
+By default, local push stops at objects present on a non-shallow receiver.
+Use `FullVerification` to check shared history on both sides.
 Network pushes require status reports and, when requested, atomic support.
 The sender skips blobs named by the remote's advertised snapshots and
 walks older shared commits without reading their trees. `FullVerification`
@@ -461,7 +463,7 @@ multi-pack-index, keep markers, promisor metadata or cruft timestamps.
 | Write trees and scan working directories | Up to 512 nested directories below the root. Working trees require safe UTF-8 paths. Hooks never run. |
 | Update the index | Full indexes v2–4. Select `index.version` before the first write. The default is v2. Writes preserve the version. Clone and hard reset record file metadata. No split, sparse, extended or assume-unchanged entries. |
 | Handle signatures | Raw objects preserve signatures. Signing and signature verification are unsupported. Configured signing policies and required merge verification block the affected operations. |
-| Transfer objects | Local paths, file URLs, smart HTTPS and provider-backed SSH. Push sends whole objects. Local push requires complete source history. HTTPS and SSH pushes can stop at shared history, including a shared shallow boundary. Qualify authentication and push policies with your hosting service. |
+| Transfer objects | Local paths, file URLs, smart HTTPS and provider-backed SSH. Push sends whole objects. Push can stop at shared history. A shallow local receiver requires complete source history. Qualify authentication and push policies with your hosting service. |
 
 Missing revisions raise `KeyNotFoundException`. Missing objects raise
 `GitObjectNotFoundException`. Ambiguous names and prefixes raise

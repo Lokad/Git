@@ -27,6 +27,28 @@ public sealed class PushTests : IDisposable
         return (repo, remote, first, next, tag);
     }
 
+    [Fact]
+    public void LocalPushCanStopAtSharedHistoryButStillRequiresNewBlobs()
+    {
+        var (repo, remote, first, next, _) = Setup();
+        repo.Push("deploy", [new(Main, first)], Actor);
+        var shared = Assert.Single(repo.EnumerateFiles(first)).Id;
+        var added = Assert.Single(repo.EnumerateFiles(next)).Id;
+        string PathOf(ObjectId id) => At($"source/.git/objects/{id.ToString()[..2]}/{id.ToString()[2..]}");
+        GitPushResult Push(Repository sender) => sender.Push("deploy", [new(Main, next)], Actor);
+
+        File.Delete(PathOf(shared));
+        var strict = Repository.Open(At("source"), new() { FullVerification = true });
+        Assert.Equal(shared, Assert.Throws<GitObjectNotFoundException>(() => Push(strict)).Id);
+        File.Delete(PathOf(added));
+        Assert.Equal(added, Assert.Throws<GitObjectNotFoundException>(() => Push(repo)).Id);
+        Assert.Equal(first, remote.Resolve("main"));
+        Assert.Equal(added, repo.WriteObject(GitObjectKind.Blob, "two"u8));
+        Assert.Equal(3, Push(repo).PackedObjects);
+        Assert.Equal(next, remote.Resolve("main"));
+        Assert.Equal("one", remote.ReadText(first, new("test")));
+    }
+
     [Theory]
     [InlineData(GitObjectFormat.Sha1, false)]
     [InlineData(GitObjectFormat.Sha1, true)]
@@ -62,9 +84,10 @@ public sealed class PushTests : IDisposable
     }
 
     [Fact]
-    public void ReceiverRechecksExistingObjectsAfterPackPublication()
+    public void FullVerificationRechecksExistingObjectsAfterPackPublication()
     {
-        var (repo, remote, _, next, _) = Setup();
+        var (_, remote, _, next, _) = Setup();
+        var repo = Repository.Open(At("source"), new() { FullVerification = true });
         var id = remote.WriteObject(GitObjectKind.Blob, "one"u8).ToString();
         var error = Assert.Throws<GitObjectNotFoundException>(() =>
             repo.PushLocal(remote.GitDirectory, [new(Main, next)], Actor, true, default,

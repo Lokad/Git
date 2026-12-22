@@ -46,7 +46,7 @@ public sealed partial class Repository
         var next = new HashSet<ObjectId>(previous);
         selection.FindTags(local, (name, id) => refs.Peeled.GetValueOrDefault(name, id), token);
         using var storage = new PackStore.Cursor(_packs);
-        bool Present(ObjectId id) => storage.Contains(id, token) || _loose.Contains(id);
+        bool Present(ObjectId id) => storage.Contains(id, token, _loose);
         bool requestAll = options.ExactCommit.HasValue || options.Depth.HasValue ||
             options.Deepen.HasValue || options.Unshallow;
         var requested = selection.Wants.Values.Distinct().Where(id => requestAll || !Present(id)).ToList();

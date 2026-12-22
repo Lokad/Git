@@ -312,12 +312,12 @@ internal sealed partial class PackStore(string objectsDirectory, GitObjectFormat
             return Locate(id, token, retainSnapshot) ? Read(_active!.Current.Offset, token) : null;
         }
 
-        internal bool Contains(ObjectId id, CancellationToken token)
+        internal bool Contains(ObjectId id, CancellationToken token, LooseStore loose)
         {
             token.ThrowIfCancellationRequested();
             if (_active != null && _active.Current.Index.FindOffset(id) >= 0) return true;
             ClosePack();
-            return Locate(id, token, retainSnapshot: false);
+            return Locate(id, token, retainSnapshot: false) || loose.Contains(id);
         }
 
         private bool Locate(ObjectId id, CancellationToken token, bool retainSnapshot)
