@@ -41,7 +41,7 @@ public sealed partial class Repository
         var paths = new WorktreePaths(repo);
         var entries = repo.ReadIndex(cancellationToken);
         var index = paths.Validate(entries.DistinctBy(e => e.Path).Select(e => e.File), cancellationToken);
-        var conflicts = entries.Where(e => e.Stage != 0).Select(e => e.Path).ToHashSet();
+        var conflicts = entries.Where(e => e.Stage != GitIndexStage.Resolved).Select(e => e.Path).ToHashSet();
         var files = new WorktreeReader(repo, paths, index, cancellationToken);
         var changes = new Dictionary<GitPath, GitStatusEntry>();
         foreach (var staged in repo.StagedChanges(entries, repo.RequireHead(cancellationToken), cancellationToken))
@@ -69,7 +69,7 @@ public sealed partial class Repository
         token.ThrowIfCancellationRequested();
         var repo = WorkingCopy(false, null);
         var paths = new WorktreePaths(repo);
-        var index = paths.Validate(repo.ReadIndex(token).Where(e => e.Stage == 0).Select(e => e.File), token);
+        var index = paths.Validate(repo.ReadIndex(token).Where(e => e.Stage == GitIndexStage.Resolved).Select(e => e.File), token);
         return new WorktreeReader(repo, paths, index, token);
     }
 
@@ -87,7 +87,7 @@ public sealed partial class Repository
             GitTreeEntry? before = order <= 0 ? tree.Current : null;
             GitIndexEntry? entry = order >= 0 ? index[i++] : null;
             if (order <= 0) more = tree.MoveNext();
-            if (entry is { Stage: not 0 } || before == entry?.File) continue;
+            if (entry is { Stage: not GitIndexStage.Resolved } || before == entry?.File) continue;
             yield return new(Classify(before, entry?.File), before, entry?.File);
         }
     }

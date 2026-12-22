@@ -45,7 +45,7 @@ public sealed partial class Repository
             new WorktreePaths(repo).Validate(files.Select(e => e.File), token);
             transaction.Stage(IndexPath, s => WorktreeIndex.Write(s, Format, files, token, version), token);
         }
-        else if (repo.ReadIndex(token).Any(e => e.Stage != 0))
+        else if (repo.ReadIndex(token).Any(e => e.Stage != GitIndexStage.Resolved))
             throw new InvalidOperationException("Resolve conflicts before a soft reset.");
         var updates = HeadUpdates(head, target);
         repo.SaveOriginalHead(transaction, updates, head, token);

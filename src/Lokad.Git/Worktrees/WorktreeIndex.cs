@@ -4,8 +4,21 @@ using System.Security.Cryptography;
 
 namespace Lokad.Git;
 
-/// <summary>One staged file. Stage 0 is resolved. Stages 1, 2 and 3 hold the base, ours and theirs.</summary>
-public readonly record struct GitIndexEntry(GitTreeEntry File, int Stage = 0)
+/// <summary>Which version of a path an index entry represents.</summary>
+public enum GitIndexStage
+{
+    /// <summary>The staged version of a resolved path.</summary>
+    Resolved = 0,
+    /// <summary>The common ancestor of a conflict.</summary>
+    Base = 1,
+    /// <summary>The version on the current side of a conflict.</summary>
+    Ours = 2,
+    /// <summary>The version on the incoming side of a conflict.</summary>
+    Theirs = 3
+}
+
+/// <summary>One staged file, or one side of an unresolved conflict.</summary>
+public readonly record struct GitIndexEntry(GitTreeEntry File, GitIndexStage Stage = GitIndexStage.Resolved)
 {
     /// <summary>The repository-relative path.</summary>
     public GitPath Path => File.Path;
@@ -95,7 +108,7 @@ internal static class WorktreeIndex
                     throw Invalid();
                 body = name[(suffix + padding)..];
             }
-            var entry = new GitIndexEntry(new(path, mode, id), (flags >> 12) & 3);
+            var entry = new GitIndexEntry(new(path, mode, id), (GitIndexStage)((flags >> 12) & 3));
             Check(previous, entry, format);
             result[i] = entry;
         }
@@ -192,7 +205,7 @@ internal static class WorktreeIndex
         current.File.Id.CopyTo(id);
         if (!id.ContainsAnyExcept((byte)0)) throw Invalid();
         int order = previous.Path.CompareTo(current.Path);
-        if (order > 0 || order == 0 && (previous.Stage == 0 || current.Stage <= previous.Stage)) throw Invalid();
+        if (order > 0 || order == 0 && (previous.Stage == GitIndexStage.Resolved || current.Stage <= previous.Stage)) throw Invalid();
     }
 
     internal static void Write(Stream output, GitObjectFormat format, IReadOnlyList<GitIndexEntry> entries,
@@ -219,7 +232,7 @@ internal static class WorktreeIndex
             BinaryPrimitives.WriteInt32BigEndian(header[24..], (int)item.File.Mode);
             item.File.Id.CopyTo(header[40..]);
             var name = item.Path.Bytes;
-            int flags = (item.Stage << 12) | Math.Min(PathMask, name.Length);
+            int flags = ((int)item.Stage << 12) | Math.Min(PathMask, name.Length);
             BinaryPrimitives.WriteUInt16BigEndian(header[^2..], (ushort)flags);
             int zeros = version == 4 ? 1 : 8 - (header.Length + name.Length) % 8;
             budget -= header.Length + name.Length + zeros;

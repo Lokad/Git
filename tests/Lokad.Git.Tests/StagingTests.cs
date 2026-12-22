@@ -268,15 +268,17 @@ public sealed class StagingTests : IDisposable
         var repo = Repository.Init(Root);
         var ours = repo.WriteObject(GitObjectKind.Blob, "ours"u8);
         var theirs = repo.WriteObject(GitObjectKind.Blob, "theirs"u8);
-        GitIndexEntry Stage(string name, int stage) =>
-            new(new(new GitPath(name), GitFileMode.Regular, stage == 2 ? ours : theirs), stage);
+        GitIndexEntry Stage(string name, GitIndexStage stage) =>
+            new(new(new GitPath(name), GitFileMode.Regular, stage == GitIndexStage.Ours ? ours : theirs), stage);
         using (var stream = File.Create(At(".git/index")))
             WorktreeIndex.Write(stream, repo.Format,
-                [Stage("a", 2), Stage("a", 3), Stage("b", 2), Stage("b", 3)], default, 4);
+                [Stage("a", GitIndexStage.Ours), Stage("a", GitIndexStage.Theirs),
+                 Stage("b", GitIndexStage.Ours), Stage("b", GitIndexStage.Theirs)], default, 4);
         Put("a", "ours");
         Assert.All(repo.Status(), e => Assert.True(e.Conflicted));
         repo.Stage(new("a"));
-        Assert.Equal([0, 2, 3], repo.ReadIndex().Select(e => e.Stage));
+        Assert.Equal([GitIndexStage.Resolved, GitIndexStage.Ours, GitIndexStage.Theirs],
+            repo.ReadIndex().Select(e => e.Stage));
         Assert.Equal(ours, Assert.Single(repo.CompareStaged()).After?.Id);
         Assert.True(repo.Status()[1].Conflicted);
         repo.Stage(new("b"));

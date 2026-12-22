@@ -97,7 +97,7 @@ public sealed partial class Repository
 
     private ObjectId IndexTree(IReadOnlyList<GitIndexEntry> entries, CancellationToken token)
     {
-        if (entries.Any(e => e.Stage != 0)) throw new InvalidOperationException("The index contains unresolved conflicts.");
+        if (entries.Any(e => e.Stage != GitIndexStage.Resolved)) throw new InvalidOperationException("The index contains unresolved conflicts.");
         return WriteVerifiedTree(entries.Select(e => e.File).ToArray(), token);
     }
 
@@ -159,7 +159,7 @@ public sealed partial class Repository
         var previous = head.Id is { } id ? repo.ReadCommit(id, cancellationToken) : null;
         if (options.Amend && previous == null) throw new InvalidOperationException("No commit to amend.");
         var (entries, version) = repo.ReadIndexForUpdate(cancellationToken);
-        if (entries.Any(e => e.Stage != 0)) throw new InvalidOperationException("The index contains unresolved conflicts.");
+        if (entries.Any(e => e.Stage != GitIndexStage.Resolved)) throw new InvalidOperationException("The index contains unresolved conflicts.");
         if (options.IncludeTracked)
         {
             entries = repo.StageFiles(entries, null, null, false, true, cancellationToken);

@@ -116,9 +116,9 @@ public sealed partial class Repository
             if (file.Conflict is { } kind)
             {
                 conflicts.Add(new(path, kind, file.Base, file.Ours, file.Theirs));
-                if (file.Base.HasValue) index.Add(new(file.Base.Value, 1));
-                if (file.Ours.HasValue) index.Add(new(file.Ours.Value, 2));
-                if (file.Theirs.HasValue) index.Add(new(file.Theirs.Value, 3));
+                if (file.Base.HasValue) index.Add(new(file.Base.Value, GitIndexStage.Base));
+                if (file.Ours.HasValue) index.Add(new(file.Ours.Value, GitIndexStage.Ours));
+                if (file.Theirs.HasValue) index.Add(new(file.Theirs.Value, GitIndexStage.Theirs));
             }
             else index.Add(new(file.Working!.Value));
         }

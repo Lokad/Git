@@ -54,7 +54,8 @@ public sealed class IntegrationTests : IDisposable
         Assert.Equal(GitIntegrationStatus.Conflicts, stop.Status);
         Assert.Equal(GitConflictKind.Content, Assert.Single(stop.Conflicts).Kind);
         Assert.Equal(left, repo.Resolve("HEAD"));
-        Assert.Equal([1, 2, 3], repo.ReadIndex().Where(e => e.Path.ToString() == "f").Select(e => e.Stage));
+        Assert.Equal([GitIndexStage.Base, GitIndexStage.Ours, GitIndexStage.Theirs],
+            repo.ReadIndex().Where(e => e.Path.ToString() == "f").Select(e => e.Stage));
         Assert.Contains("<<<<<<< HEAD\none\n=======\ntwo\n>>>>>>> incoming", File.ReadAllText(At("f")));
         Assert.Throws<InvalidOperationException>(() => repo.ContinueIntegration(Actor));
         Assert.Throws<InvalidOperationException>(() => repo.Checkout("main", Actor));

@@ -81,7 +81,7 @@ public sealed partial class Repository
         {
             repo.CheckNoIntegration();
             foreach (var entry in current)
-                if (entry.Stage != 0) throw new GitCheckoutConflictException(entry.Path.ToString());
+                if (entry.Stage != GitIndexStage.Resolved) throw new GitCheckoutConflictException(entry.Path.ToString());
             if (repo.StagedChanges(current, head, token).FirstOrDefault() is { } dirty)
                 throw new GitCheckoutConflictException(dirty.Path.ToString());
             CheckUnstaged();
@@ -93,7 +93,7 @@ public sealed partial class Repository
             if (abort) plan = new(GitIntegrationStatus.UpToDate, original, repo.Snapshot(original, token));
             else
             {
-                if (current.Any(e => e.Stage != 0)) throw new InvalidOperationException("Unresolved index entries.");
+                if (current.Any(e => e.Stage != GitIndexStage.Resolved)) throw new InvalidOperationException("Unresolved index entries.");
                 CheckUnstaged();
                 files.Reserve(messagePath);
                 using var input = File.OpenRead(messagePath);

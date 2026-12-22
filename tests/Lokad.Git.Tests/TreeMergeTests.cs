@@ -35,7 +35,9 @@ public sealed class TreeMergeTests : IDisposable
         var result = repo.CombineHeads(ours, theirs, Actor, default);
         Assert.Equal([GitConflictKind.Binary, GitConflictKind.ModifyDelete, GitConflictKind.DirectoryFile],
             result.Conflicts.Select(e => e.Kind));
-        Assert.Equal([1, 2, 3, 1, 3, 0, 2], result.Index.Select(e => e.Stage));
+        Assert.Equal([GitIndexStage.Base, GitIndexStage.Ours, GitIndexStage.Theirs,
+             GitIndexStage.Base, GitIndexStage.Theirs, GitIndexStage.Resolved, GitIndexStage.Ours],
+            result.Index.Select(e => e.Stage));
         Assert.Equal(["bin", "delete", "name/child", "name~HEAD"], result.Files.Select(e => e.Path.ToString()));
         Assert.Equal(repo.FindEntry(ours, new("bin")), result.Files[0]);
     }
@@ -49,11 +51,11 @@ public sealed class TreeMergeTests : IDisposable
         var other = Commit(repo, [basis], ("z", "original"));
         var deleted = Commit(repo, [basis]);
         var conflict = repo.CombineHeads(ours, other, Actor, default);
-        Assert.Equal([1, 2, 3], conflict.Index.Select(e => e.Stage));
+        Assert.Equal([GitIndexStage.Base, GitIndexStage.Ours, GitIndexStage.Theirs], conflict.Index.Select(e => e.Stage));
         Assert.Equal(["x", "y", "z"], conflict.Index.Select(e => e.Path.ToString()));
         Assert.All(conflict.Conflicts, c => Assert.Equal(GitConflictKind.Rename, c.Kind));
         var remove = repo.CombineHeads(ours, deleted, Actor, default);
-        Assert.Equal([1, 2], remove.Index.Select(e => e.Stage));
+        Assert.Equal([GitIndexStage.Base, GitIndexStage.Ours], remove.Index.Select(e => e.Stage));
         Assert.Equal("y", Assert.Single(remove.Files).Path.ToString());
     }
 

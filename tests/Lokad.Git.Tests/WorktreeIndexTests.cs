@@ -86,9 +86,9 @@ public sealed class WorktreeIndexTests
         [
             new(new(new GitPath(common + "01"), GitFileMode.Executable, id)),
             new(new(new GitPath(common + "02"), GitFileMode.Regular, id)),
-            new(new(new GitPath("b"), GitFileMode.SymbolicLink, id), 1),
-            new(new(new GitPath("b"), GitFileMode.Regular, id), 2),
-            new(new(new GitPath("b"), GitFileMode.Executable, id), 3),
+            new(new(new GitPath("b"), GitFileMode.SymbolicLink, id), GitIndexStage.Base),
+            new(new(new GitPath("b"), GitFileMode.Regular, id), GitIndexStage.Ours),
+            new(new(new GitPath("b"), GitFileMode.Executable, id), GitIndexStage.Theirs),
             new(new(new GitPath([255]), GitFileMode.GitLink, ObjectId.Parse(fixture.FirstCommitId)))
         ];
         using (var output = File.Create(path)) WorktreeIndex.Write(output, id.Format, entries, default, version);
@@ -152,7 +152,8 @@ public sealed class WorktreeIndexTests
         await GitCli.RunWithInputAsync(root, input, "update-index", "--index-info");
         var listing = await GitCli.RunAsync(root, "ls-files", "--stage", "-z");
         var entries = WorktreeIndex.Read(path, repo.Format, default).Entries;
-        Assert.Equal([1, 3], entries.Where(e => e.Path.ToString() == name).Select(e => e.Stage));
+        Assert.Equal([GitIndexStage.Base, GitIndexStage.Theirs],
+            entries.Where(e => e.Path.ToString() == name).Select(e => e.Stage));
         using (var output = File.Create(path)) WorktreeIndex.Write(output, repo.Format, entries, default, version);
         Assert.Equal(listing, await GitCli.RunAsync(root, "ls-files", "--stage", "-z"));
     }

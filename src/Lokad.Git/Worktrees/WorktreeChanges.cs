@@ -22,7 +22,7 @@ internal sealed class WorktreeChanges(Repository repo, WorktreePaths paths, Canc
 
     internal GitIndexEntry[] Prepare(ObjectId? current, ObjectId target, GitIndexEntry[] index, bool hard)
     {
-        if (index.Any(e => e.Stage != 0) && !hard)
+        if (index.Any(e => e.Stage != GitIndexStage.Resolved) && !hard)
             throw new InvalidOperationException("Resolve index conflicts before switching branches.");
         var staged = paths.Validate(index.DistinctBy(e => e.Path).Select(e => e.File), token);
         var next = paths.Validate(repo.EnumerateFiles(target, token), token);

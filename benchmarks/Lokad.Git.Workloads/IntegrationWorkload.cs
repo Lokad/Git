@@ -41,7 +41,8 @@ internal sealed class IntegrationWorkload : IDisposable
         {
             if (result.Status != GitIntegrationStatus.Conflicts || result.Head != _left ||
                 result.Conflicts is not [{ Kind: GitConflictKind.Content }] ||
-                !_repo.ReadIndex().Select(e => e.Stage).SequenceEqual([1, 2, 3]) ||
+                !_repo.ReadIndex().Select(e => e.Stage).SequenceEqual(
+                    [GitIndexStage.Base, GitIndexStage.Ours, GitIndexStage.Theirs]) ||
                 !File.ReadAllText(Path.Combine(_root.FullName, "file.txt")).Contains("<<<<<<< HEAD\nleft\n=======\nother\n"))
                 return false;
             _repo.AbortIntegration();

@@ -23,7 +23,7 @@ public sealed partial class Repository
             return;
         }
 
-        var files = paths.Validate(entries.Where(e => e.Stage == 0).Select(e => e.File), cancellationToken);
+        var files = paths.Validate(entries.Where(e => e.Stage == GitIndexStage.Resolved).Select(e => e.File), cancellationToken);
         if (!files.TryGetValue(name, out var file) || file.Path != path)
             throw new InvalidOperationException("Restore requires a resolved index entry.");
         if (file.Mode == GitFileMode.GitLink || paths.Inspect(name) == DiskKind.Directory)
@@ -47,7 +47,7 @@ public sealed partial class Repository
         var paths = new WorktreePaths(repo);
         using var index = new GitLockFile(IndexPath);
         var (entries, version) = repo.ReadIndexForUpdate(cancellationToken);
-        var files = paths.Validate(entries.Where(e => e.Stage == 0).Select(e => e.File), cancellationToken);
+        var files = paths.Validate(entries.Where(e => e.Stage == GitIndexStage.Resolved).Select(e => e.File), cancellationToken);
         if (!files.TryGetValue(name, out var file) || file.Path != path)
             throw new InvalidOperationException("Remove requires a resolved index entry.");
         var kind = paths.Inspect(name);
@@ -84,7 +84,7 @@ public sealed partial class Repository
         paths.CheckParents(from);
         paths.CheckParents(to);
         if (!files.TryGetValue(from, out var file) || file.Path != source || file.Mode == GitFileMode.GitLink ||
-            entries.Any(e => e.Path == source && e.Stage != 0) || paths.Kind(from) is DiskKind.Directory or DiskKind.Missing)
+            entries.Any(e => e.Path == source && e.Stage != GitIndexStage.Resolved) || paths.Kind(from) is DiskKind.Directory or DiskKind.Missing)
             throw new GitCheckoutConflictException(from);
         if (files.ContainsKey(to) || paths.Kind(to) != DiskKind.Missing) throw new GitCheckoutConflictException(to);
         repo.ReplaceIndexEntry(index, paths, version, entries, source, file with { Path = destination }, cancellationToken);
