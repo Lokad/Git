@@ -3,7 +3,7 @@ namespace Lokad.Git;
 public sealed partial class Repository
 {
     /// <summary>Restores a tracked working file from the index. With staged set, restores
-    /// the index entry from HEAD and leaves the working file alone.</summary>
+    /// the index path and its descendants from HEAD and leaves working files alone.</summary>
     public void Restore(GitPath path, bool staged = false, string? expectedOrigin = null,
         CancellationToken cancellationToken = default)
     {
@@ -17,8 +17,20 @@ public sealed partial class Repository
         if (staged)
         {
             var original = repo.HeadEntry(path, cancellationToken);
-            if (original == null && !entries.Any(e => e.Path == path)) throw new FileNotFoundException();
-            repo.ReplaceIndexEntry(index, paths, version, entries, path, original, cancellationToken);
+            byte[] prefix = [.. path.Bytes, (byte)'/'];
+            var next = entries.Where(e => e.Path != path && !e.Path.Bytes.StartsWith(prefix)).ToList();
+            if (original is { Mode: GitFileMode.Directory } directory)
+            {
+                foreach (var change in repo.WalkTrees(null, directory.Id, cancellationToken))
+                {
+                    var child = change.After!.Value;
+                    GitPath.CheckLength(prefix.Length + child.Path.Bytes.Length);
+                    next.Add(new(child with { Path = GitPath.FromPrefix(prefix, child.Path) }));
+                }
+            }
+            else if (original is { } entry) next.Add(new(entry));
+            else if (next.Count == entries.Length) throw new FileNotFoundException();
+            repo.PrepareEditedIndex(index, paths, version, next, cancellationToken);
             index.Commit(overwrite: true);
             return;
         }
@@ -106,6 +118,12 @@ public sealed partial class Repository
     {
         var next = entries.Where(e => e.Path != path).ToList();
         if (replacement is { } file) next.Add(new(file));
+        PrepareEditedIndex(index, paths, version, next, token);
+    }
+
+    private void PrepareEditedIndex(GitLockFile index, WorktreePaths paths, int version,
+        List<GitIndexEntry> next, CancellationToken token)
+    {
         paths.Validate(next.DistinctBy(e => e.Path).Select(e => e.File), token);
         WorktreeIndex.Write(index.Content, Format, next.OrderBy(e => e.Path).ThenBy(e => e.Stage).ToArray(), token, version);
         index.Prepare();

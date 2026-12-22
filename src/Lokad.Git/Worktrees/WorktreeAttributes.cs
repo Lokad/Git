@@ -12,7 +12,10 @@ internal sealed class WorktreeAttributes
     private readonly bool _auto;
     private readonly bool _crlf;
     private readonly bool _ignoreCase;
-    private readonly (Repository Repo, WorktreePaths Paths, Dictionary<string, GitTreeEntry> Index)? _working;
+    private readonly Repository _repo;
+    private readonly WorktreePaths _paths;
+    private readonly Dictionary<string, GitTreeEntry> _index;
+    private readonly bool _preferWorking;
     private int _budget = 4 << 20;
 
     internal WorktreeAttributes(Repository repo, WorktreePaths paths, Dictionary<string, GitTreeEntry> entries,
@@ -20,7 +23,10 @@ internal sealed class WorktreeAttributes
     {
         _ignoreCase = paths.IgnoreCase;
         _rules = new(paths.Comparer);
-        _working = preferWorking ? (repo, paths, entries) : null;
+        _repo = repo;
+        _paths = paths;
+        _index = entries;
+        _preferWorking = preferWorking;
         GitConfigEntry? Core(string key) =>
             repo.Configuration.LastOrDefault(e => e.Section == "core" && e.Subsection == null && e.Name == key);
         if (Core("attributesfile") != null) throw new NotSupportedException("External attributes are unsupported.");
@@ -43,34 +49,22 @@ internal sealed class WorktreeAttributes
             using var stream = File.OpenRead(file);
             _info = Load(stream, file, token);
         }
-        // Staging and status read working rules on demand, with an index fallback.
-        if (preferWorking) return;
-        foreach (var (name, entry) in entries)
-        {
-            token.ThrowIfCancellationRequested();
-            int slash = name.LastIndexOf('/');
-            if (!paths.Comparer.Equals(name[(slash + 1)..], ".gitattributes") || entry.Mode == GitFileMode.GitLink)
-                continue;
-            using var blob = repo.OpenBlob(entry.Id, token);
-            _rules.Add(name[..(slash + 1)], Load(blob, name, token));
-        }
     }
 
     private List<Rule>? RulesFor(string prefix, CancellationToken token)
     {
         if (_rules.TryGetValue(prefix, out var rules)) return rules;
-        if (_working is not { } working) return null;
         string name = prefix + ".gitattributes";
-        var kind = working.Paths.Inspect(name, working.Index);
+        var kind = _preferWorking ? _paths.Inspect(name, _index) : DiskKind.Missing;
         if (kind == DiskKind.Link) throw new NotSupportedException("Linked attributes are unsupported.");
         if (kind == DiskKind.File)
         {
-            using var stream = File.OpenRead(working.Paths.Full(name));
+            using var stream = File.OpenRead(_paths.Full(name));
             rules = Load(stream, name, token);
         }
-        else if (working.Index.TryGetValue(name, out var entry) && entry.Mode != GitFileMode.GitLink)
+        else if (_index.TryGetValue(name, out var entry) && entry.Mode != GitFileMode.GitLink)
         {
-            using var blob = working.Repo.OpenBlob(entry.Id, token);
+            using var blob = _repo.OpenBlob(entry.Id, token);
             rules = Load(blob, name, token);
         }
         _rules.Add(prefix, rules);

@@ -87,4 +87,36 @@ public sealed class PathEditTests : IDisposable
         Assert.Empty(await GitCli.RunAsync(Root, "status", "--porcelain"));
         await GitCli.RunAsync(Root, "fsck", "--strict");
     }
+
+    [Fact]
+    public void RestoreReadsOnlyIndexedAttributesAboveTheRequestedPath()
+    {
+        var repo = Repository.Init(Root);
+        var tree = repo.WriteTree([
+            new(new("x"), GitFileMode.Regular, repo.WriteObject(GitObjectKind.Blob, "head\n"u8)),
+            new(new(".gitattributes"), GitFileMode.Regular, repo.WriteObject(GitObjectKind.Blob, "x text eol=crlf\n"u8)),
+            new(new("other/.gitattributes"), GitFileMode.Regular, repo.WriteObject(GitObjectKind.Blob, [255]))
+        ]);
+        repo.MixedReset(repo.WriteCommit(tree, [], Author, Actor, "attributes"u8), Actor);
+        File.WriteAllText(At(".gitattributes"), "x -text\n");
+        repo.Restore(new("x"));
+        Assert.Equal("head\r\n", File.ReadAllText(At("x")));
+    }
+
+    [Fact]
+    public void StagedRestoreReplacesWholeSubtreeAndPreservesWorkingFileAndSibling()
+    {
+        var repo = Repository.Init(Root);
+        var file = Commit(repo, [], ("x", "file"), ("xy", "sibling"));
+        var dir = Commit(repo, [file], ("x/a", "a"), ("x/n/b", "b"));
+        repo.HardReset(file, Actor);
+        repo.SoftReset(dir, Actor);
+        repo.Restore(new("x"), staged: true);
+        Assert.Equal(["x/a", "x/n/b", "xy"], repo.ReadIndex().Select(e => e.Path.ToString()));
+        Assert.Equal("file", File.ReadAllText(At("x")));
+        repo.SoftReset(file, Actor);
+        repo.Restore(new("x"), staged: true);
+        Assert.Empty(repo.CompareStaged());
+        Assert.Equal("file", File.ReadAllText(At("x")));
+    }
 }
