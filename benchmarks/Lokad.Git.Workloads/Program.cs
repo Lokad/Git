@@ -7,6 +7,11 @@ using Lokad.Git.Benchmarks;
 using Lokad.Git.Fixtures;
 
 CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
+if (args is ["--cli-client", var cliRoot, var verification])
+{
+    await CliClient.Run(cliRoot, verification == "full");
+    return;
+}
 if (args is ["--prepare-range-packs", var exportDirectory])
 {
     RangePacks.Export(exportDirectory);

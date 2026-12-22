@@ -114,7 +114,8 @@ in place.
 tree from a local path or `file://` URL. `CloneAsync` also accepts HTTPS
 and SSH with the same [transfer options as fetch](#fetch-from-a-remote).
 The destination must be absent or empty. Both methods copy verified objects
-without hard links or alternates and use file-based refs.
+without hard links or alternates. Initial direct refs are packed.
+A complete local pack can be copied when every object is selected.
 
 - Pass `revision: "main"` to select a branch. A tag or full commit ID
   detaches HEAD.
@@ -251,7 +252,8 @@ repo.CheckoutDetached(id, actor);
 
 Use `Deepen` to extend shallow history or `Unshallow` to fetch the
 remaining ancestors. For a dedicated bare mirror, set
-`GitFetchOptions.RefSpecs` to `["+*:*"]` and `Prune` to `true`.
+`GitFetchOptions.RefSpecs` to `["+refs/*:refs/*"]`, `Prune` to `true`
+and `Tags` to `GitFetchTags.All` to mirror every advertised ref under `refs/`.
 Explicit mappings replace configured ones. Pruning stays within mapped
 destinations. To isolate one namespace, use `["+refs/heads/*:refs/builds/*"]`,
 `Tags = GitFetchTags.None` and `WriteFetchHead = false`.

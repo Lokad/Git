@@ -25,6 +25,38 @@ inputs without timing them. `--git` enables extra checks and fixtures
 using an installed Git. The default format is SHA-1 and the default
 `--seed` is 1729. Keep generated reports under ignored `tmp/`.
 
+## Compare a mirror and working clone with Git
+
+Run the [paired workload](cli.py) with Python 3 and Git on Linux. It
+generates 36,000 mainline commits, 20,003 files, three merges, over
+2,000 branches and 40 old tags. The two clients use independent stores.
+Protocol v2 runs a local Git upload-pack without network latency.
+The managed client stays alive. Git timings include process startup.
+
+```sh
+export DOTNET_TieredCompilation=0 DOTNET_gcServer=0
+for v in 10 11; do
+  app=benchmarks/Lokad.Git.Workloads/bin/Release/net$v.0/Lokad.Git.Workloads.dll
+  for layout in initial git managed full; do
+    python3 benchmarks/Lokad.Git.Workloads/cli.py "$app" --layout "$layout" > "tmp/scenarios/$layout-$v.jsonl"
+  done
+done
+```
+
+- `initial` measures full clones and two exact depth-one checkouts.
+- `git` and `managed` start incremental cycles with Git or Lokad.Git
+  clones respectively. Both compare against native Git clones. Each cycle
+  includes worktree reuse, automatic tags, reopen and a Git repack.
+- `full` runs the core polling, edit and worktree steps with
+  `FullVerification` on Git clones. Allow extra time for full history walks.
+
+Use `--small --series 1 --samples 0` for validation only. Keep series with
+a final `verified` record. Exclude sample −1, then divide median `ms` by
+median `git_ms` per series, client and case. The default runs two series
+of three samples in alternating order. `allocated` counts cumulative
+managed bytes per operation. `peak` is the client process high-water mark
+in bytes. Store pairs give pack count and total pack plus index bytes.
+
 ## Select a workload
 
 `--filter` accepts comma-separated, case-sensitive patterns. It matches
