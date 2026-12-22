@@ -124,4 +124,29 @@ public sealed class UploadPackTests
         if (shallow) Assert.Throws<GitObjectNotFoundException>(() => repo.ReadObject(parent));
         else Assert.Equal(parent, repo.ReadCommit(parent).Id);
     }
+
+    [GitTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task IncrementalFetchAdvertisesThePriorDestinationBeforeUnrelatedTips(bool sha256)
+    {
+        using var source = new ReaderFixture(sha256, false);
+        using var target = new ReaderFixture(sha256, false, empty: true);
+        for (int i = 0; i < 260; i++)
+        {
+            string tip = source.Commit(source.TipTreeId, null, 1700000100 + i, "other\n");
+            File.WriteAllText(Path.Combine(source.DirectoryPath, "refs/heads/b" + i), tip + "\n");
+        }
+        var repo = Repository.Open(target.DirectoryPath);
+        repo.AddRemote("origin", source.DirectoryPath);
+        repo.Fetch("origin", Ada);
+        string id = source.Commit(source.TipTreeId, source.TipId, 1700000500, "incremental\n");
+        File.WriteAllText(Path.Combine(source.DirectoryPath, "refs/heads/main"), id + "\n");
+
+        var result = await repo.FetchOverProtocolAsync(new GitCliConnection(source.DirectoryPath, "upload-pack"),
+            repo.FindRemote("origin")!, Ada, new(), null, default);
+        Assert.Single(result.Updates);
+        Assert.Equal(1, result.ReceivedObjects);
+        Assert.Equal(id, repo.Resolve("origin/main").ToString());
+    }
 }

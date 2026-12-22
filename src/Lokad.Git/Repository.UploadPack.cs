@@ -47,14 +47,23 @@ public sealed partial class Repository
         using var pack = new IncomingPack(this);
         long bytes = 0;
         var wants = selection.Wants.Values.Distinct().ToArray();
-        if (wants.Length > 0 && (options.ExactCommit.HasValue || options.Depth.HasValue ||
-            options.Deepen.HasValue || options.Unshallow || wants.Any(id => !Present(id)) ||
-            options.Tags == GitFetchTags.Auto && refs.Peeled.Any(p => !local.ContainsKey(p.Key))))
+        // A depth change, an exact request or include-tag can require data
+        // even for tips that we already have.
+        bool requestAll = options.ExactCommit.HasValue || options.Depth.HasValue ||
+            options.Deepen.HasValue || options.Unshallow ||
+            options.Tags == GitFetchTags.Auto && refs.Peeled.Keys.Any(name => !local.ContainsKey(name));
+        var requested = requestAll ? wants : wants.Where(id => !Present(id)).ToArray();
+        if (requested.Length > 0)
         {
             using var stream = Scratch.CreateFile();
-            var haves = local.Values.Select(r => r.Id).Append(FindReference("HEAD", token)?.Id)
+            // The previous tips of changed branches are the most useful
+            // common bases. Give them priority in the single negotiation round.
+            var prior = selection.Destinations
+                .Where(pair => local.GetValueOrDefault(pair.Key)?.Id != pair.Value.Id)
+                .Select(pair => local.GetValueOrDefault(pair.Key)?.Id);
+            var haves = prior.Append(FindReference("HEAD", token)?.Id).Concat(local.Values.Select(r => r.Id))
                 .OfType<ObjectId>().Distinct().Where(id => Present(id, GitObjectKind.Commit)).Take(256);
-            next = await protocol.ReceiveAsync(stream, Format, options, wants, haves, previous, progress, token)
+            next = await protocol.ReceiveAsync(stream, Format, options, requested, haves, previous, progress, token)
                 .ConfigureAwait(false);
             bytes = stream.Length;
             await connection.CompleteAsync(token).ConfigureAwait(false);
