@@ -336,11 +336,14 @@ public sealed class FetchTests : IDisposable
         var repo = Mirror(source);
         repo.Fetch("origin", Ada, new() { Tags = GitFetchTags.None });
         Put(source, "heads/main", source.FirstCommitId);
+        Put(source, "heads/private", source.TipId);
+        File.WriteAllText(Path.Combine(source.DirectoryPath, "HEAD"), "ref: refs/heads/private\n");
         Put(source, "tags/future", source.TipId);
         Put(source, "tags/excluded", source.FirstCommitId);
         var options = new GitFetchOptions
         {
-            RefSpecs = ["+refs/heads/*:refs/remotes/origin/*", "^refs/tags/excluded"], Prune = true
+            RefSpecs = ["+refs/heads/*:refs/remotes/origin/*", "^refs/heads/private", "^refs/tags/excluded"],
+            Prune = true
         };
         GitFetchResult Poll() => repo.Fetch("origin", Ada, options);
 

@@ -63,6 +63,11 @@ internal sealed class FetchSelection
                 if (name.StartsWith("refs/tags/", StringComparison.Ordinal)) AddTag(name, id);
     }
 
+    // VisitObjects uses a stack and deduplicates by ID. Start with the
+    // selected HEAD so older tag snapshots cannot fill the subtree cache first.
+    internal IEnumerable<ObjectId> WalkRoots(ObjectId? head) =>
+        head is { } tip && Wants.ContainsValue(tip) ? Wants.Values.Append(tip) : Wants.Values;
+
     internal readonly record struct AutoTag(string Name, ObjectId Id, ObjectId Target);
     internal List<AutoTag> PendingTags { get; } = [];
 

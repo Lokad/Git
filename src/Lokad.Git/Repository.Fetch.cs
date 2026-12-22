@@ -64,7 +64,7 @@ public sealed partial class Repository
                 previous, previous, 0, 0, cancellationToken, proof);
         }
         using var pack = new IncomingPack(this);
-        var kinds = CopyMissing(source, selection.Wants.Values, boundaries, pack, cancellationToken, proof?.Known, proof);
+        var kinds = CopyMissing(source, selection.WalkRoots(head), boundaries, pack, cancellationToken, proof?.Known, proof);
         if (selection.PendingTags.Count != 0)
             CopyMissing(source, selection.FollowTags(kinds), boundaries, pack, cancellationToken, kinds);
 

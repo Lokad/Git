@@ -55,7 +55,7 @@ public sealed partial class Repository
         }
         using var pack = new IncomingPack(this);
         long bytes = 0;
-        var wants = selection.Wants.Values.Distinct().ToArray();
+        var wants = selection.Wants.Values.Distinct();
         bool requestAll = options.ExactCommit.HasValue || options.Depth.HasValue ||
             options.Deepen.HasValue || options.Unshallow;
         var requested = wants.Where(id => requestAll || proof?.Known.ContainsKey(id) != true && !Present(id)).ToList();
@@ -89,7 +89,8 @@ public sealed partial class Repository
         // A valid wire checksum alone says nothing about reachability.
         // Traverse with the quarantined pack overlaid on current storage.
         if (next.Count != 0) proof = null;
-        var kinds = VisitObjects(wants, ObjectWalk.Reachable, null, token, next, proof?.Known, pack.VerifiedStore, proof);
+        var kinds = VisitObjects(selection.WalkRoots(refs.Head), ObjectWalk.Reachable, null, token, next,
+            proof?.Known, pack.VerifiedStore, proof);
         if (options.ExactCommit is { } exact && kinds[exact] != GitObjectKind.Commit)
             throw new GitFetchRejectedException("The requested object is not a commit.");
         foreach (var boundary in next)
