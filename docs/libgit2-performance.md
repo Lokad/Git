@@ -111,7 +111,9 @@ and blob reads reuse a reader.
 | GitHub Explore | Shuffled lookups | 3.64 | 3.55 | 1,544,448 |
 | GitHub Explore | Four blobs | 1.21 | 1.42 | 650,648 |
 
-The libgit2 snapshot has 16,593 commits and 15,631 files. GitHub Explore
+[libgit2 at 252c16ee](https://github.com/libgit2/libgit2/tree/252c16ee7a9042838435f2229d167ae9faa2163b)
+has 16,593 commits and 15,631 files.
+[GitHub Explore at 6ffcdaf4](https://github.com/github/explore/tree/6ffcdaf4da016a7d0b442f39bbce3f50ddffbc8a)
 has 11,282 commits and 2,254 files. Shuffled lookups cover up to 4,096
 paths per request. Blob reads copy the four largest distinct blobs up to
 8 MiB each.
@@ -135,7 +137,10 @@ Use `--parallel --samples 2000` on four dedicated CPUs.
 
 On 21 December 2026 the [paired runner](../benchmarks/libgit2/README.md)
 timed all 92 cases and checked byte equality. The tables show 24 individual
-cases and the release replay. Each run used three warmups and 11 pairs with
+cases and the release replay. Four rows use a separate targeted pair of runs
+under the same conditions. These cover opening 10,000 refs, the fresh
+qualified tag lookup and warm raw reads of 4 KiB after one and 32 deltas.
+Each run used three warmups and 11 pairs with
 alternating reader order. The repeat reversed case order for individual
 operations and the starting reader for replay. Ratios are medians of
 paired ratios.

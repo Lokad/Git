@@ -7,16 +7,21 @@ import sys
 from pathlib import Path
 
 
-def summarize(manifest, samples):
+def read_run(manifest, samples):
     names = Path(manifest).read_text(encoding="utf-8").splitlines()
     cases = {name: [] for name in names}
     if not cases or "" in cases or len(cases) != len(names):
         raise ValueError("Empty or duplicate cases in manifest")
     verified = set()
+    order = []
+    full = False
     with open(samples, encoding="utf-8") as source:
         def data():
+            nonlocal full
             for line in source:
-                if line.startswith("# verified "):
+                if line.strip() == "# Lokad.Git full verification":
+                    full = True
+                elif line.startswith("# verified "):
                     name = line.split()[2]
                     if name not in cases or name in verified:
                         raise ValueError(f"Unexpected or duplicate verification for {name}")
@@ -28,6 +33,10 @@ def summarize(manifest, samples):
             name = row["case"]
             if name not in verified:
                 raise ValueError(f"Unverified or unexpected case {name}")
+            if not cases[name]:
+                order.append(name)
+            elif order[-1] != name:
+                raise ValueError(f"Interleaved case {name}")
             pair = len(cases[name]) + 1
             if int(row["pair"]) != pair or row["first"] != ("lokad_git" if pair % 2 else "libgit2"):
                 raise ValueError(f"Missing, duplicate or out-of-order pair for {name}")
@@ -48,6 +57,15 @@ def summarize(manifest, samples):
         if len(rows) != 11:
             raise ValueError(f"Expected 11 pairs for {name}, got {len(rows)}")
 
+    return cases, order, full
+
+
+def summarize(manifest, samples):
+    cases, _, _ = read_run(manifest, samples)
+    yield from summary_rows(cases)
+
+
+def summary_rows(cases):
     yield ["case", "lokad_git_us", "libgit2_us", "lokad_git_B", "median_ratio", "low", "high"]
     for name, rows in cases.items():
         def median(key):
@@ -58,12 +76,21 @@ def summarize(manifest, samples):
 
 
 def gaps(manifest, first, second):
-    def medians(path):
-        rows = summarize(manifest, path)
+    if Path(first).read_bytes() == Path(second).read_bytes():
+        raise ValueError("Expected two independent runs")
+    first_cases, order, full = read_run(manifest, first)
+    second_cases, repeat, repeat_full = read_run(manifest, second)
+    if full != repeat_full:
+        raise ValueError("Different verification modes")
+    if order != repeat[::-1]:
+        raise ValueError("Expected reverse case order in the repeat")
+
+    def medians(cases):
+        rows = summary_rows(cases)
         column = next(rows).index("median_ratio")
         return {row[0]: row[column] for row in rows}
 
-    a, b = medians(first), medians(second)
+    a, b = medians(first_cases), medians(second_cases)
     ranked = []
     splits = 0
     for case in a:
