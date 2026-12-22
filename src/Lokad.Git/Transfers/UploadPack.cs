@@ -76,7 +76,7 @@ internal sealed class UploadPack(IGitConnection connection)
 
     internal async Task<HashSet<ObjectId>> ReceiveAsync(Stream pack, GitObjectFormat format, GitFetchOptions options,
         IEnumerable<ObjectId> wants, IEnumerable<ObjectId> haves, IReadOnlySet<ObjectId> shallow,
-        IProgress<long>? progress, CancellationToken token)
+        IProgress<long>? progress, CancellationToken token, long maxPackBytes = 8L << 30)
     {
         var request = Command("fetch");
         request.Line("thin-pack");
@@ -142,7 +142,7 @@ internal sealed class UploadPack(IGitConnection connection)
             {
                 case 1:
                     bytes += data.Length - 1;
-                    if (bytes > 8L << 30) throw new NotSupportedException("Incoming pack exceeds 8 GiB.");
+                    if (bytes > maxPackBytes) throw new NotSupportedException($"Incoming pack exceeds {maxPackBytes} bytes.");
                     await pack.WriteAsync(data[1..], token).ConfigureAwait(false);
                     progress?.Report(bytes);
                     break;

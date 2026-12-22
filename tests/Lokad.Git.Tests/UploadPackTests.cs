@@ -153,4 +153,19 @@ public sealed class UploadPackTests
         Assert.Equal(1, result.ReceivedObjects);
         Assert.Equal(id, repo.Resolve("origin/main").ToString());
     }
+
+    [GitTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task RefusesOverBudgetWireDataBeforeWritingThePacket(bool sha256)
+    {
+        using var source = new ReaderFixture(sha256, false);
+        await using var connection = new GitCliConnection(source.DirectoryPath, "upload-pack");
+        var protocol = new UploadPack(connection);
+        var refs = await protocol.DiscoverAsync(default);
+        using var stream = new MemoryStream();
+        await Assert.ThrowsAsync<NotSupportedException>(() => protocol.ReceiveAsync(stream, refs.Format,
+            new(), [refs.Head!.Value], [], new HashSet<ObjectId>(), null, default, maxPackBytes: 1));
+        Assert.Equal(0, stream.Length);
+    }
 }

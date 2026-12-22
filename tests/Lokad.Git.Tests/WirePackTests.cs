@@ -1,3 +1,5 @@
+using System.Buffers.Binary;
+using System.Security.Cryptography;
 using System.Text;
 using Lokad.Git.Fixtures;
 
@@ -73,6 +75,12 @@ public sealed class WirePackTests
         using var pack = new IncomingPack(repo);
         Assert.Throws<OperationCanceledException>(() => WirePack.Ingest(repo, new MemoryStream(bytes), pack, new(true)));
         Assert.Throws<NotSupportedException>(() => WirePack.Ingest(repo, new MemoryStream(bytes), pack, default, 1));
+        var header = bytes[..12];
+        BinaryPrimitives.WriteUInt32BigEndian(header.AsSpan(8), 1_000_001);
+        using var oversized = new MemoryStream([.. header, .. SHA1.HashData(header)]);
+        Assert.Throws<NotSupportedException>(() => WirePack.Ingest(repo, oversized, pack, default));
+        Assert.Equal(0, pack.Count);
+        Assert.Empty(Directory.GetFiles(Path.Combine(local.DirectoryPath, "objects", "pack")));
         bytes[14] ^= 32;
         Assert.Throws<InvalidDataException>(() => WirePack.Ingest(repo, new MemoryStream(bytes), pack, default));
         var delta = PackFixture.Blob("abc"u8.ToArray());
