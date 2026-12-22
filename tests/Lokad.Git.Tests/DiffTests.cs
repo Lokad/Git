@@ -155,4 +155,55 @@ public sealed class DiffTests : IDisposable
         using (var stream = File.OpenWrite(file)) stream.Write(Enumerable.Repeat((byte)'x', TextLines.BinaryProbe).ToArray());
         Assert.Throws<NotSupportedException>(() => repo.DiffUnstaged().ToArray());
     }
+
+    [Fact]
+    public void IgnoringCrPreservesBinaryDeletionsEmbeddedCrAndMissingNewlines()
+    {
+        var repo = Repository.Init(Root);
+        repo.HardReset(Commit(repo, [], (".gitattributes", "*.dat -text\n"), ("text.dat", "a\nb\n"),
+            ("blob.dat", "a\0\n"), ("embedded.dat", "ab\n"), ("end.dat", "z\n"), ("gone.dat", ""),
+            ("staged.dat", "old\n")), Actor);
+        Put("text.dat", "a\r\nb\r\n");
+        Put("blob.dat", "a\0\r\n");
+        Put("embedded.dat", "a\rb\n");
+        Put("end.dat", "z");
+        Put("staged.dat", "new\n");
+        repo.Stage(new("staged.dat"));
+        Put("untracked.dat", "other");
+        File.Delete(Path.Combine(Root, "gone.dat"));
+        Assert.Equal(5, repo.CompareUnstaged().Count);
+        var changes = repo.CompareUnstaged(ignoreCrAtEol: true);
+        Assert.Equal(["blob.dat", "embedded.dat", "end.dat", "gone.dat"], changes.Select(c => c.Path.ToString()));
+        var patches = repo.DiffUnstaged(ignoreCrAtEol: true).ToArray();
+        Assert.Equal(changes, patches.Select(p => p.Change));
+        Assert.True(patches[0].IsBinary);
+        Assert.Throws<OperationCanceledException>(() => repo.CompareUnstaged(true, new(true)));
+    }
+
+    [GitTheory]
+    [InlineData(GitObjectFormat.Sha1)]
+    [InlineData(GitObjectFormat.Sha256)]
+    public async Task UnstagedCrAtEolMatchesGitWithoutRewritingPatchBytes(GitObjectFormat format)
+    {
+        var repo = Repository.Init(Root, new() { Format = format });
+        repo.HardReset(Commit(repo, [], (".gitattributes", "*.dat -text\n"), ("x.dat", "a\nb\n")), Actor);
+        Put("x.dat", "a\r\nb\r\n");
+        Assert.Empty(await GitCli.RunAsync(Root, "diff", "--ignore-cr-at-eol", "--exit-code"));
+        Assert.Empty(repo.CompareUnstaged(ignoreCrAtEol: true));
+        Assert.Empty(repo.DiffUnstaged(ignoreCrAtEol: true));
+        if (!OperatingSystem.IsWindows())
+        {
+            string path = Path.Combine(Root, "x.dat");
+            File.SetUnixFileMode(path, File.GetUnixFileMode(path) | UnixFileMode.UserExecute);
+            Assert.Single(repo.CompareUnstaged(ignoreCrAtEol: true));
+            Assert.Empty(Assert.Single(repo.DiffUnstaged(ignoreCrAtEol: true)).Hunks);
+        }
+        Put("x.dat", "a\r\nnew\r\n");
+        string stat = Encoding.UTF8.GetString(await GitCli.RunAsync(Root, "diff", "--ignore-cr-at-eol", "--numstat"));
+        Assert.Equal("1\t1\tx.dat\n", stat);
+        var patch = Assert.Single(repo.DiffUnstaged(ignoreCrAtEol: true));
+        Assert.Equal(1, patch.Additions);
+        Assert.Equal(1, patch.Deletions);
+        Assert.Equal("new\r\n", Encoding.UTF8.GetString(Assert.Single(patch.Hunks).Lines.Last().Bytes.Span));
+    }
 }

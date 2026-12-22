@@ -9,27 +9,41 @@ public sealed partial class Repository
     {
         ArgumentOutOfRangeException.ThrowIfNegative(contextLines);
         foreach (var change in Compare(oldCommitId, newCommitId, options, cancellationToken))
-            yield return Patch(change, null, contextLines, cancellationToken);
+            yield return Patch(change, contextLines, cancellationToken);
     }
 
     /// <summary>Returns patches for resolved entries changed between HEAD and the index.</summary>
     public IEnumerable<GitPatch> DiffStaged(int contextLines = 3, CancellationToken cancellationToken = default)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(contextLines);
-        foreach (var change in CompareStaged(cancellationToken)) yield return Patch(change, null, contextLines, cancellationToken);
+        foreach (var change in CompareStaged(cancellationToken)) yield return Patch(change, contextLines, cancellationToken);
     }
 
     /// <summary>Compares working files with their resolved index entries using canonical bytes.
     /// Excludes untracked files and never stores unstaged content in the repository.</summary>
-    public IEnumerable<GitPatch> DiffUnstaged(int contextLines = 3, CancellationToken cancellationToken = default)
+    /// <remarks>Set ignoreCrAtEol to ignore a CR immediately before LF when comparing text lines.</remarks>
+    public IEnumerable<GitPatch> DiffUnstaged(int contextLines = 3, bool ignoreCrAtEol = false,
+        CancellationToken cancellationToken = default)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(contextLines);
-        var files = ResolvedWorktree(cancellationToken);
+        foreach (var (change, before, after) in UnstagedContent(ignoreCrAtEol, cancellationToken))
+            yield return Patch(change, before, after, contextLines, ignoreCrAtEol, cancellationToken);
+    }
+
+    private IEnumerable<(GitChange Change, byte[] Before, byte[] After)> UnstagedContent(bool ignoreCrAtEol,
+        CancellationToken token)
+    {
+        var files = ResolvedWorktree(token);
         byte[]? content = null;
-        foreach (var change in files.Changes(inspect: s => content = PatchBytes(s, cancellationToken)))
+        foreach (var change in files.Changes(inspect: s => content = PatchBytes(s, token)))
         {
-            yield return Patch(change, content, contextLines, cancellationToken);
+            var before = ContentBytes(change.Before, token, binaryPrefixOnly: true);
+            var after = content ?? (change.After == null ? [] : before);
             content = null;
+            if (ignoreCrAtEol && change.Before?.Mode == change.After?.Mode &&
+                !TextLines.Binary(before) && !TextLines.Binary(after) && TextLines.EqualIgnoringCr(before, after, token))
+                continue;
+            yield return (change, before, after);
         }
     }
 
@@ -65,15 +79,20 @@ public sealed partial class Repository
         return bytes;
     }
 
-    private GitPatch Patch(GitChange change, byte[]? disk, int context, CancellationToken token)
+    private GitPatch Patch(GitChange change, int context, CancellationToken token)
     {
         var before = ContentBytes(change.Before, token, binaryPrefixOnly: true);
-        var after = disk ?? (change.After?.Id == change.Before?.Id ? before :
-            ContentBytes(change.After, token, binaryPrefixOnly: true));
+        var after = change.After?.Id == change.Before?.Id ? before : ContentBytes(change.After, token, binaryPrefixOnly: true);
+        return Patch(change, before, after, context, false, token);
+    }
+
+    private static GitPatch Patch(GitChange change, byte[] before, byte[] after, int context, bool ignoreCrAtEol,
+        CancellationToken token)
+    {
         if (TextLines.Binary(before) || TextLines.Binary(after)) return new(change, true, null, null, []);
         var left = new TextLines(before, token);
         var right = new TextLines(after, token);
-        var edits = left.Changes(right, token);
+        var edits = left.Changes(right, token, ignoreCrAtEol);
         var hunks = new List<GitHunk>();
         int added = 0, deleted = 0;
         int blank = right.Count;

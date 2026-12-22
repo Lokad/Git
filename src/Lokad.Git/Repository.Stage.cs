@@ -61,8 +61,11 @@ public sealed partial class Repository
         StagedChanges(ReadIndex(cancellationToken), RequireHead(cancellationToken), cancellationToken).ToArray();
 
     /// <summary>Compares resolved index entries to working files, excluding untracked files.</summary>
-    public IReadOnlyList<GitChange> CompareUnstaged(CancellationToken cancellationToken = default) =>
-        ResolvedWorktree(cancellationToken).Changes().ToArray();
+    /// <param name="ignoreCrAtEol">Ignore a CR immediately before LF in text, subject to the text size limit.</param>
+    /// <param name="cancellationToken">Cancels the comparison.</param>
+    public IReadOnlyList<GitChange> CompareUnstaged(bool ignoreCrAtEol = false, CancellationToken cancellationToken = default) =>
+        ignoreCrAtEol ? UnstagedContent(true, cancellationToken).Select(f => f.Change).ToArray() :
+            ResolvedWorktree(cancellationToken).Changes().ToArray();
 
     private WorktreeReader ResolvedWorktree(CancellationToken token)
     {

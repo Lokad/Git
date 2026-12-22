@@ -142,7 +142,9 @@ repo.CreateAnnotatedTag("v2", commit, actor, "Release 2\n"u8);
 
 `Status()` compares HEAD, the index and disk. `CompareStaged()` and
 `CompareUnstaged()` list changes separately. Unstaged IDs may exist only
-on disk. `ReadIndex()` includes conflict stages.
+on disk. Pass `ignoreCrAtEol: true` to `CompareUnstaged` or `DiffUnstaged`
+to ignore CR before LF in text up to 64 MiB. Binary and mode changes
+remain visible. `ReadIndex()` includes conflict stages.
 
 - `Stage(path)` stages a file or directory. `StageAll()` covers the whole
   worktree. Staging checks file bytes even when metadata matches
