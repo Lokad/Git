@@ -168,6 +168,7 @@ public sealed class RepositoryTests
     [Theory]
     [InlineData("First\n  \n\t\nbody\n", "First", "body\n")]
     [InlineData("\nFirst \r\nnext\r\n\r\n  body\r\n", "First next", "  body\r\n")]
+    [InlineData("First\n  continuation\n\nbody", "First   continuation", "body")]
     [InlineData("no newline", "no newline", "")]
     [InlineData("", "", "")]
     public void SubjectAndBodyFollowGitParagraphBoundaries(string message, string subject, string body)
@@ -176,6 +177,7 @@ public sealed class RepositoryTests
         var header = $"tree {fixture.TipTreeId}\nauthor A <a> 1 +0000\ncommitter B <b> 2 +0000\n\n";
         var id = ObjectId.Parse(fixture.WriteLoose("commit", Encoding.UTF8.GetBytes(header + message)));
         var commit = Repository.Open(fixture.DirectoryPath).ReadCommit(id);
+        Assert.Equal(Encoding.UTF8.GetBytes(message), commit.RawMessage.ToArray());
         Assert.Equal(subject, commit.Subject);
         Assert.Equal(body, commit.Body);
     }

@@ -128,6 +128,39 @@ public sealed class RenameTests
             await GitChecks.AssertRawDiff(f, repo, a, b, options, flag);
     }
 
+    [GitTheory]
+    [InlineData("competing", "b>x a>y", "y>a x>b")]
+    [InlineData("duplicates", "b>b a>c", "b>a c>b")]
+    [InlineData("isolated", "a>y", "y>a")]
+    public async Task SimilarityAtHalfPreservesGitPathOrderAndMoveEndpoints(string scenario, string forward, string reverse)
+    {
+        using var f = new ReaderFixture(false, false);
+        var repo = Repository.Open(f.DirectoryPath);
+        // Half of the lines are shared by all candidates. Edits replace only the last line.
+        static string Content(char mark, char last) => string.Concat(Enumerable.Range(0, 12)
+            .Select(i => $"{(i < 6 ? 'c' : i < 11 ? mark : last)}{i:00}\n"));
+        var a = Content('a', 'a');
+        var (from, to) = scenario switch
+        {
+            "competing" => (TestCommits.Commit(repo, [], ("old/a", a), ("old/b", Content('b', 'b'))),
+                TestCommits.Commit(repo, [], ("new/x", Content('b', 'x')), ("new/y", Content('a', 'y')))),
+            "duplicates" => (TestCommits.Commit(repo, [], ("old/a", a), ("old/b", a)),
+                TestCommits.Commit(repo, [], ("new/b", a), ("new/c", a))),
+            _ => (TestCommits.Commit(repo, [], ("old/a", a)), TestCommits.Commit(repo, [], ("new/y", Content('a', 'y'))))
+        };
+        foreach (var (before, after, expected, prefix) in new[] { (from, to, forward, "old/"), (to, from, reverse, "new/") })
+        {
+            await GitChecks.AssertRawDiff(f, repo, before, after, Edited(), "-M50%");
+            var moves = repo.Compare(before, after, Edited()).ToArray();
+            Assert.Equal(expected, string.Join(" ", moves.Select(c => $"{c.Before!.Value.Path.FileName}>{c.Path.FileName}")));
+            bool Matches(GitPath path) => path.ToString().StartsWith(prefix, StringComparison.Ordinal);
+            Assert.DoesNotContain(moves, c => Matches(c.Path));
+            var paths = moves.SelectMany(c => new[] { c.Before!.Value.Path, c.After!.Value.Path });
+            Assert.Contains(paths, Matches);
+            Assert.Equal(prefix + expected[0], paths.First(Matches).ToString());
+        }
+    }
+
     private static string Tree(ReaderFixture f, params (string Entry, string Id)[] entries)
     {
         using var data = new MemoryStream();

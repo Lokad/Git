@@ -51,7 +51,8 @@ Console.WriteLine($"{release.Id} {release.Subject}");
 Console.WriteLine($"{tip.Id} {tip.Author.Name} {tip.Author.When:o}");
 var path = new GitPath("docs/read me.txt");
 using var file = repo.OpenFile(tip.Id, path);
-Console.WriteLine($"File length in bytes = {file.Length}");
+using var reader = new StreamReader(file, detectEncodingFromByteOrderMarks: true);
+Console.WriteLine(reader.ReadLine());
 
 foreach (var change in repo.Compare(release.Id, tip.Id))
     Console.WriteLine($"{change.Kind} {change.Path}");
@@ -70,8 +71,12 @@ the tag object ID and `ResolveCommit("v1")` returns the commit ID.
 | Check for a file | `FindEntry(tip.Id, path)` returns null if absent |
 | Read a known blob | `OpenBlob(id)` returns a seekable stream |
 
-Paths use slash-separated raw bytes. Display text uses UTF-8. Use
-`GitPath.Bytes`, `RawMessage` and `EncodingName` when exact bytes matter.
+Paths use slash-separated raw bytes. Display text uses UTF-8.
+`Subject` joins lines of the first paragraph with a space, retaining
+continuation indentation like Git’s `%s`. libgit2 can collapse that
+indentation. Use `GitPath.Bytes`, `RawMessage` and `EncodingName` for
+exact data. The file reader above detects a BOM and defaults to UTF-8.
+
 Dispose `GitObject` instances, streams and traversal enumerators. A stream
 is a verified snapshot and can outlive its source file. Even a partial
 read can require decoding the whole object. Objects over 1 MiB use temporary
@@ -350,11 +355,20 @@ Use `release` and `tip` from the [release example](#inspect-a-release-without-a-
 var options = new GitCompareOptions
 {
     Renames = GitRenameDetection.Similarity,
-    SimilarityThreshold = 70
+    SimilarityThreshold = 50
 };
-foreach (var change in repo.Compare(release.Id, tip.Id, options))
-    if (change.Kind == GitChangeKind.Renamed)
-        Console.WriteLine($"{change.Before!.Value.Path} -> {change.Path} ({change.Similarity}%)");
+GitChange[] changes;
+try
+{
+    changes = repo.Compare(release.Id, tip.Id, options).ToArray();
+}
+catch (GitRenameLimitException)
+{
+    // Retry only if separate deletions and additions are acceptable.
+    changes = repo.Compare(release.Id, tip.Id).ToArray();
+}
+foreach (var change in changes)
+    Console.WriteLine($"{change.Kind} {change.Before?.Path} -> {change.After?.Path}");
 ```
 
 `Exact` pairs compatible entries with identical IDs. `Similarity` also
@@ -362,7 +376,10 @@ scores edited regular files by shared bytes in line fragments of up to
 64 bytes. The default threshold is 50%. Both modes buffer changes and
 report moves at the destination path. Exceeding memory, pair or blob
 budgets raises `GitRenameLimitException` before the first result.
-Pairings can differ from Git when several files compete.
+For path filters, check both `Before?.Path` and `After?.Path`. The first
+matching path can differ across readers. With duplicate content Lokad.Git
+prefers the same basename. libgit2 can pair a different source. Let the
+exception propagate if the caller needs rename identities.
 
 `Diff` uses the same path and rename selection and produces text hunks.
 `DiffStaged` and `DiffUnstaged` compare the index with HEAD and disk.
