@@ -65,7 +65,9 @@ public sealed partial class Repository
             if (update.Target == null && Denied("denydeletes")) return "Deletion denied.";
             if (!name.StartsWith(HeadsPrefix, StringComparison.Ordinal)) return null;
             if ((active ??= repo.CheckedOutBranches(token)).Contains(name)) return "Branch is checked out.";
+            // PushBatch already requires a fast-forward for ordinary branch updates.
             if (old.HasValue && update.Target.HasValue && Denied("denynonfastforwards") &&
+                (update.Force || update.Lease != null) &&
                 !PushBatch.FastForward(this, old.Value, update.Target.Value, token))
                 return "Non-fast-forward denied.";
             return null;

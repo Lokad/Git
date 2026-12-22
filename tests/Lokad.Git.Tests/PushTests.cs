@@ -85,6 +85,8 @@ public sealed class PushTests : IDisposable
         Assert.Equal(other, remote.Resolve("main"));
         Assert.Null(remote.FindReference(Tag));
         remote.SetConfigValues("receive", null, "denyNonFastForwards", ["true"]);
+        var leased = repo.Push("deploy", [new(Main, next, Lease: new(other))], Actor);
+        Assert.Equal(GitPushStatus.Rejected, Assert.Single(leased.Updates).Status);
         var partial = repo.Push("deploy", [new(Main, next, Force: true), new(Tag, tag)], Actor);
         Assert.Equal(GitPushStatus.Rejected, partial.Updates[0].Status);
         Assert.Equal(GitPushStatus.Updated, partial.Updates[1].Status);
