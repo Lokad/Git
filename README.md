@@ -368,16 +368,21 @@ multi-pack-index, keep markers, promisor metadata or cruft timestamps.
 
 ## Repository support
 
-| Area | Support and limits |
+| Operation | Support and limits |
 | --- | --- |
-| Discovery | Bare and working repositories, gitfiles, linked worktrees and common directories. UTF-8 config up to 4 MiB. User config and unconditional includes require explicit `RepositoryOptions`. Enable includes only for trusted input. Conditional includes are unsupported. |
-| Storage | SHA-1 and SHA-256, loose objects, v2 pack indexes and both delta encodings. Each index with its reverse map must fit 256 MiB. Delta chains are limited to 4,096 entries. No alternates, promisor remotes, replacement objects or grafts. |
-| References | Loose and packed refs, reftable v1 and v2, symbolic and detached HEAD. Packed refs, shallow metadata and each reftable file are limited to 32 MiB each. Each stack allows 64 MiB on disk, one million records and 128 MiB of expanded keys and logs. Records and section indexes must fit blocks smaller than 16 MiB. |
-| History | Branches, remotes, tags, unique hex prefixes of at least four digits, `^`, `~`, `^{}` and typed peeling. Time and topological walks, two-dot and symmetric ranges, merge bases and ancestor queries. Tag description considers ten candidates. Renamed annotations requiring a long description are unsupported. |
-| Trees and diffs | Raw paths, executable bits, symlinks and gitlinks. No link traversal, submodule recursion or copy detection. Limits include 64 MiB per metadata object or text read, 128 MiB of active tree data, 1,024 directory levels and 1 MiB per path. Text diffs allow one million lines per input and a 4,096-edit search after trimming common ends. Pure additions and deletions skip the search. |
-| Working trees | Safe UTF-8 paths and full indexes v2–4. Select `index.version` before the first write. The default is v2. Writes preserve the version and invalidate stat data. No split, sparse, extended or assume-unchanged entries. No hooks. |
-| Signatures | Raw objects preserve signatures. Signing and signature verification are unsupported. Configured signing policies and required merge verification block the affected operations. |
-| Transfers | Local paths, file URLs, smart HTTPS and provider-backed SSH. Push sends whole objects. Local push requires complete source history. HTTPS and SSH pushes can stop at shared history, including a shared shallow boundary. Qualify authentication and push policies with your hosting service. |
+| Open a repository | Bare and working repositories, gitfiles, linked worktrees and common directories. |
+| Read configuration | UTF-8, up to 4 MiB. User config and unconditional includes require explicit `RepositoryOptions`. Enable includes only for trusted input. Conditional includes are unsupported. |
+| Read objects | SHA-1 and SHA-256, loose objects, v2 pack indexes and both delta encodings. Each index with its reverse map must fit 256 MiB. Delta chains allow 4,096 entries. No alternates, promisor remotes, replacement objects or grafts. |
+| Resolve refs | Loose and packed refs, reftable v1 and v2, symbolic and detached HEAD. Packed refs, shallow metadata and individual reftable files each allow 32 MiB. |
+| Read reftable stacks | Up to 64 MiB on disk, one million records and 128 MiB of expanded keys and logs per stack. Records and section indexes must fit blocks smaller than 16 MiB. |
+| Resolve revisions | Branches, remotes, tags, unique hex prefixes of at least four digits, `^`, `~`, `^{}` and typed peeling. Tag description considers ten candidates. Renamed annotations requiring a long description are unsupported. |
+| Walk history | Time and topological order, two-dot and symmetric ranges, merge bases and ancestor queries. |
+| Enumerate and compare trees | Raw paths up to 1 MiB, executable bits, symlinks and gitlinks. Up to 1,024 open tree levels including the root and 128 MiB of active tree data. No link traversal, submodule recursion or copy detection. |
+| Read metadata and text | Up to 64 MiB per object or text read. Text diffs allow one million lines per input and a 4,096-edit search after trimming common ends. Pure additions and deletions skip the search. |
+| Write trees and scan working directories | Up to 512 nested directories below the root. Working trees require safe UTF-8 paths. Hooks never run. |
+| Update the index | Full indexes v2–4. Select `index.version` before the first write. The default is v2. Writes preserve the version and invalidate stat data. No split, sparse, extended or assume-unchanged entries. |
+| Handle signatures | Raw objects preserve signatures. Signing and signature verification are unsupported. Configured signing policies and required merge verification block the affected operations. |
+| Transfer objects | Local paths, file URLs, smart HTTPS and provider-backed SSH. Push sends whole objects. Local push requires complete source history. HTTPS and SSH pushes can stop at shared history, including a shared shallow boundary. Qualify authentication and push policies with your hosting service. |
 
 Missing revisions raise `KeyNotFoundException`. Missing objects raise
 `GitObjectNotFoundException`. Ambiguous names and prefixes raise
@@ -403,17 +408,15 @@ this as `git_interop`.
 
 ## Benchmarks
 
-The .NET 11 BenchmarkDotNet harness validates the fixtures outside timed
-regions. Use `--filter '*HistoryBenchmarks*' --job short` for a quick sample.
+See [current timings and gaps](docs/libgit2-performance.md). To reproduce
+the measurements, follow the [managed workload guide](benchmarks/Lokad.Git.Workloads/README.md)
+or the [paired libgit2 instructions](benchmarks/libgit2/README.md).
+
+Validate the .NET 11 BenchmarkDotNet fixtures without timing them.
 
 ```sh
 dotnet run -c Release --project benchmarks/Lokad.Git.Benchmarks -- --smoke
-dotnet run -c Release --project benchmarks/Lokad.Git.Benchmarks -- --filter '*'
 ```
-
-See the [current timings and gaps](docs/libgit2-performance.md),
-[managed workloads on both runtimes](benchmarks/Lokad.Git.Workloads/README.md)
-and [paired libgit2 instructions](benchmarks/libgit2/README.md).
 
 ## Packaging
 
