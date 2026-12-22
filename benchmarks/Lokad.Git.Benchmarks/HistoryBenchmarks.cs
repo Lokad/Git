@@ -20,8 +20,6 @@ public class HistoryBenchmarks
     internal ObjectId Tip => _tip;
     internal ObjectId Previous => _previous;
     internal IReadOnlyList<ObjectId> Commits { get; private set; } = [];
-    internal GitPath Wide => _wide;
-    internal GitPath Deep => _deep;
 
     [GlobalSetup]
     public void Setup()

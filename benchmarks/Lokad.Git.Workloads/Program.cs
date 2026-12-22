@@ -86,15 +86,29 @@ void Measure<T>(string label, Func<T> read, Action<int, T> check, Action<int>? p
     }
 }
 
-void Run<T>(string label, Func<T> read, Func<T, bool> matches)
+void Run<T>(string label, Func<T> read, Func<T, bool> matches, Action<int>? prepare = null)
 {
     void Check(int _, T result)
     {
         if (!matches(result)) throw new InvalidDataException($"Incorrect result for {label}.");
     }
-    for (int i = 0; i < 3; i++) Check(i, read());
+    for (int i = 0; i < 3; i++)
+    {
+        prepare?.Invoke(i);
+        Check(i, read());
+    }
     Console.WriteLine($"# verified {label}");
-    Measure(label, read, Check);
+    Measure(label, read, Check, prepare);
+}
+
+void RunPasses<T>(string label, Func<T> read, Func<T, bool> matches, Action reopen)
+{
+    Run(label + "-first", read, matches, _ => reopen());
+    Run(label + "-second", read, matches, _ =>
+    {
+        reopen();
+        if (!matches(read())) throw new InvalidDataException($"Incorrect first read for {label}.");
+    });
 }
 
 if (snapshot != null)
@@ -653,27 +667,7 @@ foreach (var blob in BlobCase.Cases.Where(b => b.Depth == 50 || b is { Depth: > 
     bool Valid((long Length, bool Spilled) value) => value.Length == expected.Length &&
         value.Spilled == (expected.Length > 1048576) && expected.AsSpan().SequenceEqual(buffer);
     if (warm) Run(label, Read, Valid);
-    if (stages)
-    foreach (bool second in new[] { false, true })
-    {
-        string name = label + (second ? "-second" : "-first");
-        void Check(int _, (long Length, bool Spilled) value)
-        {
-            if (!Valid(value)) throw new InvalidDataException($"Incorrect result for {name}.");
-        }
-        void Prepare(int i)
-        {
-            reader = Repository.Open(fixture.DirectoryPath);
-            if (second) Check(i, Read());
-        }
-        for (int i = 0; i < 3; i++)
-        {
-            Prepare(i);
-            Check(i, Read());
-        }
-        Console.WriteLine($"# verified {name}");
-        Measure(name, Read, Check, Prepare);
-    }
+    if (stages) RunPasses(label, Read, Valid, () => reader = Repository.Open(fixture.DirectoryPath));
 }
 
 foreach (int size in new[] { 65536, 2 << 20 })
@@ -954,26 +948,7 @@ if ((large || smoke) && Include("raw-passes"))
         }
         bool Valid(byte[] data) => data.AsSpan().SequenceEqual(expected);
         string label = $"raw-passes-{total}";
-        foreach (bool second in new[] { false, true })
-        {
-            void Check(int _, byte[] data)
-            {
-                if (!Valid(data)) throw new InvalidDataException("Incorrect packed bytes.");
-            }
-            void Prepare(int i)
-            {
-                reader = Repository.Open(fixture.DirectoryPath);
-                if (second) Check(i, Read());
-            }
-            for (int i = 0; i < 3; i++)
-            {
-                Prepare(i);
-                Check(i, Read());
-            }
-            string name = label + (second ? "-second" : "-first");
-            Console.WriteLine($"# verified {name}");
-            Measure(name, Read, Check, Prepare);
-        }
+        RunPasses(label, Read, Valid, () => reader = Repository.Open(fixture.DirectoryPath));
         Run(label + "-repeated", Read, Valid);
     }
 }
