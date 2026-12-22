@@ -3,9 +3,18 @@
 ## What this means for an application
 
 On this Linux VM, a release report after publication took **168–169 µs**
-with Lokad.Git and **193–194 µs** with libgit2. Opening a repository with
-10,000 packed refs cost Lokad.Git 26–29 µs extra. For a service that
-repeatedly queries the same repository, keep a reader open.
+with Lokad.Git and **193–194 µs** with libgit2. Three of 92 cases took
+over 1.30× as long in both runs. We keep these checks for early error
+detection and fresh reads.
+
+- **Opening a repository with 10,000 packed refs** costs 26–29 µs extra.
+  Checking the whole table rejects malformed entries and unsupported
+  replacement refs at open time. libgit2 loads packed refs on demand.
+  Reuse an open repository when possible.
+- **Repeated 4 KiB reads at delta depths 1 and 32** cost about 2 µs extra.
+  Each read reopens the pack and checks the encoded bytes to detect
+  replacement or damage even when timestamps match. The application
+  retains control of .NET's process-wide file locking policy.
 
 The paired tables give the range of two run medians. A ratio above 1
 means Lokad.Git took longer. Managed bytes are per request in the first
@@ -51,19 +60,16 @@ parents. The Git-repacked inputs use default compression and delta search.
 
 For full walks the managed API decodes commits while libgit2’s revwalk
 returns IDs. Both write the same IDs to the output. Blob calls include
-copying every byte. Each independent `ReadObject` checks the index,
-reopens the pack and compares the encoded bytes before reusing a verified
-delta chain. libgit2 retains mapped pack windows. If you need a second
-pass over the same verified snapshot, keep the `GitObject` alive and set
+copying every byte. libgit2 retains mapped pack windows. For a second pass
+over the same verified snapshot, keep the `GitObject` alive and set
 `obj.Content.Position = 0`. Call `ReadObject` again to check current storage.
 
 ## References
 
-All rows except the small control use 10,000 packed names. Lokad.Git checks
-the entire packed table on open to reject malformed and replacement refs.
-libgit2 loads packed refs on demand. The cost difference disappears when
-the request includes a qualified tag lookup. Use `ReadCommitPair` when a
-report needs two commits. It shares packed table checks within a request.
+All rows except the small control use 10,000 packed names. The extra cost
+of opening disappears when the request includes a qualified tag lookup.
+Use `ReadCommitPair` for two commits. It shares packed table checks
+within a request.
 
 | Request | Lokad.Git µs | libgit2 µs | Time ratio | Managed B |
 | --- | ---: | ---: | ---: | ---: |
