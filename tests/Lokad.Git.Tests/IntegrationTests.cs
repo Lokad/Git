@@ -191,6 +191,13 @@ public sealed class IntegrationTests : IDisposable
         repo.Rebase(upstream, Actor);
         Put("f", "resolved");
         repo.Stage(new("f"));
+        // Losing the rebase target must not consume the next commit in the replay list.
+        string file = At(".git/lokad-integration");
+        string state = File.ReadAllText(file);
+        File.WriteAllText(file, state.Replace($"onto {upstream}\n", ""));
+        Assert.Throws<InvalidDataException>(() => Repository.Open(Root).ContinueIntegration(Actor));
+        Assert.Equal(c, repo.Resolve("main"));
+        File.WriteAllText(file, state);
         var result = Repository.Open(Root).ContinueIntegration(Actor);
         Assert.Equal(GitIntegrationStatus.Committed, result.Status);
         Assert.Equal(result.Head, repo.Resolve("main"));
