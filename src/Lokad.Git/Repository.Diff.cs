@@ -21,7 +21,8 @@ public sealed partial class Repository
 
     /// <summary>Compares working files with their resolved index entries using canonical bytes.
     /// Excludes untracked files and never stores unstaged content in the repository.</summary>
-    /// <remarks>Set ignoreCrAtEol to ignore a CR immediately before LF when comparing text lines.</remarks>
+    /// <remarks>Set ignoreCrAtEol to ignore a CR immediately before LF when comparing text lines.
+    /// A missing final newline remains significant.</remarks>
     public IEnumerable<GitPatch> DiffUnstaged(int contextLines = 3, bool ignoreCrAtEol = false,
         CancellationToken cancellationToken = default)
     {

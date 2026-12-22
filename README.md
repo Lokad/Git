@@ -145,11 +145,17 @@ var commit = repo.Commit(actor, actor, "Update release notes\n"u8);
 repo.CreateAnnotatedTag("v2", commit, actor, "Release 2\n"u8);
 ```
 
-`Status()` compares HEAD, the index and disk. `CompareStaged()` and
-`CompareUnstaged()` list changes separately. Unstaged IDs may exist only
-on disk. Pass `ignoreCrAtEol: true` to `CompareUnstaged` or `DiffUnstaged`
-to ignore CR before LF in text up to 64 MiB. Binary and mode changes
-remain visible. `ReadIndex()` includes conflict stages.
+`Status()` compares HEAD, the index and disk. `CompareStaged()` lists
+staged changes. `CompareUnstaged()` and `DiffUnstaged()` compare resolved
+index entries with disk, excluding staged-only changes and untracked
+files. Unstaged IDs may exist only on disk. For a clean-tree check,
+also check `ReadIndex()` for stages other than `GitIndexStage.Resolved`
+and propagate read errors.
+
+Pass `ignoreCrAtEol: true` to either unstaged API to ignore CR before LF
+in text up to 64 MiB. Binary and mode changes remain visible. Adding
+or removing the final newline always counts as a change. Git's
+`diff --ignore-cr-at-eol` can hide it on a nonempty last line.
 
 - `Stage(path)` stages a file or directory. `StageAll()` covers the whole
   worktree. Staging checks file bytes even when metadata matches

@@ -61,7 +61,8 @@ public sealed partial class Repository
         StagedChanges(ReadIndex(cancellationToken), RequireHead(cancellationToken), cancellationToken).ToArray();
 
     /// <summary>Compares resolved index entries to working files, excluding untracked files.</summary>
-    /// <param name="ignoreCrAtEol">Ignore a CR immediately before LF in text, subject to the text size limit.</param>
+    /// <param name="ignoreCrAtEol">Ignore a CR immediately before LF in text, subject to the text size limit.
+    /// A missing final newline remains significant.</param>
     /// <param name="cancellationToken">Cancels the comparison.</param>
     public IReadOnlyList<GitChange> CompareUnstaged(bool ignoreCrAtEol = false, CancellationToken cancellationToken = default) =>
         ignoreCrAtEol ? UnstagedContent(true, cancellationToken).Select(f => f.Change).ToArray() :

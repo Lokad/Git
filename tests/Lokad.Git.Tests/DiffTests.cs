@@ -206,4 +206,20 @@ public sealed class DiffTests : IDisposable
         Assert.Equal(1, patch.Deletions);
         Assert.Equal("new\r\n", Encoding.UTF8.GetString(Assert.Single(patch.Hunks).Lines.Last().Bytes.Span));
     }
+
+    [GitTheory]
+    [InlineData("z\n", "z", false)]
+    [InlineData("z", "z\n", false)]
+    [InlineData("z\r\n", "z", false)]
+    [InlineData("", "\n", true)]
+    public async Task IgnoringCrStillReportsFinalNewlineChanges(string before, string after, bool gitReportsChange)
+    {
+        var repo = Repository.Init(Root);
+        repo.HardReset(Commit(repo, [], (".gitattributes", "*.dat -text\n"), ("x.dat", before)), Actor);
+        Put("x.dat", after);
+        var stat = await GitCli.RunAsync(Root, "diff", "--ignore-cr-at-eol", "--numstat");
+        Assert.Equal(gitReportsChange ? "1\t0\tx.dat\n" : "", Encoding.UTF8.GetString(stat));
+        Assert.Single(repo.CompareUnstaged(ignoreCrAtEol: true));
+        Assert.Single(Assert.Single(repo.DiffUnstaged(ignoreCrAtEol: true)).Hunks);
+    }
 }
