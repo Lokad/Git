@@ -10,6 +10,14 @@ public sealed partial class Repository
         return ChangeWorktree(revision, null, committer, null, cancellationToken);
     }
 
+    /// <summary>Checks out an exact commit and detaches HEAD without resolving any reference name.
+    /// Carries compatible staged and unstaged changes as in <see cref="Checkout"/>.</summary>
+    public ObjectId CheckoutDetached(ObjectId commit, GitIdentity committer, CancellationToken cancellationToken = default)
+    {
+        CheckFormat(commit);
+        return ChangeWorktree(null, commit, committer, null, cancellationToken);
+    }
+
     /// <summary>Resets the current branch or detached HEAD, index and tracked files to an exact commit.
     /// Matching tracked files remain in place. Requires the effective origin URL in a clone.
     /// Untracked collisions must be cleaned separately.</summary>
@@ -19,7 +27,7 @@ public sealed partial class Repository
         CancellationToken cancellationToken = default)
     {
         CheckFormat(target);
-        ChangeWorktree(null, target, committer, expectedOrigin, cancellationToken);
+        ChangeWorktree(null, target, committer, expectedOrigin, cancellationToken, hardReset: true);
     }
 
     /// <summary>Moves the current branch or detached HEAD, keeping the index and working files.</summary>
@@ -85,13 +93,13 @@ public sealed partial class Repository
         return updates;
     }
 
-    internal ObjectId ChangeWorktree(string? revision, ObjectId? reset, GitIdentity committer, string? expectedOrigin,
-        CancellationToken token, Action<string>? beforeWrite = null)
+    internal ObjectId ChangeWorktree(string? revision, ObjectId? commit, GitIdentity committer, string? expectedOrigin,
+        CancellationToken token, Action<string>? beforeWrite = null, bool hardReset = false)
     {
         ArgumentNullException.ThrowIfNull(committer);
         token.ThrowIfCancellationRequested();
         using var configLock = new GitLockFile(Path.Combine(CommonDirectory, "config"));
-        var repo = WorkingCopy(reset.HasValue, expectedOrigin);
+        var repo = WorkingCopy(hardReset, expectedOrigin);
         var paths = new WorktreePaths(repo);
         using var transaction = new MetadataTransaction();
         var indexPath = Path.Combine(GitDirectory, "index");
@@ -100,13 +108,14 @@ public sealed partial class Repository
         var stats = _layout.VerifyWorktreeContent ? null : new Dictionary<GitTreeEntry, IndexStat>();
         var (entries, version) = repo.ReadIndexForUpdate(token, stats);
         var head = repo.RequireHead(token);
-        var updates = HeadUpdates(head, reset);
+        var updates = HeadUpdates(head, hardReset ? commit : null);
         ObjectId target;
 
-        if (reset is { } exact)
+        if (commit is { } exact)
         {
             target = exact;
-            repo.SaveOriginalHead(transaction, updates, head, token);
+            if (hardReset) repo.SaveOriginalHead(transaction, updates, head, token);
+            else updates.Add(new("HEAD", head.Value, new(target)));
         }
         else
         {
@@ -134,10 +143,10 @@ public sealed partial class Repository
         }
 
         using var plan = new WorktreeChanges(repo, paths, token, stats);
-        var next = plan.Prepare(head.Id, target, entries, reset.HasValue);
+        var next = plan.Prepare(head.Id, target, entries, hardReset);
         transaction.Stage(indexPath, stream => WorktreeIndex.Write(stream, Format, next, token, version, stats), token);
         repo._refs.StageUpdates(transaction, repo, updates, committer,
-            reset.HasValue ? $"reset: moving to {target}" : $"checkout: moving to {revision}", token, allowRootRefs: true);
+            hardReset ? $"reset: moving to {target}" : $"checkout: moving to {revision ?? target.ToString()}", token, allowRootRefs: true);
         var changed = new List<GitPath>();
         try
         {

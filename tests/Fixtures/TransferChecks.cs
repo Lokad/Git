@@ -29,7 +29,7 @@ internal static class TransferChecks
         if (fetched.FetchHead != tip || !exact.IsShallow(tip) || exact.FindReference("HEAD")?.Id != null ||
             exact.EnumerateReferences(token).Any() || exact.ReadIndex(token).Count != 0)
             throw new InvalidDataException("Exact fetch must leave branches, HEAD and the index alone.");
-        if (exact.Checkout(tip.ToString(), actor, token) != tip)
+        if (exact.CheckoutDetached(tip, actor, token) != tip)
             throw new InvalidDataException("Wrong shallow checkout.");
         await Fetch(new() { ExactCommit = tip, Deepen = 1 });
         if (!exact.IsShallow(parent) || exact.Resolve("HEAD~1") != parent)
@@ -38,7 +38,7 @@ internal static class TransferChecks
         if (exact.IsShallow(parent) || exact.Resolve("HEAD~2") != first)
             throw new InvalidDataException("Wrong unshallow result.");
         // Make a fallback to either the remote default branch or stale FETCH_HEAD observable.
-        exact.Checkout(first.ToString(), actor, token);
+        exact.CheckoutDetached(first, actor, token);
         var missing = ObjectId.Parse(new string('1', tip.ToString().Length));
         try
         {

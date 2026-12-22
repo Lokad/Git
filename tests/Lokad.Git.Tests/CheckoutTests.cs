@@ -11,6 +11,28 @@ public sealed class CheckoutTests : IDisposable
     public void Dispose() => _root.DeleteFixture();
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void CheckoutDetachedIgnoresBranchesAndTagsNamedAfterTheRequestedId(bool sha256)
+    {
+        using var source = new ReaderFixture(sha256, true);
+        var repo = Repository.Clone(source.DirectoryPath, Target);
+        var tip = ObjectId.Parse(source.TipId);
+        var parent = ObjectId.Parse(source.TaggedCommitId);
+        repo.CreateBranch(parent.ToString(), tip, Ada);
+        repo.CreateTag(parent.ToString(), tip, Ada);
+        var result = repo.Fetch("origin", Ada, new() { ExactCommit = parent, Depth = 1 });
+        Assert.Equal(parent, result.FetchHead);
+        Assert.Equal(tip, repo.Checkout(parent.ToString(), Ada));
+        Assert.Equal("refs/heads/" + parent, repo.FindReference("HEAD")!.SymbolicTarget);
+        Assert.Equal(parent, repo.CheckoutDetached(parent, Ada));
+        Assert.Null(repo.FindReference("HEAD")!.SymbolicTarget);
+        Assert.Equal(parent, repo.Resolve("HEAD"));
+        Assert.Equal(tip, repo.FindReference("refs/heads/" + parent)!.Id);
+        Assert.Equal(ReaderFixture.TaggedFileContent, File.ReadAllBytes(At(ReaderFixture.FilePath)));
+    }
+
+    [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public void SwitchesDetachesAndResetsTheCurrentBranch(bool sha256)
@@ -181,7 +203,7 @@ public sealed class CheckoutTests : IDisposable
         repo.HardReset(first, Ada);
         File.WriteAllText(At("b"), "edit");
         File.SetLastWriteTimeUtc(At("b"), stamp.AddDays(1));
-        repo.Checkout(next.ToString(), Ada);
+        repo.CheckoutDetached(next, Ada);
         // Keep the new entry outside the index timestamp race on coarse filesystems.
         File.SetLastWriteTimeUtc(At(".git/index"), File.GetLastWriteTimeUtc(At("c")).AddSeconds(2));
         var stats = new Dictionary<GitTreeEntry, IndexStat>();

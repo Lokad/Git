@@ -162,7 +162,7 @@ public sealed class MirrorTests : IDisposable
             clone.Fetch("origin", Ada, new() { Prune = true, Tags = GitFetchTags.None });
             Assert.Equal(topic, clone.FindReference("refs/remotes/origin/topic") != null);
             Assert.Equal(requested, clone.Resolve("origin/main"));
-            clone.Checkout(requested.ToString(), Ada);
+            clone.CheckoutDetached(requested, Ada);
             Assert.Null(clone.FindReference("HEAD")?.SymbolicTarget);
             var fresh = Path.Combine(_root.FullName, "fresh-" + requested);
             await GitCli.RunAsync(_root.FullName, "clone", "--no-local", "-c",

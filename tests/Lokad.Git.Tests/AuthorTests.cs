@@ -43,7 +43,7 @@ public sealed class AuthorTests : IDisposable
         Assert.Equal(Actor.When.Offset, actual.Committer.When.Offset);
         Assert.Equal(amended, repo.ResolveCommit("HEAD"));
         Assert.Contains($"{second} {amended}", File.ReadAllText(At(".git/logs/HEAD")));
-        repo.Checkout(first.ToString(), Actor);
+        repo.CheckoutDetached(first, Actor);
         var detached = repo.Commit(Author, Actor, "detached"u8, new() { AllowEmpty = true });
         Assert.Equal(first, Assert.Single(repo.ReadCommit(detached).Parents));
         Assert.Equal(amended, repo.Resolve("main"));

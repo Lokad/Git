@@ -241,10 +241,12 @@ A verified pack may remain after interruption.
 For a depth-one checkout, use the result of the exact request. This avoids
 checking out a stale `FETCH_HEAD` after a failed transfer. Here `id` is a
 full commit ID, `repo` is a working repository and `actor` is a `GitIdentity`.
+`CheckoutDetached` bypasses branches and tags named after the ID.
 
 ```csharp
 var result = repo.Fetch("origin", actor, new() { ExactCommit = id, Depth = 1 });
-repo.Checkout(result.FetchHead!.Value.ToString(), actor);
+if (result.FetchHead != id) throw new InvalidDataException("Unexpected fetch result.");
+repo.CheckoutDetached(id, actor);
 ```
 
 Use `Deepen` to extend shallow history or `Unshallow` to fetch the

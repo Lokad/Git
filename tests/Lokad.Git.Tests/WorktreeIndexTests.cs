@@ -46,7 +46,7 @@ public sealed class WorktreeIndexTests
             Assert.Equal(GitIntegrationStatus.FastForwarded, repo.Merge(tip, actor).Status);
             CheckVersion();
             Assert.Equal("updated\n", File.ReadAllText(file));
-            repo.Checkout(basis.ToString(), actor);
+            repo.CheckoutDetached(basis, actor);
             CheckVersion();
             Assert.Equal("initial\n", File.ReadAllText(file));
         }
