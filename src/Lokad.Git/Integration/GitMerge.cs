@@ -18,6 +18,8 @@ public enum GitIntegrationStatus
     UpToDate,
     /// <summary>HEAD advanced directly to an existing commit.</summary>
     FastForwarded,
+    /// <summary>HEAD moved to the rebase target because every replayed change was empty.</summary>
+    RebasedWithoutCommits,
     /// <summary>One or more commits were created.</summary>
     Committed,
     /// <summary>The index contains unresolved stages. Resolve them and continue or abort.</summary>

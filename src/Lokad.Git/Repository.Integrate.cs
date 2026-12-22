@@ -204,7 +204,7 @@ public sealed partial class Repository
         var next = state.Kind == IntegrationKind.Rebase && ReadCommit(state.Current, token).TreeId == tree
             ? state.Current : WriteCommit(tree, parents, source?.Author ?? actor, actor, message, source?.EncodingName, token);
         if (state.Kind == IntegrationKind.Rebase)
-            return Replay(state.Original, state.Branch, next, state.Remaining, actor, token);
+            return Replay(state.Original, state.Branch, state.Onto!.Value, next, state.Remaining, actor, token);
         return new(GitIntegrationStatus.Committed, next, Snapshot(next, token));
     }
 
@@ -215,11 +215,11 @@ public sealed partial class Repository
         if (IsAncestor(original, onto, token)) return new(GitIntegrationStatus.FastForwarded, onto, Snapshot(onto, token));
         var todo = WalkRange(onto, original, order: GitHistoryOrder.Topological, cancellationToken: token)
             .Where(c => c.Parents.Count < 2).Select(c => c.Id).Reverse().ToArray();
-        return Replay(original, head.SymbolicTarget, onto, todo, actor, token);
+        return Replay(original, head.SymbolicTarget, onto, onto, todo, actor, token);
     }
 
-    private Transition Replay(ObjectId original, string? branch, ObjectId current, ObjectId[] todo, GitIdentity actor,
-        CancellationToken token)
+    private Transition Replay(ObjectId original, string? branch, ObjectId onto, ObjectId current,
+        ObjectId[] todo, GitIdentity actor, CancellationToken token)
     {
         for (int i = 0; i < todo.Length; i++)
         {
@@ -228,13 +228,14 @@ public sealed partial class Repository
             var snapshot = CombineTrees(source.Parents.Count == 0 ? null : source.Parents[0], current, source.Id, token);
             if (snapshot.Conflicts.Length != 0)
             {
-                var state = new IntegrationState(IntegrationKind.Rebase, original, branch, current, source.Id, todo[(i + 1)..]);
+                var state = new IntegrationState(IntegrationKind.Rebase, original, branch, current, source.Id, todo[(i + 1)..], onto);
                 return new(GitIntegrationStatus.Conflicts, original, snapshot, state, source.RawMessage.ToArray());
             }
             var tree = WriteTree(snapshot.Files, token);
             if (tree != ReadCommit(current, token).TreeId)
                 current = WriteCommit(tree, [current], source.Author, actor, source.RawMessage.Span, source.EncodingName, token);
         }
-        return new(GitIntegrationStatus.Committed, current, Snapshot(current, token));
+        var status = current == onto ? GitIntegrationStatus.RebasedWithoutCommits : GitIntegrationStatus.Committed;
+        return new(status, current, Snapshot(current, token));
     }
 }

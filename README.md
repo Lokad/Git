@@ -261,7 +261,9 @@ fast-forwards when possible. Choose `GitMergeMode.FastForwardOnly` to
 reject divergence or `NoFastForward` to record a merge commit.
 `CherryPick` and `Revert` need a one-based mainline parent for merges.
 `Rebase` replays non-merge commits in topological order and skips empty
-results. `PullAsync(actor, mode)` fetches the configured upstream and
+results. If every change is skipped on divergent branches, HEAD moves
+to the upstream tip and the status is `RebasedWithoutCommits`.
+`PullAsync(actor, mode)` fetches the configured upstream and
 applies `FastForwardOnly`, `Merge` or `Rebase`.
 
 On conflict, the original branch stays at its old tip. Inspect the result’s

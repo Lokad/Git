@@ -131,6 +131,43 @@ public sealed class IntegrationTests : IDisposable
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RebaseReportsWhetherAnyChangesSurvived(bool keepLast)
+    {
+        var repo = Repository.Init(Root);
+        var root = Commit(repo, [], ("f", "base"));
+        var upstream = Commit(repo, [root], ("f", "same"));
+        var local = repo.WriteCommit(repo.ReadCommit(upstream).TreeId, [root], Author, Actor, "local"u8);
+        if (keepLast) local = Commit(repo, [local], ("f", "same"), ("extra", "added"));
+        repo.HardReset(local, Actor);
+        var result = repo.Rebase(upstream, Actor);
+        Assert.Equal(keepLast ? GitIntegrationStatus.Committed : GitIntegrationStatus.RebasedWithoutCommits, result.Status);
+        Assert.Equal(upstream, keepLast ? Assert.Single(repo.ReadCommit(result.Head).Parents) : result.Head);
+        Assert.Equal(result.Head, repo.Resolve("HEAD"));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ResolvingWithUpstreamContentPreservesEarlierReplayOutcome(bool replayFirst)
+    {
+        var repo = Repository.Init(Root);
+        var root = Commit(repo, [], ("f", "base"));
+        var upstream = Commit(repo, [root], ("f", "upstream"));
+        var parent = replayFirst ? Commit(repo, [root], ("f", "base"), ("extra", "added")) : root;
+        var local = replayFirst ? Commit(repo, [parent], ("f", "local"), ("extra", "added"))
+            : Commit(repo, [parent], ("f", "local"));
+        repo.HardReset(local, Actor);
+        Assert.Equal(GitIntegrationStatus.Conflicts, repo.Rebase(upstream, Actor).Status);
+        Put("f", "upstream");
+        repo.Stage(new("f"));
+        var result = Repository.Open(Root).ContinueIntegration(Actor);
+        Assert.Equal(replayFirst ? GitIntegrationStatus.Committed : GitIntegrationStatus.RebasedWithoutCommits, result.Status);
+        Assert.Equal(upstream, replayFirst ? Assert.Single(repo.ReadCommit(result.Head).Parents) : result.Head);
+    }
+
+    [Theory]
     [InlineData(GitReferenceStorage.Files)]
     [InlineData(GitReferenceStorage.Reftable)]
     public void RebaseContinuesThroughAConflictWithoutPublishingIntermediateTips(GitReferenceStorage storage)
