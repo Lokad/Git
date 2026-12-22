@@ -53,8 +53,9 @@ public sealed partial class Repository
         var previous = _refs.ReadShallow(cancellationToken);
         var boundaries = source.FetchBoundaries(options, selection.Wants.Values, previous, cancellationToken);
 
-        var proof = BeginFetchProof(source, selection, local, boundaries, cancellationToken);
-        if (proof != null && selection.Wants.Values.All(proof.Known.ContainsKey))
+        selection.FindTags(local, (_, id) => source.Peel(id, null, cancellationToken), cancellationToken);
+        var proof = BeginFetchProof(source, selection, boundaries, cancellationToken);
+        if (proof != null && selection.PendingTags.Count == 0 && selection.Wants.Values.All(proof.Known.ContainsKey))
         {
             var updates = PlanFetch(source, selection, local, cancellationToken);
             afterPack?.Invoke();
@@ -64,24 +65,12 @@ public sealed partial class Repository
         }
         using var pack = new IncomingPack(this);
         var kinds = CopyMissing(source, selection.Wants.Values, boundaries, pack, cancellationToken, proof?.Known, proof?.TipTrees);
-        if (options.Tags == GitFetchTags.Auto && !options.ExactCommit.HasValue)
-        {
-            var tags = new List<ObjectId>();
-            foreach (var (name, id) in advertised)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                if (!name.StartsWith("refs/tags/", StringComparison.Ordinal) || local.ContainsKey(name) ||
-                    selection.Wants.ContainsKey(name) || selection.Excluded(name)) continue;
-                if (!kinds.ContainsKey(id) && !kinds.ContainsKey(source.Peel(id, null, cancellationToken))) continue;
-                selection.AddTag(name, id);
-                tags.Add(id);
-            }
-            CopyMissing(source, tags, boundaries, pack, cancellationToken, kinds);
-        }
+        if (selection.PendingTags.Count != 0)
+            CopyMissing(source, selection.FollowTags(kinds), boundaries, pack, cancellationToken, kinds);
 
         var changes = PlanFetch(source, selection, local, cancellationToken);
         pack.Prepare(cancellationToken);
-        proof?.Complete(this, source, pack, kinds, cancellationToken);
+        proof?.Complete(this, source, pack, selection, cancellationToken);
         pack.Publish(cancellationToken);
         afterPack?.Invoke();
         cancellationToken.ThrowIfCancellationRequested();

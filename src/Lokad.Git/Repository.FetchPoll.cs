@@ -9,16 +9,17 @@ public sealed partial class Repository
     private volatile FetchProof? _verifiedPoll;
 
     private FetchProof? BeginFetchProof(Repository? source, FetchSelection selection,
-        Dictionary<string, GitReference> local, IReadOnlySet<ObjectId> boundaries, CancellationToken token)
+        IReadOnlySet<ObjectId> boundaries, CancellationToken token)
     {
-        if (_layout.FullVerification || boundaries.Count != 0 || !selection.CanReuseConnectivity(local)) return null;
-        return FetchProof.Begin(this, source, selection.Wants.Values, _verifiedPoll, token);
+        if (_layout.FullVerification || boundaries.Count != 0 || !selection.CanReuseConnectivity) return null;
+        return FetchProof.Begin(this, source, selection, _verifiedPoll, token);
     }
 
     internal sealed class FetchProof
     {
         private readonly Dictionary<string, byte[]> _receiver;
         private readonly Dictionary<string, byte[]>? _source;
+        private readonly HashSet<FetchSelection.AutoTag> _unreachable = [];
         internal bool Retain { get; private set; }
         internal readonly Dictionary<ObjectId, ObjectId> TipTrees = new(ObjectId.DigestComparer.Instance);
         internal Dictionary<ObjectId, GitObjectKind> Known { get; private set; } = new(ObjectId.DigestComparer.Instance);
@@ -29,7 +30,7 @@ public sealed partial class Repository
             _source = source;
         }
 
-        internal static FetchProof? Begin(Repository repo, Repository? source, IEnumerable<ObjectId> wants,
+        internal static FetchProof? Begin(Repository repo, Repository? source, FetchSelection selection,
             FetchProof? previous, CancellationToken token)
         {
             var receiver = Capture(repo, token);
@@ -37,23 +38,34 @@ public sealed partial class Repository
             var remote = source == null ? null : Capture(source, token);
             if (source != null && remote == null) return null;
             var proof = new FetchProof(receiver, remote);
-            bool reuse = previous != null && Matches(previous._receiver, receiver) &&
-                (source == null || previous._source != null && Matches(previous._source, remote, source, token));
-            if (reuse)
+            foreach (var id in selection.Wants.Values) proof.TipTrees[id] = default;
+            if (previous == null || !Matches(previous._receiver, receiver) ||
+                source != null && (previous._source == null || !Matches(previous._source, remote, source, token)))
+                return proof;
+
+            // Presence in an old walk does not prove reachability from today's
+            // roots. Reuse a negative answer only for the same graph and tag.
+            if (previous._unreachable.Count != 0 && previous.TipTrees.Count == proof.TipTrees.Count &&
+                previous.TipTrees.Keys.All(proof.TipTrees.ContainsKey) && remote?.Count == previous._source?.Count)
             {
-                foreach (var (id, kind) in previous!.Known)
-                {
-                    proof.Known[id] = kind;
-                    if (kind == GitObjectKind.Commit) proof.Known[previous.TipTrees[id]] = GitObjectKind.Tree;
-                }
+                foreach (var tag in selection.PendingTags)
+                    if (previous._unreachable.Contains(tag)) proof._unreachable.Add(tag);
+                selection.PendingTags.RemoveAll(proof._unreachable.Contains);
             }
-            foreach (var id in wants)
-                proof.TipTrees[id] = reuse ? previous!.TipTrees.GetValueOrDefault(id) : default;
+            if (selection.PendingTags.Any(tag => !proof.TipTrees.ContainsKey(tag.Target))) return proof;
+
+            foreach (var (id, tree) in previous.TipTrees)
+            {
+                var kind = previous.Known[id];
+                proof.Known[id] = kind;
+                if (kind == GitObjectKind.Commit) proof.Known[tree] = GitObjectKind.Tree;
+                if (proof.TipTrees.ContainsKey(id)) proof.TipTrees[id] = tree;
+            }
             return proof;
         }
 
         internal void Complete(Repository repo, Repository? source, IncomingPack pack,
-            Dictionary<ObjectId, GitObjectKind> kinds, CancellationToken token)
+            FetchSelection selection, CancellationToken token)
         {
             // Bind the new proof to the verified quarantine bytes, before
             // moving them into storage. The receiver is rechecked under lock.
@@ -62,7 +74,9 @@ public sealed partial class Repository
                 string index = Path.Combine(repo.CommonDirectory, "objects", "pack", Path.GetFileName(path) + ".idx");
                 _receiver[index] = Digest(path + ".idx", token);
             }
-            Known = TipTrees.Keys.ToDictionary(id => id, id => kinds[id], ObjectId.DigestComparer.Instance);
+            foreach (var tag in selection.PendingTags)
+                if (!selection.Wants.ContainsKey(tag.Name)) _unreachable.Add(tag);
+            Known = selection.Wants.Values.Distinct().ToDictionary(id => id, id => Known[id], ObjectId.DigestComparer.Instance);
             Retain = source == null || Matches(_source!, Capture(source, token));
         }
 

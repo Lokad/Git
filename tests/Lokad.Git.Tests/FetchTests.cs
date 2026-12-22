@@ -328,4 +328,36 @@ public sealed class FetchTests : IDisposable
         Assert.Throws<GitObjectNotFoundException>(() => repo.ReadObject(invalid));
         Assert.Equal(ObjectId.Parse(source.TipId), repo.Resolve("main"));
     }
+
+    [Fact]
+    public void AutomaticTagsFollowSelectedHistoryAcrossRewritesAndExclusions()
+    {
+        using var source = new ReaderFixture(false, true);
+        var repo = Mirror(source);
+        repo.Fetch("origin", Ada, new() { Tags = GitFetchTags.None });
+        Put(source, "heads/main", source.FirstCommitId);
+        Put(source, "tags/future", source.TipId);
+        Put(source, "tags/excluded", source.FirstCommitId);
+        var options = new GitFetchOptions
+        {
+            RefSpecs = ["+refs/heads/*:refs/remotes/origin/*", "^refs/tags/excluded"], Prune = true
+        };
+        GitFetchResult Poll() => repo.Fetch("origin", Ada, options);
+
+        // All the commits are present, including the abandoned branch tip.
+        Poll();
+        Assert.Empty(Poll().Updates);
+        Assert.Null(repo.FindReference("refs/tags/v1"));
+        Assert.Null(repo.FindReference("refs/tags/future"));
+        Assert.Null(repo.FindReference("refs/tags/excluded"));
+
+        Put(source, "tags/future", source.FirstCommitId);
+        Assert.Single(Poll().Updates);
+        Assert.Equal(ObjectId.Parse(source.FirstCommitId), repo.Resolve("future"));
+        Put(source, "heads/main", source.TipId);
+        Assert.Equal(2, Poll().Updates.Count);
+        Assert.Equal(ObjectId.Parse(source.TaggedCommitId), repo.PeelTag("v1"));
+        Assert.Null(repo.FindReference("refs/tags/excluded"));
+        Assert.Empty(Poll().Updates);
+    }
 }

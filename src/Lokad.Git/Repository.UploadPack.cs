@@ -44,8 +44,9 @@ public sealed partial class Repository
         transaction.Reserve(Path.Combine(CommonDirectory, "shallow"));
         var previous = _refs.ReadShallow(token);
         var next = new HashSet<ObjectId>(previous);
-        var proof = BeginFetchProof(null, selection, local, previous, token);
-        if (proof != null && selection.Wants.Values.All(proof.Known.ContainsKey))
+        selection.FindTags(local, (name, id) => refs.Peeled.GetValueOrDefault(name, id), token);
+        var proof = BeginFetchProof(null, selection, previous, token);
+        if (proof != null && selection.PendingTags.Count == 0 && selection.Wants.Values.All(proof.Known.ContainsKey))
         {
             await connection.CompleteAsync(token).ConfigureAwait(false);
             var updates = PlanFetch(this, selection, local, token);
@@ -60,12 +61,11 @@ public sealed partial class Repository
         var requested = wants.Where(id => requestAll || proof?.Known.ContainsKey(id) != true && !Present(id)).ToList();
         // include-tag covers targets sent in the pack. An annotation on a
         // common object must itself be wanted, even on a branch-only poll.
-        var candidates = selection.AutomaticTags(local).ToArray();
-        foreach (var (name, id) in candidates)
+        foreach (var tag in selection.PendingTags)
         {
             token.ThrowIfCancellationRequested();
-            if (refs.Peeled.TryGetValue(name, out var target) && Present(target) && !Present(id))
-                requested.Add(id);
+            if (tag.Id != tag.Target && (proof?.Known.ContainsKey(tag.Target) == true || Present(tag.Target)) &&
+                !Present(tag.Id)) requested.Add(tag.Id);
         }
         if (requested.Count > 0)
         {
@@ -98,27 +98,19 @@ public sealed partial class Repository
         foreach (var boundary in previous)
             if (!next.Contains(boundary) && !kinds.ContainsKey(boundary))
                 throw new InvalidDataException("Remote removed an unrelated shallow boundary.");
-        if (candidates.Length != 0)
+        if (selection.PendingTags.Count != 0)
         {
-            var tags = new List<ObjectId>();
-            foreach (var (name, id) in candidates)
-            {
-                token.ThrowIfCancellationRequested();
-                if (!kinds.ContainsKey(refs.Peeled.GetValueOrDefault(name, id))) continue;
-                selection.AddTag(name, id);
-                tags.Add(id);
-            }
-            VisitObjects(tags, ObjectWalk.Reachable, null, token, next, kinds, pack.VerifiedStore);
+            VisitObjects(selection.FollowTags(kinds), ObjectWalk.Reachable, null, token, next, kinds, pack.VerifiedStore);
             // The advertisement is only a hint. Check the actual chain
             // against the selected history before publishing either pack or refs.
             using var incoming = pack.VerifiedStore == null ? null : new PackStore.Cursor(pack.VerifiedStore);
             using var stored = new PackStore.Cursor(_packs);
-            foreach (var (name, id) in candidates)
-                if (selection.Wants.ContainsKey(name) && refs.Peeled.TryGetValue(name, out var expected) &&
+            foreach (var (name, id, expected) in selection.PendingTags)
+                if (selection.Wants.ContainsKey(name) && refs.Peeled.ContainsKey(name) &&
                     (kinds[id] != GitObjectKind.Tag || PeelWithInfo(id, null, token, stored, incoming).Id != expected))
                     throw new InvalidDataException("Tag disagrees with its advertised peeled target.");
         }
-        proof?.Complete(this, null, pack, kinds, token);
+        proof?.Complete(this, null, pack, selection, token);
         pack.Publish(token);
         var changes = PlanFetch(this, selection, local, token);
         return PublishFetch(transaction, selection, changes, options, committer, options.ExactCommit ?? refs.Head,

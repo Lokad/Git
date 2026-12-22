@@ -63,20 +63,35 @@ internal sealed class FetchSelection
                 if (name.StartsWith("refs/tags/", StringComparison.Ordinal)) AddTag(name, id);
     }
 
-    internal IEnumerable<KeyValuePair<string, ObjectId>> AutomaticTags(Dictionary<string, GitReference> local)
+    internal readonly record struct AutoTag(string Name, ObjectId Id, ObjectId Target);
+    internal List<AutoTag> PendingTags { get; } = [];
+
+    internal void FindTags(Dictionary<string, GitReference> local, Func<string, ObjectId, ObjectId> peel,
+        CancellationToken token)
     {
-        if (_options.Tags != GitFetchTags.Auto || _options.ExactCommit.HasValue) yield break;
-        foreach (var tag in _advertised)
-            if (tag.Key.StartsWith("refs/tags/", StringComparison.Ordinal) && !local.ContainsKey(tag.Key) &&
-                !Wants.ContainsKey(tag.Key) && !Excluded(tag.Key))
-                yield return tag;
+        if (_options.Tags != GitFetchTags.Auto || _options.ExactCommit.HasValue) return;
+        foreach (var (name, id) in _advertised)
+        {
+            token.ThrowIfCancellationRequested();
+            if (name.StartsWith("refs/tags/", StringComparison.Ordinal) && !local.ContainsKey(name) &&
+                !Wants.ContainsKey(name) && !Excluded(name))
+                PendingTags.Add(new(name, id, peel(name, id)));
+        }
     }
 
-    // Changes in depth or pending auto-tags need a fresh walk.
-    // Pruning and FETCH_HEAD still go through normal publication.
-    internal bool CanReuseConnectivity(Dictionary<string, GitReference> local) =>
+    internal IEnumerable<ObjectId> FollowTags(Dictionary<ObjectId, GitObjectKind> reachable)
+    {
+        foreach (var tag in PendingTags)
+        {
+            if (!reachable.ContainsKey(tag.Target)) continue;
+            AddTag(tag.Name, tag.Id);
+            yield return tag.Id;
+        }
+    }
+
+    internal bool CanReuseConnectivity =>
         _options.Depth == null && _options.Deepen == null && !_options.Unshallow && _options.ExactCommit == null &&
-        Destinations.Count != 0 && !AutomaticTags(local).Any();
+        Destinations.Count != 0;
 
     internal bool Excluded(string name) => _specs.Any(s => s.Negative && s.Matches(name));
 
@@ -92,7 +107,7 @@ internal sealed class FetchSelection
         return false;
     }
 
-    internal void AddTag(string name, ObjectId id) => Select(name, id, new(name, name, false, false));
+    private void AddTag(string name, ObjectId id) => Select(name, id, new(name, name, false, false));
 
     private void Select(string name, ObjectId id, FetchRefSpec spec)
     {

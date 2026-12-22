@@ -346,8 +346,9 @@ Reuse the repository handle for repeated fetches. In a fully packed
 repository, a fetch can stop at previously verified tips and their root
 trees. It still hashes every pack and index on disk, including the source
 for local fetches. New edges are checked before publication. Reopening,
-loose objects, shallow history, exact IDs, pending automatic tags and
-full verification require a fresh walk.
+loose objects, shallow history, exact IDs and full verification require
+a fresh walk. Following a tag on a selected tip can reuse verified history.
+A tag on an older commit may require checking reachability again.
 
 `GitLockException` means a lock is busy. `GitReferenceConflictException`
 means a precondition failed. Cancellation stops at the first publication.
