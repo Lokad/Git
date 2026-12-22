@@ -39,7 +39,7 @@ public sealed partial class Repository
         if (!files.TryGetValue(name, out var file) || file.Path != path)
             throw new InvalidOperationException("Restore requires a resolved index entry.");
         if (file.Mode == GitFileMode.GitLink || paths.Inspect(name) == DiskKind.Directory)
-            throw new GitCheckoutConflictException(name);
+            throw new GitWorktreeConflictException(name);
         using var plan = new WorktreeChanges(repo, paths, cancellationToken);
         plan.PrepareFiles(files, files, hard: true, only: name);
         var changed = new List<GitPath>();
@@ -64,18 +64,18 @@ public sealed partial class Repository
             throw new InvalidOperationException("Remove requires a resolved index entry.");
         var kind = paths.Inspect(name);
         if (kind == DiskKind.Directory || file.Mode == GitFileMode.GitLink)
-            throw new GitCheckoutConflictException(name);
+            throw new GitWorktreeConflictException(name);
         var reader = new WorktreeReader(repo, paths, files, cancellationToken);
         bool modified = repo.HeadEntry(path, cancellationToken) != file;
         bool dirty = reader.Read(name, file, write: false) != file;
         if (cached ? modified && dirty : modified || dirty && kind != DiskKind.Missing)
-            throw new GitCheckoutConflictException(name);
+            throw new GitWorktreeConflictException(name);
         repo.ReplaceIndexEntry(index, paths, version, entries, path, null, cancellationToken);
         bool delete = !cached && kind != DiskKind.Missing;
         if (delete)
         {
             paths.CheckParents(name);
-            if (paths.Kind(name) != kind) throw new GitCheckoutConflictException(name);
+            if (paths.Kind(name) != kind) throw new GitWorktreeConflictException(name);
             paths.Delete(name, kind);
         }
         try { index.Commit(overwrite: true); }
@@ -97,8 +97,8 @@ public sealed partial class Repository
         paths.CheckParents(to);
         if (!files.TryGetValue(from, out var file) || file.Path != source || file.Mode == GitFileMode.GitLink ||
             entries.Any(e => e.Path == source && e.Stage != GitIndexStage.Resolved) || paths.Kind(from) is DiskKind.Directory or DiskKind.Missing)
-            throw new GitCheckoutConflictException(from);
-        if (files.ContainsKey(to) || paths.Kind(to) != DiskKind.Missing) throw new GitCheckoutConflictException(to);
+            throw new GitWorktreeConflictException(from);
+        if (files.ContainsKey(to) || paths.Kind(to) != DiskKind.Missing) throw new GitWorktreeConflictException(to);
         repo.ReplaceIndexEntry(index, paths, version, entries, source, file with { Path = destination }, cancellationToken);
         paths.CheckParents(from);
         paths.CheckParents(to);

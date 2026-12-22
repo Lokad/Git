@@ -218,7 +218,7 @@ public sealed class StagingTests : IDisposable
         Put("fixture/refs/example", "ref");
         repo.StageAll();
         Put("fixture/HEAD", "ref: refs/heads/main\n");
-        Assert.Throws<GitCheckoutConflictException>(() => repo.Status());
+        Assert.Throws<GitWorktreeConflictException>(() => repo.Status());
 
         var tip = TestCommits.Commit(repo, [], ("fixture/HEAD", "ref: refs/heads/main\n"),
             ("fixture/objects/example", "data"), ("fixture/refs/example", "ref"));
@@ -230,12 +230,12 @@ public sealed class StagingTests : IDisposable
         Assert.Single(repo.DiffUnstaged());
         Assert.Empty(repo.Clean(new() { Directories = true, IncludeIgnored = true, Delete = true }));
         Assert.True(File.Exists(At("fixture/other")));
-        Assert.Throws<GitCheckoutConflictException>(() => repo.StageAll());
-        Assert.Throws<GitCheckoutConflictException>(() => repo.HardReset(tip, TestCommits.Actor));
+        Assert.Throws<GitWorktreeConflictException>(() => repo.StageAll());
+        Assert.Throws<GitWorktreeConflictException>(() => repo.HardReset(tip, TestCommits.Actor));
         Assert.Equal("edit", File.ReadAllText(At("fixture/objects/example")));
 
         Directory.CreateDirectory(At("fixture/.git"));
-        Assert.Throws<GitCheckoutConflictException>(() => repo.Status());
+        Assert.Throws<GitWorktreeConflictException>(() => repo.Status());
     }
 
     [Fact]

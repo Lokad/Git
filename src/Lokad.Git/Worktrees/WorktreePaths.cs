@@ -63,7 +63,7 @@ internal sealed class WorktreePaths
         {
             string parent = name[..end];
             if (Kind(parent) != DiskKind.Directory) return DiskKind.Missing;
-            if (Nested(parent, readIndex)) throw new GitCheckoutConflictException(parent);
+            if (Nested(parent, readIndex)) throw new GitWorktreeConflictException(parent);
         }
         return Kind(name);
     }

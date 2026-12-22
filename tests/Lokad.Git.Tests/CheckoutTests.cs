@@ -52,12 +52,12 @@ public sealed class CheckoutTests : IDisposable
         var repo = Repository.Clone(source.DirectoryPath, Target);
         byte[] index = File.ReadAllBytes(At(".git/index"));
         File.WriteAllText(At(ReaderFixture.FilePath), "edited");
-        Assert.Equal(new GitPath(ReaderFixture.FilePath), Assert.Throws<GitCheckoutConflictException>(
+        Assert.Equal(new GitPath(ReaderFixture.FilePath), Assert.Throws<GitWorktreeConflictException>(
             () => repo.Checkout("v1", Ada)).Path);
         Assert.Equal("edited", File.ReadAllText(At(ReaderFixture.FilePath)));
         File.WriteAllBytes(At(ReaderFixture.FilePath), ReaderFixture.FileContent);
         File.WriteAllText(At("old.txt"), "mine");
-        Assert.Throws<GitCheckoutConflictException>(() => repo.Checkout("v1", Ada));
+        Assert.Throws<GitWorktreeConflictException>(() => repo.Checkout("v1", Ada));
         Assert.Equal("mine", File.ReadAllText(At("old.txt")));
         File.Delete(At("old.txt"));
         File.WriteAllText(At(".git/HEAD.lock"), "busy");
@@ -99,7 +99,7 @@ public sealed class CheckoutTests : IDisposable
         var repo = Repository.Clone(source.DirectoryPath, Target);
         repo.UpdateReferences([new("refs/heads/flat", null, new(repo.Resolve("origin/flat")))], Ada, "create flat");
         File.WriteAllText(At("docs/untracked"), "mine");
-        Assert.Throws<GitCheckoutConflictException>(() => repo.Checkout("flat", Ada));
+        Assert.Throws<GitWorktreeConflictException>(() => repo.Checkout("flat", Ada));
         Assert.Equal("mine", File.ReadAllText(At("docs/untracked")));
         File.Delete(At("docs/untracked"));
         repo.Checkout("flat", Ada);
@@ -110,7 +110,7 @@ public sealed class CheckoutTests : IDisposable
         string outside = Path.Combine(_root.FullName, "external");
         Directory.Move(At("docs"), outside);
         Directory.CreateSymbolicLink(At("docs"), outside);
-        Assert.Throws<GitCheckoutConflictException>(() => repo.HardReset(ObjectId.Parse(id), Ada, source.DirectoryPath));
+        Assert.Throws<GitWorktreeConflictException>(() => repo.HardReset(ObjectId.Parse(id), Ada, source.DirectoryPath));
         Assert.Equal(ReaderFixture.FileContent, File.ReadAllBytes(Path.Combine(outside, "read me.txt")));
     }
 

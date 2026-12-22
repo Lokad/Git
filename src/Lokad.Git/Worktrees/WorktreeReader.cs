@@ -28,7 +28,7 @@ internal sealed class WorktreeReader(Repository repo, WorktreePaths paths,
         if (kind == DiskKind.Directory)
         {
             if (previous?.Mode == GitFileMode.GitLink) return previous;
-            if (paths.Nested(name)) throw new GitCheckoutConflictException(name);
+            if (paths.Nested(name)) throw new GitWorktreeConflictException(name);
             return null;
         }
 

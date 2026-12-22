@@ -89,13 +89,13 @@ public sealed class IntegrationTests : IDisposable
         var target = Commit(repo, [root], ("a", "next"), ("b", "new"));
         repo.HardReset(root, Actor);
         Put("a", "local");
-        Assert.Throws<GitCheckoutConflictException>(() => repo.Merge(target, Actor));
+        Assert.Throws<GitWorktreeConflictException>(() => repo.Merge(target, Actor));
         repo.StageAll();
-        Assert.Throws<GitCheckoutConflictException>(() => repo.Merge(target, Actor));
+        Assert.Throws<GitWorktreeConflictException>(() => repo.Merge(target, Actor));
         Assert.Equal("local", File.ReadAllText(At("a")));
         repo.HardReset(root, Actor);
         Put("b", "blocked");
-        Assert.Throws<GitCheckoutConflictException>(() => repo.Merge(target, Actor));
+        Assert.Throws<GitWorktreeConflictException>(() => repo.Merge(target, Actor));
         Assert.Equal("blocked", File.ReadAllText(At("b")));
         File.Delete(At("b"));
         Put(".git/HEAD.lock", "busy");

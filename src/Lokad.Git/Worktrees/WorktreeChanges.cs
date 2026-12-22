@@ -1,9 +1,9 @@
 namespace Lokad.Git;
 
-/// <summary>A checkout would overwrite a staged change, local edit or untracked path.</summary>
-public sealed class GitCheckoutConflictException : InvalidOperationException
+/// <summary>A staged change, local edit or untracked path blocks a worktree operation.</summary>
+public sealed class GitWorktreeConflictException : InvalidOperationException
 {
-    internal GitCheckoutConflictException(string name) : base("A working tree or index change blocks checkout.") =>
+    internal GitWorktreeConflictException(string name) : base($"A working tree or index change at '{name}' blocks the operation.") =>
         Path = new GitPath(name);
 
     /// <summary>The first conflicting path.</summary>
@@ -38,7 +38,7 @@ internal sealed class WorktreeChanges(Repository repo, WorktreePaths paths, Canc
                 var original = head.GetValueOrDefault(name);
                 var incoming = next.GetValueOrDefault(name);
                 if (existing == original || existing == incoming) continue;
-                if (original != incoming) throw new GitCheckoutConflictException(name);
+                if (original != incoming) throw new GitWorktreeConflictException(name);
                 if (existing == default) next.Remove(name);
                 else next[name] = existing;
             }
@@ -65,12 +65,12 @@ internal sealed class WorktreeChanges(Repository repo, WorktreePaths paths, Canc
             if (kind == DiskKind.Missing) continue;
             if (kind == DiskKind.Directory)
             {
-                if (entry.Mode != GitFileMode.GitLink) throw new GitCheckoutConflictException(name);
+                if (entry.Mode != GitFileMode.GitLink) throw new GitWorktreeConflictException(name);
                 if (incoming == default && !Directory.EnumerateFileSystemEntries(paths.Full(name)).Any()) _prune.Add(name);
                 continue;
             }
             if (old != null && !old.Matches(name, entry, kind, token))
-                throw new GitCheckoutConflictException(name);
+                throw new GitWorktreeConflictException(name);
             _remove.Add(name, kind);
             for (int i = name.LastIndexOf('/'); i > 0; i = name.LastIndexOf('/', i - 1))
                 if (!_prune.Add(name[..i])) break;
@@ -91,7 +91,7 @@ internal sealed class WorktreeChanges(Repository repo, WorktreePaths paths, Canc
                 CheckDirectory(name, 0);
             }
             else if (kind != DiskKind.Missing && !_remove.ContainsKey(name))
-                throw new GitCheckoutConflictException(name);
+                throw new GitWorktreeConflictException(name);
 
             string? source = null;
             if (entry.Mode != GitFileMode.GitLink)
@@ -115,20 +115,20 @@ internal sealed class WorktreeChanges(Repository repo, WorktreePaths paths, Canc
             string parent = name[..i];
             var kind = paths.Kind(parent);
             if (kind == DiskKind.Missing || _remove.ContainsKey(parent)) return DiskKind.Missing;
-            if (kind != DiskKind.Directory || paths.Nested(parent)) throw new GitCheckoutConflictException(parent);
+            if (kind != DiskKind.Directory || paths.Nested(parent)) throw new GitWorktreeConflictException(parent);
         }
         return paths.Kind(name);
     }
 
     private void CheckDirectory(string name, int depth)
     {
-        if (depth > 512 || paths.Nested(name)) throw new GitCheckoutConflictException(name);
+        if (depth > 512 || paths.Nested(name)) throw new GitWorktreeConflictException(name);
         foreach (var entry in Directory.EnumerateFileSystemEntries(paths.Full(name)))
         {
             token.ThrowIfCancellationRequested();
             string child = name + "/" + Path.GetFileName(entry);
             if (_remove.ContainsKey(child)) continue;
-            if (paths.Kind(child) != DiskKind.Directory) throw new GitCheckoutConflictException(child);
+            if (paths.Kind(child) != DiskKind.Directory) throw new GitWorktreeConflictException(child);
             CheckDirectory(child, depth + 1);
         }
         _prune.Add(name);
@@ -141,7 +141,7 @@ internal sealed class WorktreeChanges(Repository repo, WorktreePaths paths, Canc
             token.ThrowIfCancellationRequested();
             before?.Invoke(name);
             paths.CheckParents(name);
-            if (paths.Kind(name) != kind) throw new GitCheckoutConflictException(name);
+            if (paths.Kind(name) != kind) throw new GitWorktreeConflictException(name);
             paths.Delete(name, kind);
             changed.Add(new GitPath(name));
         }
@@ -168,9 +168,9 @@ internal sealed class WorktreeChanges(Repository repo, WorktreePaths paths, Canc
                     changed.Add(new GitPath(parent));
                 }
                 else if (paths.Kind(parent) != DiskKind.Directory || paths.Nested(parent))
-                    throw new GitCheckoutConflictException(parent);
+                    throw new GitWorktreeConflictException(parent);
             }
-            if (paths.Kind(name) != DiskKind.Missing) throw new GitCheckoutConflictException(name);
+            if (paths.Kind(name) != DiskKind.Missing) throw new GitWorktreeConflictException(name);
             if (source == null) Repository.EnsureDirectory(paths.Full(name));
             else File.Move(source, paths.Full(name));
             changed.Add(new GitPath(name));

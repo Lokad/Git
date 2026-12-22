@@ -81,9 +81,9 @@ public sealed partial class Repository
         {
             repo.CheckNoIntegration();
             foreach (var entry in current)
-                if (entry.Stage != GitIndexStage.Resolved) throw new GitCheckoutConflictException(entry.Path.ToString());
+                if (entry.Stage != GitIndexStage.Resolved) throw new GitWorktreeConflictException(entry.Path.ToString());
             if (repo.StagedChanges(current, head, token).FirstOrDefault() is { } dirty)
-                throw new GitCheckoutConflictException(dirty.Path.ToString());
+                throw new GitWorktreeConflictException(dirty.Path.ToString());
             CheckUnstaged();
             plan = start(repo, head);
         }
@@ -145,7 +145,7 @@ public sealed partial class Repository
         {
             var reader = new WorktreeReader(repo, paths, staged, token);
             if (reader.Changes().FirstOrDefault() is { } dirty)
-                throw new GitCheckoutConflictException(dirty.Path.ToString());
+                throw new GitWorktreeConflictException(dirty.Path.ToString());
         }
     }
 

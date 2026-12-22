@@ -163,7 +163,7 @@ remain visible. `ReadIndex()` includes conflict stages.
 ### Protect local changes
 
 `Checkout(revision, actor)` switches branches or detaches HEAD. It carries
-compatible edits and raises `GitCheckoutConflictException` on conflicts.
+compatible edits and raises `GitWorktreeConflictException` on conflicts.
 Checkout and hard reset refuse to overwrite untracked files.
 
 | Operation | Effect |
