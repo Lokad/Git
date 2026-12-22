@@ -175,7 +175,7 @@ public sealed partial class Repository
             else checkout._refs.ProtectRoots(reservation, roots, token);
             string index = Path.Combine(path, "index");
             reservation.Reserve(index);
-            var head = checkout.FindReference("HEAD") ?? throw new InvalidDataException("Missing worktree HEAD.");
+            var head = checkout.FindReference("HEAD", token) ?? throw new InvalidDataException("Missing worktree HEAD.");
             if (head.Id.HasValue) roots.Add(head.Id.Value);
             foreach (var reference in checkout.EnumerateReferences(token))
                 if (reference.Id.HasValue) roots.Add(reference.Id.Value);

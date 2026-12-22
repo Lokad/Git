@@ -42,7 +42,7 @@ public sealed partial class Repository
         string config = Path.Combine(CommonDirectory, "config");
         transaction.Reserve(config);
         var repo = new Repository(_layout.PreviewConfig(config));
-        var branch = repo.FindReference(source) ?? throw new KeyNotFoundException("Missing local branch.");
+        var branch = repo.FindReference(source, token) ?? throw new KeyNotFoundException("Missing local branch.");
         if (branch.SymbolicTarget != null || branch.Id == null)
             throw new NotSupportedException("Expected a direct local branch.");
         var head = repo.RequireHead(token);

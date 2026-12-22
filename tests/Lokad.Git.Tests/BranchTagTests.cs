@@ -13,6 +13,16 @@ public sealed class BranchTagTests : IDisposable
     public void Dispose() => _root.DeleteFixture();
 
     [Fact]
+    public void CancellationPrecedesMissingTagLookup()
+    {
+        var repo = Repository.Init(Root);
+        var token = new CancellationToken(canceled: true);
+        var error = Assert.Throws<OperationCanceledException>(() => repo.PeelTag("missing", token));
+        Assert.Equal(token, error.CancellationToken);
+        Assert.Throws<KeyNotFoundException>(() => repo.PeelTag("missing"));
+    }
+
+    [Fact]
     public async Task SignaturePoliciesCannotSilentlyPublishUnsignedChanges()
     {
         var repo = Repository.Init(Root);

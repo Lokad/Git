@@ -147,7 +147,7 @@ public sealed partial class Repository
         void CheckDestination(string name)
         {
             if (!name.StartsWith("refs/heads/", StringComparison.Ordinal)) return;
-            if (!IsBare && FindReference("HEAD")?.SymbolicTarget == name)
+            if (!IsBare && FindReference("HEAD", token)?.SymbolicTarget == name)
                 throw new GitFetchRejectedException("Cannot fetch into a checked-out branch.");
             CheckOtherWorktrees(name, token);
         }

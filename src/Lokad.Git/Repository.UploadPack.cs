@@ -52,7 +52,7 @@ public sealed partial class Repository
             options.Tags == GitFetchTags.Auto && refs.Peeled.Any(p => !local.ContainsKey(p.Key))))
         {
             using var stream = Scratch.CreateFile();
-            var haves = local.Values.Select(r => r.Id).Append(FindReference("HEAD")?.Id)
+            var haves = local.Values.Select(r => r.Id).Append(FindReference("HEAD", token)?.Id)
                 .OfType<ObjectId>().Distinct().Where(id => Present(id, GitObjectKind.Commit)).Take(256);
             next = await protocol.ReceiveAsync(stream, Format, options, wants, haves, previous, progress, token)
                 .ConfigureAwait(false);

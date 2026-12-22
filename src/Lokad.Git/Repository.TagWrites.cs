@@ -29,7 +29,7 @@ public sealed partial class Repository
     public ObjectId PeelTag(string name, CancellationToken cancellationToken = default)
     {
         string full = ShortRef(TagPrefix, name);
-        var id = FindReference(full)?.Id ?? throw new KeyNotFoundException("Missing tag.");
+        var id = FindReference(full, cancellationToken)?.Id ?? throw new KeyNotFoundException("Missing tag.");
         return Peel(id, null, cancellationToken);
     }
 
