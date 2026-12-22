@@ -4,8 +4,8 @@ namespace Lokad.Git;
 
 public sealed partial class Repository
 {
-    // One immutable result per handle. A new fetch takes its own copy of
-    // the verified tips and their root trees, never the entire object graph.
+    // One immutable result per handle. Keep verified tips, their root
+    // trees and a bounded sample of subtrees, never the entire graph.
     private volatile FetchProof? _verifiedPoll;
 
     private FetchProof? BeginFetchProof(Repository? source, FetchSelection selection,
@@ -19,6 +19,9 @@ public sealed partial class Repository
     {
         private readonly Dictionary<string, byte[]> _receiver;
         private readonly Dictionary<string, byte[]>? _source;
+        private const int SubtreeLimit = 4096;
+        private readonly HashSet<ObjectId> _subtrees = new(ObjectId.DigestComparer.Instance);
+        private HashSet<ObjectId>? _previousSubtrees;
         private readonly HashSet<FetchSelection.AutoTag> _unreachable = [];
         internal bool Retain { get; private set; }
         internal readonly Dictionary<ObjectId, ObjectId> TipTrees = new(ObjectId.DigestComparer.Instance);
@@ -54,6 +57,7 @@ public sealed partial class Repository
             }
             if (selection.PendingTags.Any(tag => !proof.TipTrees.ContainsKey(tag.Target))) return proof;
 
+            proof._previousSubtrees = previous._subtrees;
             foreach (var (id, tree) in previous.TipTrees)
             {
                 var kind = previous.Known[id];
@@ -62,6 +66,14 @@ public sealed partial class Repository
                 if (proof.TipTrees.ContainsKey(id)) proof.TipTrees[id] = tree;
             }
             return proof;
+        }
+
+        // A verified directory covers its descendants. Prefer the directory
+        // IDs referenced by newly opened trees over historical entries.
+        internal void VisitSubtree(ObjectId id)
+        {
+            if (_previousSubtrees?.Contains(id) == true) Known.TryAdd(id, GitObjectKind.Tree);
+            if (_subtrees.Count < SubtreeLimit) _subtrees.Add(id);
         }
 
         internal void Complete(Repository repo, Repository? source, IncomingPack pack,
@@ -73,6 +85,15 @@ public sealed partial class Repository
             {
                 string index = Path.Combine(repo.CommonDirectory, "objects", "pack", Path.GetFileName(path) + ".idx");
                 _receiver[index] = Digest(path + ".idx", token);
+            }
+            if (_previousSubtrees != null)
+            {
+                foreach (var id in _previousSubtrees)
+                {
+                    if (_subtrees.Count == SubtreeLimit) break;
+                    _subtrees.Add(id);
+                }
+                _previousSubtrees = null;
             }
             foreach (var tag in selection.PendingTags)
                 if (!selection.Wants.ContainsKey(tag.Name)) _unreachable.Add(tag);

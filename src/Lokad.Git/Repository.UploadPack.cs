@@ -89,7 +89,7 @@ public sealed partial class Repository
         // A valid wire checksum alone says nothing about reachability.
         // Traverse with the quarantined pack overlaid on current storage.
         if (next.Count != 0) proof = null;
-        var kinds = VisitObjects(wants, ObjectWalk.Reachable, null, token, next, proof?.Known, pack.VerifiedStore, proof?.TipTrees);
+        var kinds = VisitObjects(wants, ObjectWalk.Reachable, null, token, next, proof?.Known, pack.VerifiedStore, proof);
         if (options.ExactCommit is { } exact && kinds[exact] != GitObjectKind.Commit)
             throw new GitFetchRejectedException("The requested object is not a commit.");
         foreach (var boundary in next)

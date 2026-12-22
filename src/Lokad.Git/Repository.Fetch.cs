@@ -64,7 +64,7 @@ public sealed partial class Repository
                 previous, previous, 0, 0, cancellationToken, proof);
         }
         using var pack = new IncomingPack(this);
-        var kinds = CopyMissing(source, selection.Wants.Values, boundaries, pack, cancellationToken, proof?.Known, proof?.TipTrees);
+        var kinds = CopyMissing(source, selection.Wants.Values, boundaries, pack, cancellationToken, proof?.Known, proof);
         if (selection.PendingTags.Count != 0)
             CopyMissing(source, selection.FollowTags(kinds), boundaries, pack, cancellationToken, kinds);
 
@@ -83,10 +83,10 @@ public sealed partial class Repository
 
     private Dictionary<ObjectId, GitObjectKind> CopyMissing(Repository source, IEnumerable<ObjectId> roots,
         IReadOnlySet<ObjectId> boundaries, IncomingPack pack, CancellationToken cancellationToken,
-        Dictionary<ObjectId, GitObjectKind>? visited = null, Dictionary<ObjectId, ObjectId>? tipTrees = null)
+        Dictionary<ObjectId, GitObjectKind>? visited = null, FetchProof? proof = null)
     {
         using var cursor = new PackStore.Cursor(_packs);
-        return source.VisitObjects(roots, ObjectWalk.Reachable, Transfer, cancellationToken, boundaries, visited, tipTrees: tipTrees);
+        return source.VisitObjects(roots, ObjectWalk.Reachable, Transfer, cancellationToken, boundaries, visited, proof: proof);
 
         void Transfer(GitObject obj)
         {

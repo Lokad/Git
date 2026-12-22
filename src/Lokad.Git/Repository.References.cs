@@ -43,7 +43,7 @@ public sealed partial class Repository
         ObjectWalk walk, Action<GitObject>? visit, CancellationToken token,
         IReadOnlySet<ObjectId>? shallow = null,
         Dictionary<ObjectId, GitObjectKind>? visited = null, PackStore? quarantine = null,
-        Dictionary<ObjectId, ObjectId>? tipTrees = null)
+        FetchProof? proof = null)
     {
         var kinds = visited ?? new Dictionary<ObjectId, GitObjectKind>(ObjectId.DigestComparer.Instance);
         var pending = new Stack<(ObjectId Id, GitObjectKind? Expected)>();
@@ -83,7 +83,7 @@ public sealed partial class Repository
                 {
                     case GitObjectKind.Commit:
                         var commit = new GitCommit(item.Id, Metadata(obj, kind, token));
-                        if (tipTrees?.ContainsKey(item.Id) == true) tipTrees[item.Id] = commit.TreeId;
+                        if (proof?.TipTrees.ContainsKey(item.Id) == true) proof.TipTrees[item.Id] = commit.TreeId;
                         if (walk == ObjectWalk.Targets) break;
                         if (walk != ObjectWalk.Snapshot && shallow?.Contains(item.Id) != true)
                             foreach (var parent in commit.Parents) parents.Push((parent, GitObjectKind.Commit));
@@ -92,7 +92,11 @@ public sealed partial class Repository
                     case GitObjectKind.Tree when walk != ObjectWalk.Targets:
                         var tree = new GitTree(new TreeData(Metadata(obj, kind, token)), Format);
                         while (tree.Next(token) is { } entry)
-                            if (entry.Mode != GitFileMode.GitLink) pending.Push((entry.Id, entry.Kind));
+                        {
+                            if (entry.Mode == GitFileMode.GitLink) continue;
+                            if (entry.Kind == GitObjectKind.Tree) proof?.VisitSubtree(entry.Id);
+                            pending.Push((entry.Id, entry.Kind));
+                        }
                         break;
                     case GitObjectKind.Tag:
                         var tag = new GitTag(item.Id, Metadata(obj, kind, token));
