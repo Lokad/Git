@@ -168,4 +168,56 @@ public sealed class UploadPackTests
             new(), [refs.Head!.Value], [], new HashSet<ObjectId>(), null, default, maxPackBytes: 1));
         Assert.Equal(0, stream.Length);
     }
+
+    private sealed class CancelTransfer(CancellationTokenSource cancellation) : IProgress<long>
+    {
+        public void Report(long value) => cancellation.Cancel();
+    }
+
+    [GitTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task FollowsAnnotationsOnKnownHistoryAndAdvancesTheBranch(bool sha256)
+    {
+        using var source = new ReaderFixture(sha256, false);
+        using var target = new ReaderFixture(sha256, false, empty: true);
+        var upstream = Repository.Open(source.DirectoryPath);
+        var repo = Repository.Open(target.DirectoryPath);
+        repo.AddRemote("origin", source.DirectoryPath);
+        Task<GitFetchResult> Fetch() => repo.FetchOverProtocolAsync(new GitCliConnection(source.DirectoryPath, "upload-pack"),
+            repo.FindRemote("origin")!, Ada, new() { Prune = true }, null, default);
+        await Fetch();
+
+        var tip = ObjectId.Parse(source.TipId);
+        var release = upstream.CreateAnnotatedTag("release", tip, Ada, "release\n"u8);
+        using var cancel = new CancellationTokenSource();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => repo.FetchOverProtocolAsync(
+            new GitCliConnection(source.DirectoryPath, "upload-pack"), repo.FindRemote("origin")!, Ada,
+            new(), new CancelTransfer(cancel), cancel.Token));
+        Assert.Null(repo.FindReference("refs/tags/release"));
+        Assert.Equal(tip, repo.Resolve("FETCH_HEAD"));
+        Assert.Single((await Fetch()).Updates);
+        Assert.Equal(release, repo.Resolve("release"));
+        Assert.Equal(0, (await Fetch()).ReceivedBytes);
+
+        var parent = ObjectId.Parse(source.TaggedCommitId);
+        var inner = upstream.CreateAnnotatedTag("inner", parent, Ada, "inner\n"u8);
+        var outer = upstream.CreateAnnotatedTag("outer", inner, Ada, "outer\n"u8);
+        upstream.DeleteTag("inner", inner, Ada);
+        upstream.CreateAnnotatedTag("old", tip, Ada, "old\n"u8);
+        var other = Commit(upstream, [], ("x", "other"));
+        upstream.CreateAnnotatedTag("unrelated", other, Ada, "other\n"u8);
+        string next = source.Commit(source.TipTreeId, source.TipId, 1700000300, "advance\n");
+        File.WriteAllText(Path.Combine(source.DirectoryPath, "refs/heads/main"), next + "\n");
+        upstream.CreateAnnotatedTag("new", ObjectId.Parse(next), Ada, "new\n"u8);
+        Assert.Equal(4, (await Fetch()).Updates.Count);
+        Assert.Equal(outer, repo.Resolve("outer"));
+        Assert.Equal(parent, repo.PeelTag("outer"));
+        Assert.Equal(tip, repo.PeelTag("old"));
+        Assert.Equal(next, repo.PeelTag("new").ToString());
+        Assert.Equal(next, repo.Resolve("origin/main").ToString());
+        Assert.Null(repo.FindReference("refs/tags/unrelated"));
+        Assert.Empty((await Fetch()).Updates);
+        await GitCli.RunAsync(target.DirectoryPath, "fsck", "--strict");
+    }
 }

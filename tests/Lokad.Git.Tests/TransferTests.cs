@@ -376,11 +376,32 @@ public sealed class TransferTests
         }
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task MissingOrMisadvertisedAnnotationRejectsTheWholeFetch(bool missing)
+    {
+        using var source = new ReaderFixture(false, true);
+        using var target = new ReaderFixture(false, false, empty: true);
+        var repo = Repository.Open(target.DirectoryPath);
+        repo.AddRemote("origin", SshUrl);
+        var server = new Script(source, missing ? new string('1', 40) : source.TagId);
+        var session = new Session(new ShortStream(server.All));
+        var settings = new GitTransferOptions { SshTransport = new Provider(session) };
+        if (missing)
+            await Assert.ThrowsAsync<GitObjectNotFoundException>(() => repo.FetchAsync("origin", Ada, transfer: settings));
+        else
+            await Assert.ThrowsAsync<InvalidDataException>(() => repo.FetchAsync("origin", Ada, transfer: settings));
+        Assert.Empty(repo.EnumerateReferences());
+        Assert.False(File.Exists(Path.Combine(target.DirectoryPath, "FETCH_HEAD")));
+        Assert.Empty(Directory.GetFiles(Path.Combine(target.DirectoryPath, "objects/pack")));
+    }
+
     private sealed class Script
     {
         internal byte[][] Replies { get; }
         internal byte[] All => Replies.SelectMany(x => x).ToArray();
-        internal Script(ReaderFixture source)
+        internal Script(ReaderFixture source, string? tag = null)
         {
             var capabilities = new PacketRequest();
             capabilities.Line("version 2");
@@ -390,6 +411,7 @@ public sealed class TransferTests
             var refs = new PacketRequest();
             refs.Line(source.TipId + " HEAD symref-target:refs/heads/main");
             refs.Line(source.TipId + " refs/heads/main");
+            if (tag != null) refs.Line($"{tag} refs/tags/release peeled:{source.TipId}");
             byte[] pack = File.ReadAllBytes(Assert.Single(Directory.GetFiles(Path.Combine(source.DirectoryPath, "objects/pack"), "*.pack")));
             using var response = new MemoryStream();
             response.Write("000dpackfile\n0007\u0002ok"u8);

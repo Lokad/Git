@@ -63,13 +63,20 @@ internal sealed class FetchSelection
                 if (name.StartsWith("refs/tags/", StringComparison.Ordinal)) AddTag(name, id);
     }
 
+    internal IEnumerable<KeyValuePair<string, ObjectId>> AutomaticTags(Dictionary<string, GitReference> local)
+    {
+        if (_options.Tags != GitFetchTags.Auto || _options.ExactCommit.HasValue) yield break;
+        foreach (var tag in _advertised)
+            if (tag.Key.StartsWith("refs/tags/", StringComparison.Ordinal) && !local.ContainsKey(tag.Key) &&
+                !Wants.ContainsKey(tag.Key) && !Excluded(tag.Key))
+                yield return tag;
+    }
+
     // Changes in depth or pending auto-tags need a fresh walk.
     // Pruning and FETCH_HEAD still go through normal publication.
     internal bool CanReuseConnectivity(Dictionary<string, GitReference> local) =>
         _options.Depth == null && _options.Deepen == null && !_options.Unshallow && _options.ExactCommit == null &&
-        Destinations.Count != 0 &&
-        (_options.Tags != GitFetchTags.Auto || !_advertised.Keys.Any(name =>
-            name.StartsWith("refs/tags/", StringComparison.Ordinal) && !local.ContainsKey(name)));
+        Destinations.Count != 0 && !AutomaticTags(local).Any();
 
     internal bool Excluded(string name) => _specs.Any(s => s.Negative && s.Matches(name));
 

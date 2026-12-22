@@ -55,13 +55,19 @@ public sealed partial class Repository
         using var pack = new IncomingPack(this);
         long bytes = 0;
         var wants = selection.Wants.Values.Distinct().ToArray();
-        // A depth change, an exact request or include-tag can require data
-        // even for tips that we already have.
         bool requestAll = options.ExactCommit.HasValue || options.Depth.HasValue ||
-            options.Deepen.HasValue || options.Unshallow ||
-            options.Tags == GitFetchTags.Auto && refs.Peeled.Keys.Any(name => !local.ContainsKey(name));
-        var requested = requestAll ? wants : wants.Where(id => proof?.Known.ContainsKey(id) != true && !Present(id)).ToArray();
-        if (requested.Length > 0)
+            options.Deepen.HasValue || options.Unshallow;
+        var requested = wants.Where(id => requestAll || proof?.Known.ContainsKey(id) != true && !Present(id)).ToList();
+        // include-tag covers targets sent in the pack. An annotation on a
+        // common object must itself be wanted, even on a branch-only poll.
+        var candidates = selection.AutomaticTags(local).ToArray();
+        foreach (var (name, id) in candidates)
+        {
+            token.ThrowIfCancellationRequested();
+            if (refs.Peeled.TryGetValue(name, out var target) && Present(target) && !Present(id))
+                requested.Add(id);
+        }
+        if (requested.Count > 0)
         {
             using var stream = Scratch.CreateFile();
             // The previous tips of changed branches are the most useful
@@ -92,19 +98,25 @@ public sealed partial class Repository
         foreach (var boundary in previous)
             if (!next.Contains(boundary) && !kinds.ContainsKey(boundary))
                 throw new InvalidDataException("Remote removed an unrelated shallow boundary.");
-        if (options.Tags == GitFetchTags.Auto && options.ExactCommit == null)
+        if (candidates.Length != 0)
         {
             var tags = new List<ObjectId>();
-            foreach (var (name, id) in refs.Refs)
+            foreach (var (name, id) in candidates)
             {
                 token.ThrowIfCancellationRequested();
-                if (!name.StartsWith("refs/tags/", StringComparison.Ordinal) || local.ContainsKey(name) ||
-                    selection.Wants.ContainsKey(name) || selection.Excluded(name)) continue;
                 if (!kinds.ContainsKey(refs.Peeled.GetValueOrDefault(name, id))) continue;
                 selection.AddTag(name, id);
                 tags.Add(id);
             }
             VisitObjects(tags, ObjectWalk.Reachable, null, token, next, kinds, pack.VerifiedStore);
+            // The advertisement is only a hint. Check the actual chain
+            // against the selected history before publishing either pack or refs.
+            using var incoming = pack.VerifiedStore == null ? null : new PackStore.Cursor(pack.VerifiedStore);
+            using var stored = new PackStore.Cursor(_packs);
+            foreach (var (name, id) in candidates)
+                if (selection.Wants.ContainsKey(name) && refs.Peeled.TryGetValue(name, out var expected) &&
+                    (kinds[id] != GitObjectKind.Tag || PeelWithInfo(id, null, token, stored, incoming).Id != expected))
+                    throw new InvalidDataException("Tag disagrees with its advertised peeled target.");
         }
         proof?.Complete(this, null, pack, kinds, token);
         pack.Publish(token);

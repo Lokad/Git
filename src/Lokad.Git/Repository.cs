@@ -297,7 +297,8 @@ public sealed partial class Repository
     }
 
     private (ObjectId Id, GitObjectKind Kind, GitTag? Tag) PeelWithInfo(
-        ObjectId id, GitObjectKind? target, CancellationToken token, PackStore.Cursor? cursor)
+        ObjectId id, GitObjectKind? target, CancellationToken token, PackStore.Cursor? cursor,
+        PackStore.Cursor? incoming = null)
     {
         bool shared = cursor is not null;
         try
@@ -319,20 +320,21 @@ public sealed partial class Repository
                 var commit = _commits.Find(id);
                 var tag = commit is null ? _tags.Find(id) : null;
                 using var obj = commit is null && tag is null
-                    ? ReadObject(id, token, cursor ??= new PackStore.Cursor(_packs))
+                    ? incoming?.TryReadActiveOrCached(id, token) ?? incoming?.TryRead(id, token) ??
+                        ReadObject(id, token, cursor ??= new PackStore.Cursor(_packs))
                     : null;
                 var kind = obj?.Kind ?? (commit is null ? GitObjectKind.Tag : GitObjectKind.Commit);
                 if (declared.HasValue && kind != declared.Value)
                     throw new InvalidDataException("Object type disagrees with referring object.");
                 if (kind == target || (target == null && kind != GitObjectKind.Tag))
                 {
-                    if (obj is { Kind: GitObjectKind.Commit, Length: <= 65536, Content: MemoryStream memory })
+                    if (incoming == null && obj is { Kind: GitObjectKind.Commit, Length: <= 65536, Content: MemoryStream memory })
                         Volatile.Write(ref _peeled, new CommitBytes(id, memory.GetBuffer(), source));
                     return (id, kind, outer);
                 }
                 if (kind == GitObjectKind.Tag)
                 {
-                    tag ??= ParseTag(obj!, token);
+                    tag ??= incoming == null ? ParseTag(obj!, token) : new GitTag(id, Metadata(obj!, kind, token));
                     outer ??= tag;
                     id = tag.TargetId;
                     declared = tag.TargetKind;
