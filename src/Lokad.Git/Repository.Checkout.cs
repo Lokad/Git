@@ -13,7 +13,7 @@ public sealed partial class Repository
     /// <summary>Resets the current branch or detached HEAD, index and tracked files to an exact commit.
     /// Matching tracked files remain in place. Requires the effective origin URL in a clone.
     /// Untracked collisions must be cleaned separately.</summary>
-    /// <remarks>Enable <see cref="RepositoryOptions.FullVerification"/> to restore edits that
+    /// <remarks>Enable <see cref="RepositoryOptions.VerifyWorktreeContent"/> to restore edits that
     /// preserve file size, modification time and mode.</remarks>
     public void HardReset(ObjectId target, GitIdentity committer, string? expectedOrigin = null,
         CancellationToken cancellationToken = default)
@@ -97,7 +97,7 @@ public sealed partial class Repository
         var indexPath = Path.Combine(GitDirectory, "index");
         transaction.Reserve(indexPath);
         repo.CheckNoIntegration();
-        var stats = reset.HasValue && !_layout.FullVerification ? new Dictionary<GitTreeEntry, IndexStat>() : null;
+        var stats = _layout.VerifyWorktreeContent ? null : new Dictionary<GitTreeEntry, IndexStat>();
         var (entries, version) = repo.ReadIndexForUpdate(token, stats);
         var head = repo.RequireHead(token);
         var updates = HeadUpdates(head, reset);

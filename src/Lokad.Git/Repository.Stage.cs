@@ -17,7 +17,7 @@ public sealed partial class Repository
 
     private GitIndexEntry[] ReadTrackedIndex(CancellationToken token, out Dictionary<GitTreeEntry, IndexStat>? stats)
     {
-        stats = _layout.FullVerification ? null : new();
+        stats = _layout.VerifyWorktreeContent ? null : new();
         return WorktreeIndex.Read(IndexPath, Format, token, stats: stats).Entries;
     }
 

@@ -33,6 +33,11 @@ public sealed class RepositoryOptions
     /// </summary>
     public bool FullVerification { get; init; }
 
+    /// <summary>Read tracked file contents for status, unstaged comparisons and hard reset
+    /// even when the index metadata matches. Does not require walking repository history.
+    /// <see cref="FullVerification"/> also enables this check.</summary>
+    public bool VerifyWorktreeContent { get; init; }
+
     /// <summary>
     /// Optional user configuration file to read before the repository configuration.
     /// No system or user configuration is read by default.

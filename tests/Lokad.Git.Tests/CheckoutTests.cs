@@ -127,6 +127,7 @@ public sealed class CheckoutTests : IDisposable
         repo.Checkout("v1", Ada);
         Assert.Equal(added, WorktreeIndex.Read(At(".git/index"), repo.Format, default).Entries[0]);
         Assert.Equal("staged then changed", File.ReadAllText(At("added")));
+        Assert.Equal(added.Path, Assert.Single(repo.CompareUnstaged()).Path);
         Assert.Equal("mine", File.ReadAllText(At("untracked")));
     }
 
@@ -168,6 +169,29 @@ public sealed class CheckoutTests : IDisposable
         }
     }
 
+    [Fact]
+    public void CheckoutCarriesOnlyValidIndexStatsAndRecordsTheFilesItWrites()
+    {
+        var repo = Repository.Init(Target);
+        var first = Commit(repo, [], ("a", "base"), ("b", "base"), ("c", "one"));
+        var next = Commit(repo, [first], ("a", "base"), ("b", "base"), ("c", "two"));
+        repo.HardReset(first, Ada);
+        var stamp = new DateTime(2010, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        foreach (var name in new[] { "a", "b" }) File.SetLastWriteTimeUtc(At(name), stamp);
+        repo.HardReset(first, Ada);
+        File.WriteAllText(At("b"), "edit");
+        File.SetLastWriteTimeUtc(At("b"), stamp.AddDays(1));
+        repo.Checkout(next.ToString(), Ada);
+        // Keep the new entry outside the index timestamp race on coarse filesystems.
+        File.SetLastWriteTimeUtc(At(".git/index"), File.GetLastWriteTimeUtc(At("c")).AddSeconds(2));
+        var stats = new Dictionary<GitTreeEntry, IndexStat>();
+        var entries = WorktreeIndex.Read(At(".git/index"), repo.Format, default, stats: stats).Entries;
+        Assert.Equal(stamp, stats[entries[0].File].Modified);
+        Assert.Equal(stamp, stats[entries[1].File].Modified);
+        Assert.Equal(IndexStat.FromFile(At("c")), stats[entries[2].File]);
+        Assert.Equal(new GitPath("b"), Assert.Single(repo.CompareUnstaged()).Path);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -187,7 +211,8 @@ public sealed class CheckoutTests : IDisposable
         Assert.Equal(racy, repo.Status().Count != 0);
         Assert.Equal(racy, repo.CompareUnstaged().Count != 0);
         Assert.Equal(racy, repo.DiffUnstaged().Any());
-        var strict = Repository.Open(Target, new() { FullVerification = true });
+        var strict = Repository.Open(Target, new() { VerifyWorktreeContent = true });
+        Assert.Single(Repository.Open(Target, new() { FullVerification = true }).Status());
         Assert.Single(strict.Status());
         Assert.Single(strict.CompareUnstaged());
         repo.HardReset(tip, Ada);
