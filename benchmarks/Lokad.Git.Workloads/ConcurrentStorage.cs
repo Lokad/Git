@@ -273,6 +273,13 @@ internal static class ConcurrentStorage
         Task.WaitAll(tasks);
         Console.WriteLine($"# verified {label}");
         if (smoke) return;
+        double rate = ReportTimings(label, times) * expected.Length / (1 << 20);
+        Console.WriteLine($"# {label} MiB/s={rate:F2} peak_B={process.PeakWorkingSet64}");
+    }
+
+    internal static double ReportTimings(string label, (long Begin, long End, long Bytes)[,] times)
+    {
+        int workers = times.GetLength(0), samples = times.GetLength(1);
         long first = long.MaxValue, last = 0;
         for (int w = 0; w < workers; w++)
         for (int i = 0; i < samples; i++)
@@ -282,7 +289,6 @@ internal static class ConcurrentStorage
             last = Math.Max(last, end);
             Console.WriteLine($"{label},{w * samples + i},{Stopwatch.GetElapsedTime(begin, end).TotalNanoseconds:F0},{bytes},,,,");
         }
-        double rate = workers * (double)samples * expected.Length / (1 << 20) / Stopwatch.GetElapsedTime(first, last).TotalSeconds;
-        Console.WriteLine($"# {label} MiB/s={rate:F2} peak_B={process.PeakWorkingSet64}");
+        return times.Length / Stopwatch.GetElapsedTime(first, last).TotalSeconds;
     }
 }
