@@ -600,4 +600,16 @@ public sealed class RefTests
             (r.PeeledId is { } peeled ? $"{peeled} {r.Name}^{{}}\n" : "")));
         Assert.Equal(expected, System.Text.Encoding.UTF8.GetBytes(actual));
     }
+
+    [Fact]
+    public void LooseRefDisappearanceIsDistinctFromAnUnreadableReplacement()
+    {
+        using var repo = new ReaderFixture(false, false);
+        var file = new FileInfo(Path.Combine(repo.DirectoryPath, "refs/tags/v1"));
+        Assert.Equal(repo.TagId, MetadataFile.ReadLoose(file, null));
+        File.Delete(file.FullName);
+        Assert.Null(MetadataFile.ReadLoose(file, repo.TagId));
+        Directory.CreateDirectory(file.FullName);
+        Assert.Throws<UnauthorizedAccessException>(() => MetadataFile.ReadLoose(file, repo.TagId));
+    }
 }

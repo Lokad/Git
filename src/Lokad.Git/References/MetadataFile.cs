@@ -14,7 +14,7 @@ internal static class MetadataFile
     {
         try
         {
-            using var file = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var file = RepositoryFile.OpenRead(path, FileShare.ReadWrite);
             return Read(file, maxBytes);
         }
         catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
@@ -44,7 +44,7 @@ internal static class MetadataFile
             return Read(source.FullName)?.TrimEnd('\r', '\n', ' ', '\t');
         try
         {
-            using var file = File.OpenHandle(source.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var file = RepositoryFile.OpenRead(source.FullName, FileShare.ReadWrite);
             Span<byte> bytes = stackalloc byte[bufferSize];
             int n = RandomAccess.Read(file, bytes, 0);
             if (n == bytes.Length || RandomAccess.Read(file, bytes[n..], n) != 0)
@@ -68,7 +68,7 @@ internal static class MetadataFile
     {
         try
         {
-            using var file = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var file = RepositoryFile.OpenRead(path, FileShare.ReadWrite);
             long length = RandomAccess.GetLength(file);
             if (length > maxBytes)
                 throw new InvalidDataException("Repository metadata file exceeds the supported size.");

@@ -18,7 +18,7 @@ internal sealed partial class LooseStore(string objectsDirectory, GitObjectForma
         {
             var path = Path.Combine(objectsDirectory, hex[..2], hex[2..]);
             if (_probe && new FileInfo(path).Attributes == (FileAttributes)(-1)) return null;
-            file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+            file = new FileStream(RepositoryFile.OpenRead(path), FileAccess.Read);
             _probe = false;
         }
         catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)

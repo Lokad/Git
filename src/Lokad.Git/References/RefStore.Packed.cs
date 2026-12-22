@@ -242,8 +242,7 @@ internal sealed partial class RefStore
             if (count == 0 || !Files.HasTable(path, cached: true)) return null;
             try
             {
-                using var file = File.OpenHandle(path, FileMode.Open, FileAccess.Read,
-                    FileShare.ReadWrite | FileShare.Delete);
+                using var file = RepositoryFile.OpenRead(path, FileShare.ReadWrite);
                 if (RandomAccess.GetLength(file) != table.Length) return null;
                 Dictionary<string, GitReference>? updated = null;
                 Span<byte> bytes = stackalloc byte[2048];

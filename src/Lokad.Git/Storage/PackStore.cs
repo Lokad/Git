@@ -499,7 +499,7 @@ internal sealed partial class PackStore(string objectsDirectory, GitObjectFormat
     {
         try
         {
-            return File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+            return RepositoryFile.OpenRead(path);
         }
         catch (FileNotFoundException) { return null; }
         catch (DirectoryNotFoundException) { return null; }
