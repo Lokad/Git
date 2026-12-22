@@ -44,6 +44,15 @@ public sealed partial class Repository
         transaction.Reserve(Path.Combine(CommonDirectory, "shallow"));
         var previous = _refs.ReadShallow(token);
         var next = new HashSet<ObjectId>(previous);
+        byte[]? Fingerprint() => PollFingerprint(null, selection, local, previous, token);
+        var proof = Fingerprint();
+        if (proof != null && proof.AsSpan().SequenceEqual(_verifiedPoll))
+        {
+            await connection.CompleteAsync(token).ConfigureAwait(false);
+            var updates = PlanFetch(this, selection, local, token);
+            return PublishFetch(transaction, selection, updates, options, committer, refs.Head,
+                previous, previous, 0, 0, token);
+        }
         using var pack = new IncomingPack(this);
         long bytes = 0;
         var wants = selection.Wants.Values.Distinct().ToArray();
@@ -97,6 +106,9 @@ public sealed partial class Repository
             }
             VisitObjects(tags, ObjectWalk.Reachable, null, token, next, kinds, pack.VerifiedStore);
         }
+        // Recheck the exact inputs after the walk before retaining its result.
+        if (proof != null && pack.Count == 0 && proof.AsSpan().SequenceEqual(Fingerprint()))
+            _verifiedPoll = proof;
         pack.Publish(token);
         var changes = PlanFetch(this, selection, local, token);
         return PublishFetch(transaction, selection, changes, options, committer, options.ExactCommit ?? refs.Head,

@@ -29,6 +29,10 @@ public sealed class UploadPackTests
         Assert.Single(next.Updates);
         Assert.Equal(1, next.ReceivedObjects);
         Assert.Equal(id, repo.Resolve("origin/main").ToString());
+        Assert.Empty((await Fetch()).Updates);
+        Assert.Empty((await Fetch()).Updates);
+        repo.Repack();
+        Assert.Empty((await Fetch()).Updates);
         await GitCli.RunAsync(target.DirectoryPath, "fsck", "--strict");
     }
 

@@ -53,6 +53,16 @@ public sealed partial class Repository
         var previous = _refs.ReadShallow(cancellationToken);
         var boundaries = source.FetchBoundaries(options, selection.Wants.Values, previous, cancellationToken);
 
+        byte[]? Fingerprint() => PollFingerprint(source, selection, local, boundaries, cancellationToken);
+        var proof = Fingerprint();
+        if (proof != null && proof.AsSpan().SequenceEqual(_verifiedPoll))
+        {
+            var updates = PlanFetch(source, selection, local, cancellationToken);
+            afterPack?.Invoke();
+            cancellationToken.ThrowIfCancellationRequested();
+            return PublishFetch(transaction, selection, updates, options, committer, head,
+                previous, previous, 0, 0, cancellationToken);
+        }
         using var pack = new IncomingPack(this);
         var kinds = CopyMissing(source, selection.Wants.Values, boundaries, pack, cancellationToken);
         if (options.Tags == GitFetchTags.Auto && !options.ExactCommit.HasValue)
@@ -72,6 +82,9 @@ public sealed partial class Repository
 
         var changes = PlanFetch(source, selection, local, cancellationToken);
         pack.Prepare(cancellationToken);
+        // Recheck the exact inputs after the walk before retaining its result.
+        if (proof != null && pack.Count == 0 && proof.AsSpan().SequenceEqual(Fingerprint()))
+            _verifiedPoll = proof;
         pack.Publish(cancellationToken);
         afterPack?.Invoke();
         cancellationToken.ThrowIfCancellationRequested();

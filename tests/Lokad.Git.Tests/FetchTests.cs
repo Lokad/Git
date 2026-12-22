@@ -215,4 +215,35 @@ public sealed class FetchTests : IDisposable
         Assert.Equal("base", File.ReadAllText(At("x")));
         Assert.Empty(repo.Status());
     }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void RepeatedPollChecksPackedBytesOnBothSidesEvenWithUnchangedTimestamps(bool corruptSource)
+    {
+        using var source = new ReaderFixture(false, true);
+        var repo = Mirror(source);
+        var options = new GitFetchOptions { Prune = true, RefSpecs = ["+refs/*:refs/*"] };
+        GitFetchResult Poll() => repo.Fetch("origin", Ada, options);
+        Poll();
+        Assert.Empty(Poll().Updates);
+        Put(source, "heads/extra", source.TipId);
+        Assert.Single(Poll().Updates);
+        Assert.Empty(Poll().Updates);
+        Put(source, "heads/extra", null);
+        File.Delete(At("FETCH_HEAD"));
+        Assert.Single(Poll().Updates);
+        Assert.True(File.Exists(At("FETCH_HEAD")));
+        Assert.Null(repo.FindReference("refs/heads/extra"));
+
+        string folder = Path.Combine(corruptSource ? source.DirectoryPath : Target, "objects", "pack");
+        string path = Assert.Single(Directory.GetFiles(folder, "*.pack"));
+        var timestamp = File.GetLastWriteTimeUtc(path);
+        byte[] data = File.ReadAllBytes(path);
+        data[12] = 0;
+        File.WriteAllBytes(path, data);
+        File.SetLastWriteTimeUtc(path, timestamp);
+        Assert.Throws<InvalidDataException>(() => Poll());
+        Assert.Empty(Directory.GetFiles(Target, "*.lock", SearchOption.AllDirectories));
+    }
 }
