@@ -87,7 +87,7 @@ public sealed partial class Repository
         Dictionary<ObjectId, GitObjectKind>? visited = null)
     {
         using var cursor = new PackStore.Cursor(_packs);
-        return source.VisitObjects(roots, boundaries, Transfer, cancellationToken, visited);
+        return source.VisitObjects(roots, ObjectWalk.Reachable, Transfer, cancellationToken, boundaries, visited);
 
         void Transfer(GitObject obj)
         {
@@ -105,7 +105,7 @@ public sealed partial class Repository
         if (!previous.SetEquals(next))
             StageBoundaries(transaction, Path.Combine(CommonDirectory, "shallow"), next, token);
         var primary = StageFetchHead(transaction, selection, options.WriteFetchHead, head, token);
-        _refs.StageUpdates(transaction, this, changes, committer, "fetch", token, next);
+        _refs.StageUpdates(transaction, this, changes, committer, "fetch", token, ObjectWalk.Reachable, next);
         transaction.Publish(token);
         return new(changes.AsReadOnly(), primary, objects, bytes);
     }

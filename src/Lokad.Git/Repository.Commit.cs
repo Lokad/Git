@@ -30,7 +30,7 @@ public sealed partial class Repository
     private ObjectId WriteVerifiedTree(GitTreeEntry[] ordered, CancellationToken cancellationToken)
     {
         var root = BuildTree(ordered, cancellationToken);
-        VisitObjects([root], new HashSet<ObjectId>(), null, cancellationToken);
+        VisitObjects([root], ObjectWalk.Snapshot, null, cancellationToken);
         return root;
     }
 
@@ -174,14 +174,8 @@ public sealed partial class Repository
         var commit = repo.WriteCommit(tree, parents, author, committer, message, options.EncodingName, cancellationToken);
         string action = options.Amend ? "commit (amend)" : previous == null ? "commit (initial)" : "commit";
         string subject = repo.ReadCommit(commit, cancellationToken).Subject.Replace('\r', ' ');
-        // Check the entire new snapshot under lock. Stop at this commit
-        // unless the caller also requested verification of its history.
-        var boundaries = _layout.FullVerification ? null : new HashSet<ObjectId> { commit };
         repo._refs.StageUpdates(transaction, repo, HeadUpdates(head, commit), committer,
-            $"{action}: {subject}", cancellationToken, boundaries);
-        // An identical amend locks the refs but has no changed target for StageUpdates to verify.
-        if (head.Id == commit)
-            repo.VisitObjects([commit], boundaries ?? repo._refs.ReadShallow(cancellationToken), null, cancellationToken);
+            $"{action}: {subject}", cancellationToken, ObjectWalk.Snapshot);
         transaction.Publish(cancellationToken);
         return commit;
     }

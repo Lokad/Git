@@ -84,7 +84,7 @@ public sealed partial class Repository
         if (input.Branch == null)
             changes.Add(new("HEAD", clone.FindReference("HEAD", cancellationToken)!.Value, new(selected!.Value)));
         clone._refs.Update(clone, changes, null, "", cancellationToken,
-            boundaries: clone._refs.ReadShallow(cancellationToken));
+            walk: ObjectWalk.Reachable);
         if (!bare && selected is { } tip) WorktreeWriter.Populate(clone, tip, cancellationToken);
         return stage.Publish(cancellationToken);
     }
@@ -172,7 +172,7 @@ public sealed partial class Repository
             IEnumerable<ObjectId> roots = Refs.Values;
             if (Tip is { } id) roots = roots.Append(id);
             using var pack = new IncomingPack(destination);
-            var visited = repository.VisitObjects(roots, shallow, obj => pack.Add(obj, token), token);
+            var visited = repository.VisitObjects(roots, ObjectWalk.Reachable, obj => pack.Add(obj, token), token, shallow);
             pack.Prepare(token);
             pack.Publish(token);
             var boundaries = shallow.Where(visited.ContainsKey).ToArray();

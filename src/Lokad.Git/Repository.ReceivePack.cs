@@ -59,10 +59,9 @@ public sealed partial class Repository
             // Exclude the history behind advertised tips we have locally,
             // including divergent branches and tags. Walk outgoing objects
             // once, stopping at that shared history.
-            var shared = VisitObjects(refs.Values.Distinct(), _refs.ReadShallow(token), null, token,
-                excludeAdvertised: true);
+            var shared = VisitObjects(refs.Values.Distinct(), ObjectWalk.Advertised, null, token, _refs.ReadShallow(token));
             using var pack = new PackWriter(request, Format, leaveOpen: true);
-            VisitObjects(roots, new HashSet<ObjectId>(), obj => pack.Add(obj, token), token, shared);
+            VisitObjects(roots, ObjectWalk.Reachable, obj => pack.Add(obj, token), token, visited: shared);
             pack.Finish(token);
             objects = pack.Count;
         }

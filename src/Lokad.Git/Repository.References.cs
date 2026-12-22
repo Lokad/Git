@@ -1,5 +1,13 @@
 namespace Lokad.Git;
 
+internal enum ObjectWalk
+{
+    Targets,     // Direct objects and annotated tag chains.
+    Snapshot,    // Include trees and blobs but stop before commit parents.
+    Reachable,   // Follow history to any supplied shallow boundaries.
+    Advertised   // Exclude shared push history, ignoring unknown remote tips.
+}
+
 public sealed partial class Repository
 {
     /// <summary>Checks all expected values under lock and publishes the batch with Git reflogs.
@@ -25,18 +33,17 @@ public sealed partial class Repository
     // Validate the reachable object graph from current storage. A cached
     // decoded commit must not hide a missing tree, parent or blob. Gitlinks
     // belong to a different object store. Shallow commits still need trees.
-    // A null boundary set checks only ref targets and their tag chains.
     internal Dictionary<ObjectId, GitObjectKind> VisitObjects(IEnumerable<ObjectId> roots,
-        IReadOnlySet<ObjectId>? shallow, Action<GitObject>? visit, CancellationToken token,
-        Dictionary<ObjectId, GitObjectKind>? visited = null, PackStore? quarantine = null,
-        bool excludeAdvertised = false)
+        ObjectWalk walk, Action<GitObject>? visit, CancellationToken token,
+        IReadOnlySet<ObjectId>? shallow = null,
+        Dictionary<ObjectId, GitObjectKind>? visited = null, PackStore? quarantine = null)
     {
         var kinds = visited ?? new Dictionary<ObjectId, GitObjectKind>(ObjectId.DigestComparer.Instance);
         var pending = new Stack<(ObjectId Id, GitObjectKind? Expected)>();
         foreach (var id in roots) pending.Push((id, null));
         // For push exclusions, finish all advertised snapshots before
         // walking older commits. A tip can itself be another tip's ancestor.
-        bool tipsOnly = excludeAdvertised && !_layout.FullVerification;
+        bool tipsOnly = walk == ObjectWalk.Advertised && !_layout.FullVerification;
         Stack<(ObjectId, GitObjectKind?)> parents = tipsOnly ? new() : pending;
         using var cursor = new PackStore.Cursor(_packs);
         using var incoming = quarantine == null ? null : new PackStore.Cursor(quarantine);
@@ -62,7 +69,7 @@ public sealed partial class Repository
                 {
                     // A remote tip can be absent locally. Every edge
                     // followed from a known object has an expected kind.
-                    if (excludeAdvertised && item.Expected == null) continue;
+                    if (walk == ObjectWalk.Advertised && item.Expected == null) continue;
                     throw new GitObjectNotFoundException(item.Id);
                 }
                 kind = obj.Kind;
@@ -71,12 +78,12 @@ public sealed partial class Repository
                 {
                     case GitObjectKind.Commit:
                         var commit = new GitCommit(item.Id, Metadata(obj, kind, token));
-                        if (shallow == null) break;
-                        if (!shallow.Contains(item.Id))
+                        if (walk == ObjectWalk.Targets) break;
+                        if (walk != ObjectWalk.Snapshot && shallow?.Contains(item.Id) != true)
                             foreach (var parent in commit.Parents) parents.Push((parent, GitObjectKind.Commit));
                         if (!ancestor) pending.Push((commit.TreeId, GitObjectKind.Tree));
                         break;
-                    case GitObjectKind.Tree when shallow != null:
+                    case GitObjectKind.Tree when walk != ObjectWalk.Targets:
                         var tree = new GitTree(new TreeData(Metadata(obj, kind, token)), Format);
                         while (tree.Next(token) is { } entry)
                             if (entry.Mode != GitFileMode.GitLink) pending.Push((entry.Id, entry.Kind));

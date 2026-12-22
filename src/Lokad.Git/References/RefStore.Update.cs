@@ -8,15 +8,16 @@ internal sealed partial class RefStore
 
     internal void Update(Repository repo, IReadOnlyList<GitReferenceUpdate> changes, GitIdentity? actor,
         string message, CancellationToken token, Action<ReferenceWriteStep, string>? before = null,
-        IReadOnlySet<ObjectId>? boundaries = null)
+        ObjectWalk walk = ObjectWalk.Targets)
     {
         using var transaction = new ReferenceFiles(before);
-        StageUpdates(transaction, repo, changes, actor, message, token, boundaries);
+        StageUpdates(transaction, repo, changes, actor, message, token, walk);
         transaction.Publish(token);
     }
 
     internal void StageUpdates(ReferenceFiles transaction, Repository repo, IReadOnlyList<GitReferenceUpdate> changes,
-        GitIdentity? actor, string message, CancellationToken token, IReadOnlySet<ObjectId>? boundaries = null,
+        GitIdentity? actor, string message, CancellationToken token, ObjectWalk walk = ObjectWalk.Targets,
+        IReadOnlySet<ObjectId>? boundaries = null,
         (string From, string To)? rename = null, bool allowRootRefs = false)
     {
         token.ThrowIfCancellationRequested();
@@ -58,13 +59,21 @@ internal sealed partial class RefStore
             if (Current(update.Name) != update.Expected)
                 throw new GitReferenceConflictException(update.Name);
         }
+        var roots = new List<ObjectId>();
         var logs = new Dictionary<string, (ObjectId? Old, ObjectId? New)>(StringComparer.Ordinal);
         foreach (var update in updates.Values)
         {
             token.ThrowIfCancellationRequested();
-            if (update.Expected == update.Value) continue;
+            // An identical amend still needs a snapshot check under lock.
+            // Other unchanged updates are only compare-and-swap guards.
+            if (update.Expected == update.Value)
+            {
+                if (walk == ObjectWalk.Snapshot && update.Value?.Id is { } commit) roots.Add(commit);
+                continue;
+            }
             var oldId = ResolveId(update.Name, planned: false);
             var newId = ResolveId(update.Name, planned: true);
+            if (newId is { } id) roots.Add(id);
             logs.Add(update.Name, (oldId, newId));
         }
 
@@ -77,13 +86,12 @@ internal sealed partial class RefStore
             var newHead = ResolveId("HEAD", planned: true);
             if (oldHead != newHead) logs.Add("HEAD", (oldHead, newHead));
         }
-        if (logs.Count == 0) return;
+        if (logs.Count == 0 && roots.Count == 0) return;
 
-        // Transfers supply the published shallow boundaries. Local ref edits
-        // only need their direct targets unless a full check was requested.
-        if (_layout.FullVerification) boundaries ??= ReadShallow(token);
-        var targets = repo.VisitObjects(logs.Values.Where(v => v.New.HasValue).Select(v => v.New!.Value),
-            boundaries, null, token);
+        if (_layout.FullVerification) walk = ObjectWalk.Reachable;
+        if (walk == ObjectWalk.Reachable) boundaries ??= ReadShallow(token);
+        var targets = repo.VisitObjects(roots, walk, null, token, boundaries);
+        if (logs.Count == 0) return;
         foreach (var (name, value) in logs)
         {
             token.ThrowIfCancellationRequested();

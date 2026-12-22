@@ -65,7 +65,7 @@ public sealed partial class Repository
 
         // A valid wire checksum alone says nothing about reachability.
         // Traverse with the quarantined pack overlaid on current storage.
-        var kinds = VisitObjects(wants, next, null, token, quarantine: pack.VerifiedStore);
+        var kinds = VisitObjects(wants, ObjectWalk.Reachable, null, token, next, quarantine: pack.VerifiedStore);
         if (options.ExactCommit is { } exact && kinds[exact] != GitObjectKind.Commit)
             throw new GitFetchRejectedException("The requested object is not a commit.");
         foreach (var boundary in next)
@@ -86,7 +86,7 @@ public sealed partial class Repository
                 selection.AddTag(name, id);
                 tags.Add(id);
             }
-            VisitObjects(tags, next, null, token, kinds, pack.VerifiedStore);
+            VisitObjects(tags, ObjectWalk.Reachable, null, token, next, kinds, pack.VerifiedStore);
         }
         pack.Publish(token);
         var changes = PlanFetch(this, selection, local, token);

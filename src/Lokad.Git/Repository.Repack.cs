@@ -76,7 +76,7 @@ public sealed partial class Repository
         if (prune)
         {
             var roots = ProtectedObjects(reservation, token);
-            var retained = VisitObjects(roots, _refs.ReadShallow(token), null, token);
+            var retained = VisitObjects(roots, ObjectWalk.Reachable, null, token, _refs.ReadShallow(token));
             if (retained.Keys.Any(id => !ids.Contains(id))) throw new IOException("Object inventory changed during pruning.");
             ids.IntersectWith(retained.Keys);
         }
