@@ -333,6 +333,27 @@ public sealed class FetchTests : IDisposable
         Assert.Equal(ObjectId.Parse(source.TipId), repo.Resolve("main"));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AutomaticTagsOnParentsDoNotReadHistoricalSnapshots(bool sha256)
+    {
+        using var source = new ReaderFixture(sha256, false);
+        var repo = Mirror(source);
+        var upstream = Repository.Open(source.DirectoryPath);
+        repo.Fetch("origin", Ada, new() { Tags = GitFetchTags.None });
+        var parent = ObjectId.Parse(source.TaggedCommitId);
+        upstream.CreateAnnotatedTag("parent", parent, Ada, "parent\n"u8);
+        var id = source.BlobId;
+        File.Delete(Path.Combine(source.DirectoryPath, "objects", id[..2], id[2..]));
+        Assert.Equal(2, repo.Fetch("origin", Ada).ReceivedObjects);
+        Assert.Equal(parent, repo.PeelTag("parent"));
+        Assert.Equal(parent, repo.PeelTag("v1"));
+        Assert.Empty(repo.Fetch("origin", Ada).Updates);
+        Assert.Throws<GitObjectNotFoundException>(() =>
+            Repository.Open(Target, new() { FullVerification = true }).Fetch("origin", Ada));
+    }
+
     [Fact]
     public void AutomaticTagsFollowSelectedHistoryAcrossRewritesAndExclusions()
     {

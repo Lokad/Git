@@ -89,11 +89,8 @@ internal sealed class FetchSelection
         }
     }
 
-    // A tag on an older local commit may have been abandoned by a
-    // rewrite. Existence alone cannot establish selected reachability.
-    internal bool CanStopAtExisting(Func<ObjectId, bool> present) =>
-        _options.Depth == null && _options.Deepen == null && !_options.Unshallow && _options.ExactCommit == null &&
-        !PendingTags.Any(tag => !Wants.ContainsValue(tag.Target) && present(tag.Target));
+    internal bool ChangesDepth => _options.Depth != null || _options.Deepen != null || _options.Unshallow;
+    internal HashSet<ObjectId>? OlderTargets { get; set; }
 
     internal bool Excluded(string name) => _specs.Any(s => s.Negative && s.Matches(name));
 

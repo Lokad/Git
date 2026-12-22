@@ -47,11 +47,10 @@ public sealed partial class Repository
         selection.FindTags(local, (name, id) => refs.Peeled.GetValueOrDefault(name, id), token);
         using var storage = new PackStore.Cursor(_packs);
         bool Present(ObjectId id) => storage.Contains(id, token, _loose);
-        bool requestAll = options.ExactCommit.HasValue || options.Depth.HasValue ||
-            options.Deepen.HasValue || options.Unshallow;
+        bool requestAll = options.ExactCommit.HasValue || selection.ChangesDepth;
         var requested = selection.Wants.Values.Distinct().Where(id => requestAll || !Present(id)).ToList();
         bool incremental = committer != null && !_layout.FullVerification && previous.Count == 0 &&
-            selection.CanStopAtExisting(Present);
+            !requestAll && PrepareAutoTags(selection, Present, token);
         if (incremental && requested.Count == 0 && selection.PendingTags.Count == 0)
         {
             await connection.CompleteAsync(token).ConfigureAwait(false);
@@ -102,6 +101,7 @@ public sealed partial class Repository
                 throw new InvalidDataException("Remote removed an unrelated shallow boundary.");
         if (selection.PendingTags.Count != 0)
         {
+            if (present != null) FindOlderTargets(this, selection, refs.Head, kinds, token, pack.VerifiedStore);
             VisitObjects(selection.FollowTags(kinds), ObjectWalk.Reachable, null, token, next, kinds, pack.VerifiedStore, present);
             // The advertisement is only a hint. Check the actual chain
             // against the selected history before publishing either pack or refs.

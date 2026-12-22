@@ -53,13 +53,14 @@ public sealed partial class Repository
 
         if (!mergedInto.HasValue)
             yield break;
-        // A single walk covers every candidate, including multiple tags on one commit.
-        // Stop once all matches are proven, even if an older parent might be shallow.
-        foreach (var commit in WalkHistory(mergedInto.Value, cancellationToken: cancellationToken))
+        // A single walk covers every candidate, including aliases.
+        var tip = ReadCommit(mergedInto.Value, cancellationToken, cursor);
+        missing.Remove(tip.Id);
+        if (missing.Count > 0)
         {
-            missing.Remove(commit.Id);
-            if (missing.Count == 0)
-                break;
+            var shallow = _refs.ReadShallow(cancellationToken);
+            if (shallow.Contains(tip.Id)) throw new ShallowHistoryException(tip.Id);
+            FindAncestors(new Stack<ObjectId>(tip.Parents), missing, cancellationToken, shallow: shallow);
         }
         foreach (var candidate in candidates)
         {
@@ -67,6 +68,45 @@ public sealed partial class Repository
             if (!missing.Contains(candidate.Commit))
                 yield return candidate.Tag;
         }
+    }
+
+    // A selected tag may lead to a commit, tree or blob. Only commits
+    // have parents. No dates, messages or snapshots are needed for this walk.
+    private void FindAncestors(Stack<ObjectId> pending, HashSet<ObjectId> missing,
+        CancellationToken token, PackStore? quarantine = null, IReadOnlySet<ObjectId>? shallow = null)
+    {
+        using var cursor = new PackStore.Cursor(_packs);
+        using var incoming = quarantine == null ? null : new PackStore.Cursor(quarantine);
+        var seen = new HashSet<ObjectId>(ObjectId.DigestComparer.Instance);
+        Span<byte> scratch = stackalloc byte[GitObject.BufferedLimit];
+        using var batch = new CommitBatch();
+        ObjectId? boundary = null;
+        while (pending.TryPop(out var id))
+        {
+            token.ThrowIfCancellationRequested();
+            if (!seen.Add(id)) continue;
+            if (missing.Remove(id) && missing.Count == 0) break;
+            if (shallow?.Contains(id) == true)
+            {
+                boundary ??= id;
+                continue;
+            }
+            if (cursor.TryReadAncestry(id, scratch, null, -1, -1, out int length))
+            {
+                batch.Add(id, scratch[..length]);
+                GitCommit.ReadAncestry(scratch[..length], Format, pending);
+                continue;
+            }
+            batch.Flush();
+            using var obj = incoming?.TryReadActiveOrCached(id, token) ?? incoming?.TryRead(id, token) ??
+                ReadForConnectivity(id, cursor, token) ?? throw new GitObjectNotFoundException(id);
+            if (obj.Kind == GitObjectKind.Tag)
+                pending.Push(new GitTag(id, Metadata(obj, obj.Kind, token)).TargetId);
+            else if (obj.Kind == GitObjectKind.Commit)
+                GitCommit.ReadAncestry(Metadata(obj, obj.Kind, token), Format, pending);
+        }
+        batch.Flush();
+        if (missing.Count != 0 && boundary.HasValue) throw new ShallowHistoryException(boundary.Value);
     }
 
     /// <summary>
