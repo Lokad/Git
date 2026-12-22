@@ -171,19 +171,41 @@ remain visible. `ReadIndex()` includes conflict stages.
 compatible edits and raises `GitWorktreeConflictException` on conflicts.
 Checkout and hard reset refuse to overwrite untracked files.
 
-| Operation | Effect |
-| --- | --- |
-| `SoftReset` | Move HEAD and save the old tip in `ORIG_HEAD` |
-| `MixedReset` | Also replace the index, preserving working files |
-| `HardReset` | Replace HEAD, index and tracked files |
-| `Remove(path, cached: true)` | Remove from the index only |
-| `Restore(path, staged: true)` | Restore the index entry only |
-| `Clean()` | Preview untracked files. Set `Directories` to descend and `IncludeIgnored` to include ignored paths |
+| Operation | Effect | Required in a clone |
+| --- | --- | --- |
+| `SoftReset` | Move HEAD and save the old tip in `ORIG_HEAD` | |
+| `MixedReset` | Also replace the index, preserving working files | |
+| `HardReset` | Replace HEAD, index and tracked files | `expectedOrigin` |
+| `Restore(path)` | Replace the working file from the index | `expectedOrigin` |
+| `Restore(path, staged: true)` | Replace the index path or subtree from HEAD | |
+| `Remove(path)` | Remove the index entry and working file | `expectedOrigin` |
+| `Remove(path, cached: true)` | Remove from the index only | |
+| `AbortIntegration` | Discard the in-progress integration | `expectedOrigin` |
+| `Clean()` | Preview untracked files | |
+| `Clean(new() { Delete = true, ExpectedOrigin = url })` | Delete selected untracked paths | `ExpectedOrigin` |
 
-In a clone, pass the current effective origin URL as `expectedOrigin`
-to `HardReset`, `AbortIntegration` and destructive `Remove` or `Restore`
-calls. To delete untracked files, set `GitCleanOptions.Delete` and, in a
-clone, `ExpectedOrigin`. Cleanup protects nested repositories and gitlinks.
+`Open` searches parent directories. Before deleting or resetting, check
+the worktree root and type, and supply the expected effective origin
+from trusted input. This example only previews cleanup.
+
+```csharp
+var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(args[0]));
+var expected = args[1];
+var repo = Repository.Open(root);
+if (repo.IsBare || repo.WorkingDirectory != root || expected.Length == 0 ||
+    repo.FindRemote("origin")?.FetchUrls is not [var url] || url != expected)
+    throw new InvalidOperationException("Unexpected worktree or origin.");
+foreach (var path in repo.Clean(new() { Directories = true }))
+    Console.WriteLine(path);
+```
+
+Propagate configuration read and parse errors separately from a mismatch.
+The destructive calls recheck the effective URL. If an untracked path
+blocks reset, move it aside or review and explicitly delete the selected
+paths before retrying. `Directories` descends into untracked directories.
+Ignored paths require `IncludeIgnored`. Nested repositories and gitlinks
+stay protected.
+
 Status and diff can inspect a tracked bare repository if the enclosing
 index tracks its `HEAD`. Staging and worktree writes refuse to enter it.
 
@@ -332,6 +354,10 @@ Process interruption can leave locks behind.
   An unmapped upstream has a null `TrackingRef`. A pruned one keeps the
   name and has a null `Id`. Use `ResolveCommit("@{upstream}")` to require
   an existing target.
+- By default the library reads repository configuration only. To load
+  user settings first, set `RepositoryOptions.GlobalConfigPath`. Enable
+  `FollowConfigIncludes` only for trusted files. Conditional includes
+  are unsupported and fail when following includes.
 - `FindRemote("origin")` returns null for an unknown remote. `StoredUrls`
   keeps resets and original values. `FetchUrls[0]` is the default after
   applying the longest matching `insteadOf` prefix once. Treat URLs as

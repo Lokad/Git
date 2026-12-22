@@ -106,4 +106,29 @@ public sealed class CleanTests : IDisposable
             Assert.Equal(expected.Contains(name), !File.Exists(file));
         }
     }
+
+    [Fact]
+    public void HardResetNeedsExplicitCleanupOfAnUntrackedObstruction()
+    {
+        using var source = new ReaderFixture(false, false);
+        var repo = Repository.Clone(source.DirectoryPath, Target);
+        var target = repo.ResolveCommit("v1");
+        File.WriteAllText(At("old.txt"), "mine");
+        Directory.CreateDirectory(At(".git/info"));
+        File.WriteAllText(At(".git/info/exclude"), "ignored/\n");
+        Directory.CreateDirectory(At("ignored"));
+        File.WriteAllText(At("ignored/file"), "mine");
+        Repository.Init(At("nested"));
+        var error = Assert.Throws<GitWorktreeConflictException>(() => repo.HardReset(target, TestCommits.Ada, source.DirectoryPath));
+        Assert.Equal(new GitPath("old.txt"), error.Path);
+        Assert.Equal("mine", File.ReadAllText(At("old.txt")));
+        Assert.Equal(source.TipId, repo.Resolve("HEAD").ToString());
+        var preview = repo.Clean(new() { Directories = true });
+        Assert.Equal(new GitPath("old.txt"), Assert.Single(preview));
+        Assert.Equal(preview, repo.Clean(new() { Directories = true, Delete = true, ExpectedOrigin = source.DirectoryPath }));
+        repo.HardReset(target, TestCommits.Ada, source.DirectoryPath);
+        Assert.Equal(target, repo.Resolve("HEAD"));
+        Assert.Equal("mine", File.ReadAllText(At("ignored/file")));
+        Assert.True(File.Exists(At("nested/.git/HEAD")));
+    }
 }
