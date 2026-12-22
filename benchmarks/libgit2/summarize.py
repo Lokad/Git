@@ -35,6 +35,13 @@ def summarize(manifest, samples):
                 value = float(row[key])
                 if not math.isfinite(value) or value < 0 or (key != "lokad_git_B" and value == 0):
                     raise ValueError(f"Invalid {key} for {name}")
+            # Times are printed to 0.001 ns and the ratio to 0.00001.
+            managed, native = float(row["lokad_git_ns"]), float(row["libgit2_ns"])
+            reported = float(row["ratio"])
+            if ((reported - 0.000005) * (native - 0.0005) > managed + 0.0005 or
+                    (reported + 0.000005) * (native + 0.0005) < managed - 0.0005):
+                raise ValueError(f"Inconsistent ratio for {name} pair {pair}")
+            row["ratio"] = managed / native
             cases[name].append(row)
 
     for name, rows in cases.items():
@@ -45,7 +52,7 @@ def summarize(manifest, samples):
     for name, rows in cases.items():
         def median(key):
             return statistics.median(float(row[key]) for row in rows)
-        ratios = sorted(float(row["ratio"]) for row in rows)
+        ratios = sorted(row["ratio"] for row in rows)
         yield [name, median("lokad_git_ns") / 1000, median("libgit2_ns") / 1000,
                median("lokad_git_B"), ratios[5], ratios[1], ratios[9]]
 
@@ -72,7 +79,7 @@ def gaps(manifest, first, second):
     writer.writerow(["case", "run_1", "run_2", "decision"])
     for rank, (_, case, split) in enumerate(sorted(ranked, reverse=True)):
         if rank < 5 or split:
-            writer.writerow([case, a[case], b[case], "split" if split else "over"])
+            writer.writerow([case, f"{a[case]:.5f}", f"{b[case]:.5f}", "split" if split else "over"])
 
 
 if __name__ == "__main__":

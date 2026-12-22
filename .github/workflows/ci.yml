@@ -40,6 +40,9 @@ jobs:
         run: dotnet build Lokad.Git.slnx -c Release --no-restore
       - name: Test Release
         run: dotnet test Lokad.Git.slnx -c Release --no-build --no-restore --logger trx --results-directory artifacts/test-results
+      - name: Test paired benchmark summaries
+        if: runner.os == 'Linux'
+        run: python3 benchmarks/libgit2/test_summarize.py
       - name: Verify benchmark workload outputs
         run: dotnet run --project benchmarks/Lokad.Git.Benchmarks -c Release --no-build --no-restore -- --smoke
       - name: Verify workload scenarios on both runtimes and hash formats
