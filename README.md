@@ -175,13 +175,15 @@ or removing the final newline always counts as a change. Git's
 
 `Checkout(revision, actor)` switches branches or detaches HEAD. It carries
 compatible edits and raises `GitWorktreeConflictException` on conflicts.
-Checkout and hard reset refuse to overwrite untracked files.
+Checkout and hard reset refuse to overwrite untracked files. Hard reset
+compares tracked files with the requested checkout, including line endings
+and executable mode where applicable. Matching files keep their timestamps.
 
 | Operation | Effect | Required in a clone |
 | --- | --- | --- |
 | `SoftReset` | Move HEAD and save the old tip in `ORIG_HEAD` | |
 | `MixedReset` | Also replace the index, preserving working files | |
-| `HardReset` | Replace HEAD, index and tracked files | `expectedOrigin` |
+| `HardReset` | Reset HEAD and the index, restoring tracked files as needed | `expectedOrigin` |
 | `Restore(path)` | Replace the working file from the index | `expectedOrigin` |
 | `Restore(path, staged: true)` | Replace the index path or subtree from HEAD | |
 | `Remove(path)` | Remove the index entry and working file | `expectedOrigin` |
@@ -222,9 +224,12 @@ is cancelled, `GitWorktreeException.ChangedPaths` identifies completed changes.
 ## Fetch from a remote
 
 `repo.Fetch("origin", actor)` uses the configured local path or `file://` URL
-and fetch mappings. It follows new reachable tags and leaves the index and
-working files alone. The result reports ref changes, new objects and
-compressed pack bytes. A verified pack may remain after interruption.
+and fetch mappings. It leaves the index and working files alone. The
+default `GitFetchTags.Auto` follows missing tags reachable from the selected
+history, including new annotations on older commits. Use `All` to include
+unrelated tags or `None` to fetch only the explicitly mapped refs.
+The result reports ref changes, new objects and compressed pack bytes.
+A verified pack may remain after interruption.
 
 For a depth-one checkout, use the result of the exact request. This avoids
 checking out a stale `FETCH_HEAD` after a failed transfer. Here `id` is a
@@ -342,13 +347,12 @@ With `FullVerification`, updates check every reachable object under lock,
 including historical blobs, up to shallow boundaries. Clone, fetch and
 local push receivers always check connectivity before publishing refs.
 
-Reuse the repository handle for repeated fetches. In a fully packed
-repository, a fetch can stop at previously verified tips and their root
-trees. It still hashes every pack and index on disk, including the source
-for local fetches. New edges are checked before publication. Reopening,
-loose objects, shallow history, exact IDs and full verification require
-a fresh walk. Following a tag on a selected tip can reuse verified history.
-A tag on an older commit may require checking reachability again.
+Keep the handle returned by `Clone` or `CloneAsync` for repeated fetches.
+In a fully packed repository, fetch can reuse verified tips, root trees
+and a bounded set of subtrees. It still hashes every pack and index on
+disk, including the source for local fetches. Reopening, loose objects,
+shallow history, exact IDs and full verification require a fresh walk.
+A tag on an older commit may also require checking reachability again.
 
 `GitLockException` means a lock is busy. `GitReferenceConflictException`
 means a precondition failed. Cancellation stops at the first publication.

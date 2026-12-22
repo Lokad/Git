@@ -11,7 +11,8 @@ public sealed partial class Repository
     }
 
     /// <summary>Resets the current branch or detached HEAD, index and tracked files to an exact commit.
-    /// Requires the effective origin URL in a clone. Untracked collisions must be cleaned separately.</summary>
+    /// Matching tracked files remain in place. Requires the effective origin URL in a clone.
+    /// Untracked collisions must be cleaned separately.</summary>
     public void HardReset(ObjectId target, GitIdentity committer, string? expectedOrigin = null,
         CancellationToken cancellationToken = default)
     {
