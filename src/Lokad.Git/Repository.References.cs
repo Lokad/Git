@@ -30,6 +30,12 @@ public sealed partial class Repository
     private GitReference RequireHead(CancellationToken token) =>
         FindReference("HEAD", token) ?? throw new InvalidDataException("Missing HEAD.");
 
+    // Check current storage even when an earlier read cached a whole pack.
+    private GitObject? ReadForConnectivity(ObjectId id, PackStore.Cursor cursor, CancellationToken token) =>
+        _loose.TryRead(id, token) ??
+        cursor.TryReadActiveOrCached(id, token, allowSnapshot: false) ??
+        cursor.TryRead(id, token, retainSnapshot: false);
+
     // Validate the reachable object graph from current storage. A cached
     // decoded commit must not hide a missing tree, parent or blob. Gitlinks
     // belong to a different object store. Shallow commits still need trees.
@@ -62,9 +68,7 @@ public sealed partial class Repository
                 }
                 CheckFormat(item.Id);
                 using var obj = incoming?.TryReadActiveOrCached(item.Id, token) ?? incoming?.TryRead(item.Id, token) ??
-                    _loose.TryRead(item.Id, token) ??
-                    cursor.TryReadActiveOrCached(item.Id, token, allowSnapshot: false) ??
-                    cursor.TryRead(item.Id, token, retainSnapshot: false);
+                    ReadForConnectivity(item.Id, cursor, token);
                 if (obj == null)
                 {
                     // A remote tip can be absent locally. Every edge

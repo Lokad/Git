@@ -104,9 +104,7 @@ public sealed partial class Repository
 
         void Transfer(GitObject obj)
         {
-            using var existing = _loose.TryRead(obj.Id, cancellationToken) ??
-                cursor.TryReadActiveOrCached(obj.Id, cancellationToken, allowSnapshot: false) ??
-                cursor.TryRead(obj.Id, cancellationToken, retainSnapshot: false);
+            using var existing = ReadForConnectivity(obj.Id, cursor, cancellationToken);
             if (existing == null) pack.Add(obj, cancellationToken);
         }
     }
