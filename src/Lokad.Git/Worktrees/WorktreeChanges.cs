@@ -23,16 +23,23 @@ internal sealed class WorktreeChanges(Repository repo, WorktreePaths paths, Canc
 
     internal GitIndexEntry[] Prepare(ObjectId? current, ObjectId target, GitIndexEntry[] index, bool hard)
     {
-        if (index.Any(e => e.Stage != GitIndexStage.Resolved) && !hard)
+        bool conflicted = index.Any(e => e.Stage != GitIndexStage.Resolved);
+        if (conflicted && !hard)
             throw new InvalidOperationException("Resolve index conflicts before switching branches.");
-        var staged = paths.Validate(index.DistinctBy(e => e.Path).Select(e => e.File), token);
-        var next = paths.Validate(repo.EnumerateFiles(target, token), token);
-        if (!hard)
+        var files = conflicted ? index.DistinctBy(e => e.Path) : index;
+        var staged = paths.Validate(files.Select(e => e.File), token);
+        var head = current.HasValue && (!hard || current == target)
+            ? repo.EnumerateFiles(current.Value, token).ToArray() : [];
+        bool matches = !conflicted && staged.Values.SequenceEqual(head);
+        // Resetting to HEAD usually leaves every index entry unchanged.
+        // Still check the working files and refresh stats on replacements.
+        if (current == target && matches)
         {
-            var head = current.HasValue ? repo.EnumerateFiles(current.Value, token).ToArray() : [];
-            if (!staged.Values.SequenceEqual(head))
-                CarryStaged(paths.Validate(head, token));
+            PrepareFiles(staged, staged, hard);
+            return index;
         }
+        var next = paths.Validate(current == target ? head : repo.EnumerateFiles(target, token), token);
+        if (!hard && !matches) CarryStaged(paths.Validate(head, token));
 
         void CarryStaged(Dictionary<string, GitTreeEntry> head)
         {
