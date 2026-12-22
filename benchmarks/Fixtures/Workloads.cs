@@ -151,7 +151,7 @@ internal sealed partial class Workloads(ReaderFixture fixture, bool sha256 = fal
     internal (ObjectId Tip, ObjectId Previous) Replacement(int count)
     {
         List<(string, ObjectId)> before = [], after = [];
-        List<GitChange> expected = [];
+        List<(GitChangeKind Kind, GitTreeEntry? Before, GitTreeEntry? After)> expected = [];
         for (int i = 0; i < count; i++)
         {
             string key = FormattableString.Invariant($"file{i:D5}");
@@ -170,11 +170,11 @@ internal sealed partial class Workloads(ReaderFixture fixture, bool sha256 = fal
             var b = new GitTreeEntry(new GitPath(newName), mode, newId);
             if (kind == 3)
             {
-                expected.Add(new(GitChangeKind.Deleted, a, null));
-                expected.Add(new(GitChangeKind.Added, null, b));
+                expected.Add((GitChangeKind.Deleted, a, null));
+                expected.Add((GitChangeKind.Added, null, b));
             }
             else
-                expected.Add(new(kind switch
+                expected.Add((kind switch
                 {
                     1 => GitChangeKind.ModeChanged, 2 => GitChangeKind.TypeChanged, _ => GitChangeKind.Modified
                 }, a, b));
@@ -182,7 +182,8 @@ internal sealed partial class Workloads(ReaderFixture fixture, bool sha256 = fal
         var previous = Commit(Tree(before), 0);
         var tip = Commit(Tree(after), 1, previous);
         Publish(tip);
-        if (!Repository.Open(DirectoryPath).Compare(previous, tip).SequenceEqual(expected))
+        if (!Repository.Open(DirectoryPath).Compare(previous, tip)
+            .Select(c => (c.Kind, c.Before, c.After)).SequenceEqual(expected))
             throw new InvalidDataException("Incorrect full replacement diff.");
         return (tip, previous);
     }

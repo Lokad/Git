@@ -15,7 +15,7 @@ internal sealed class WorktreeReader(Repository repo, WorktreePaths paths,
         {
             if (conflicts?.Contains(entry.Path) == true) continue;
             var disk = Read(name, entry, false, inspect);
-            if (disk != entry) yield return new GitChange(Repository.Classify(entry, disk), entry, disk);
+            if (disk != entry) yield return new GitChange(entry, disk);
         }
     }
 

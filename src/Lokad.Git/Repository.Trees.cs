@@ -20,13 +20,42 @@ public enum GitChangeKind
 }
 
 /// <summary>A change between snapshots. An absent side indicates an addition or deletion.</summary>
-public sealed record GitChange(GitChangeKind Kind, GitTreeEntry? Before, GitTreeEntry? After)
+public sealed record GitChange
 {
+    internal GitChange(GitTreeEntry? before, GitTreeEntry? after)
+    {
+        if (before is null && after is null) throw new ArgumentException("A change needs at least one entry.");
+        Before = before;
+        After = after;
+        if (before is not { } a) Kind = GitChangeKind.Added;
+        else if (after is not { } b) Kind = GitChangeKind.Deleted;
+        else if (((int)a.Mode & 0xF000) != ((int)b.Mode & 0xF000)) Kind = GitChangeKind.TypeChanged;
+        else Kind = a.Id != b.Id ? GitChangeKind.Modified : GitChangeKind.ModeChanged;
+    }
+
+    internal GitChange(GitTreeEntry before, GitTreeEntry after, int similarity)
+    {
+        if ((uint)similarity > 100) throw new ArgumentOutOfRangeException(nameof(similarity));
+        Kind = GitChangeKind.Renamed;
+        Before = before;
+        After = after;
+        Similarity = similarity;
+    }
+
+    /// <summary>How the entry changed.</summary>
+    public GitChangeKind Kind { get; }
+
+    /// <summary>The original entry, absent for additions.</summary>
+    public GitTreeEntry? Before { get; }
+
+    /// <summary>The resulting entry, absent for deletions.</summary>
+    public GitTreeEntry? After { get; }
+
     /// <summary>The destination path, or the source path for deletions.</summary>
     public GitPath Path => (After ?? Before)!.Value.Path;
 
     /// <summary>Content similarity from 0 to 100 for a rename, otherwise null.</summary>
-    public int? Similarity { get; internal init; }
+    public int? Similarity { get; }
 }
 
 public sealed partial class Repository
@@ -202,7 +231,7 @@ public sealed partial class Repository
             else
             {
                 var path = GitPath.FromPrefix(prefix.AsSpan(0, pair.PrefixLength), entry.Path);
-                yield return new GitChange(Classify(left, right),
+                yield return new GitChange(
                     left is { } a ? a with { Path = path } : null,
                     right is { } b ? b with { Path = path } : null);
             }
@@ -218,14 +247,6 @@ public sealed partial class Repository
                 throw new NotSupportedException("Open Git tree data exceeds 128 MiB.");
             stack.Push(pair);
         }
-    }
-
-    internal static GitChangeKind Classify(GitTreeEntry? left, GitTreeEntry? right)
-    {
-        if (left is not { } a) return GitChangeKind.Added;
-        if (right is not { } b) return GitChangeKind.Deleted;
-        if (((int)a.Mode & 0xF000) != ((int)b.Mode & 0xF000)) return GitChangeKind.TypeChanged;
-        return a.Id != b.Id ? GitChangeKind.Modified : GitChangeKind.ModeChanged;
     }
 
     // Merge the already ordered directory entries, descending only when their IDs differ.

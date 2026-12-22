@@ -479,16 +479,17 @@ if (large || smoke)
         var old = input.BinaryFile(size);
         var next = input.BinaryFile(size);
         var reader = Repository.Open(fixture.DirectoryPath);
-        var expected = new GitChange(GitChangeKind.Modified, old.Entry, next.Entry);
+        bool Expected(GitChange change) => change.Kind == GitChangeKind.Modified &&
+            change.Before == old.Entry && change.After == next.Entry;
         if (git)
         {
             var stat = GitCli.RunAsync(fixture.DirectoryPath, "diff", "--numstat", old.Tip.ToString(), next.Tip.ToString())
                 .GetAwaiter().GetResult();
             if (!stat.AsSpan().SequenceEqual("-\t-\tdata.bin\n"u8)) throw new InvalidDataException("Expected a binary diff.");
         }
-        Run("bulk-binary-path", () => reader.Compare(old.Tip, next.Tip).Single(), change => change == expected);
+        Run("bulk-binary-path", () => reader.Compare(old.Tip, next.Tip).Single(), Expected);
         Run("bulk-binary-patch", () => reader.Diff(old.Tip, next.Tip).Single(),
-            patch => patch is { IsBinary: true, Additions: null, Deletions: null, Hunks.Count: 0 } && patch.Change == expected);
+            patch => patch is { IsBinary: true, Additions: null, Deletions: null, Hunks.Count: 0 } && Expected(patch.Change));
     }
 }
 

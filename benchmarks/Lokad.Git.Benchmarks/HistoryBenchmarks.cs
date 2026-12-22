@@ -63,15 +63,15 @@ public class HistoryBenchmarks
         File.WriteAllText(Path.Combine(_fixture.DirectoryPath, "refs", "heads", "main"), _tip + "\n");
         _repository = Repository.Open(_fixture.DirectoryPath);
 
-        var edit = new GitChange(GitChangeKind.Modified,
-            new GitTreeEntry(_wide, GitFileMode.Regular, ObjectId.Parse(blobs[^2])),
-            new GitTreeEntry(_wide, GitFileMode.Regular, ObjectId.Parse(blobs[^1])));
+        var before = new GitTreeEntry(_wide, GitFileMode.Regular, ObjectId.Parse(blobs[^2]));
+        var after = new GitTreeEntry(_wide, GitFileMode.Regular, ObjectId.Parse(blobs[^1]));
         if (_repository.ResolveCommit("main") != _tip || WalkFromFreshOpen() != CommitCount ||
             WalkFirstParent() != CommitCount || CountChangedPaths() != 1 ||
             !_repository.WalkFirstParent(_tip, int.MaxValue).Select(c => c.Id).SequenceEqual(commits.Reverse()) ||
-            CompareFromFreshOpen() != 1 || FindWide() != edit.After ||
+            CompareFromFreshOpen() != 1 || FindWide() != after ||
             FindDeep() != new GitTreeEntry(_deep, GitFileMode.Regular, ObjectId.Parse(blobs[0])) ||
-            !_repository.Compare(_previous, _tip).SequenceEqual([edit]))
+            _repository.Compare(_previous, _tip).Single() is not { Kind: GitChangeKind.Modified } edit ||
+            edit.Before != before || edit.After != after)
         {
             throw new InvalidOperationException("The generated history produced unexpected results.");
         }

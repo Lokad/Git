@@ -126,8 +126,7 @@ public sealed partial class Repository
 
         private void Pair(int from, int to, int score)
         {
-            Changes[to] = new GitChange(GitChangeKind.Renamed, Changes[from]!.Before, Changes[to]!.After)
-                { Similarity = score };
+            Changes[to] = new GitChange(Changes[from]!.Before!.Value, Changes[to]!.After!.Value, score);
             Changes[from] = null;
         }
 

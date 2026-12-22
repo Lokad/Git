@@ -88,7 +88,7 @@ public sealed partial class Repository
             GitIndexEntry? entry = order >= 0 ? index[i++] : null;
             if (order <= 0) more = tree.MoveNext();
             if (entry is { Stage: not GitIndexStage.Resolved } || before == entry?.File) continue;
-            yield return new(Classify(before, entry?.File), before, entry?.File);
+            yield return new(before, entry?.File);
         }
     }
 
