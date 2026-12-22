@@ -161,6 +161,50 @@ public sealed class RenameTests
         }
     }
 
+    [GitTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GrowingFromTenToTwentyTwoLinesDoesNotPairAMove(bool reverse)
+    {
+        using var f = new ReaderFixture(false, false);
+        var repo = Repository.Open(f.DirectoryPath);
+        var a = TestCommits.Commit(repo, [], ("old/x", Lines(10)));
+        var b = TestCommits.Commit(repo, [], ("new/x", Lines(22)));
+        if (reverse) (a, b) = (b, a);
+        await GitChecks.AssertRawDiff(f, repo, a, b, Edited(), "-M50%");
+        var changes = repo.Compare(a, b, Edited()).ToArray();
+        Assert.Equal(["new/x", "old/x"], changes.Select(c => c.Path.ToString()));
+        Assert.Equal(repo.Compare(a, b), changes);
+    }
+
+    [GitTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SimilarityPrefersSharedBytesWhereGitMatchesBasenames(bool reverse)
+    {
+        using var f = new ReaderFixture(false, false);
+        var repo = Repository.Open(f.DirectoryPath);
+        var a = TestCommits.Commit(repo, [], ("old/a", Lines(8)), ("old/b", Lines(9)));
+        var b = TestCommits.Commit(repo, [], ("new/a", Lines(10)));
+        if (reverse) (a, b) = (b, a);
+        var git = await GitCli.RunAsync(f.DirectoryPath, "diff-tree", "--no-commit-id", "-r",
+            "--name-status", "-M50%", a.ToString(), b.ToString());
+        Assert.Equal(reverse ? "R080\tnew/a\told/a\nA\told/b\n" : "R080\told/a\tnew/a\nD\told/b\n",
+            Encoding.UTF8.GetString(git));
+
+        var changes = repo.Compare(a, b, Edited()).ToArray();
+        var move = Assert.Single(changes, c => c.Kind == GitChangeKind.Renamed);
+        Assert.Equal(90, move.Similarity);
+        Assert.Equal(reverse ? "new/a" : "old/b", move.Before!.Value.Path.ToString());
+        Assert.Equal(reverse ? "old/b" : "new/a", move.After!.Value.Path.ToString());
+        Assert.Equal(reverse ? ["old/a", "old/b"] : ["new/a", "old/a"], changes.Select(c => c.Path.ToString()));
+        var endpoints = changes.SelectMany(c => new[] { c.Before?.Path, c.After?.Path }).OfType<GitPath>();
+        Assert.True(endpoints.ToHashSet().SetEquals(repo.Compare(a, b).Select(c => c.Path)));
+    }
+
+    private static string Lines(int count) =>
+        string.Concat(Enumerable.Range(1, count).Select(i => $"line {i:00}\n"));
+
     private static string Tree(ReaderFixture f, params (string Entry, string Id)[] entries)
     {
         using var data = new MemoryStream();

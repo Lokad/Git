@@ -401,12 +401,18 @@ foreach (var change in changes)
 `Exact` pairs compatible entries with identical IDs. `Similarity` also
 scores edited regular files by shared bytes in line fragments of up to
 64 bytes. The default threshold is 50%. Both modes buffer changes and
-report moves at the destination path. Exceeding memory, pair or blob
-budgets raises `GitRenameLimitException` before the first result.
-For path filters, check both `Before?.Path` and `After?.Path`. The first
-matching path can differ across readers. With duplicate content Lokad.Git
-prefers the same basename. libgit2 can pair a different source. Let the
-exception propagate if the caller needs rename identities.
+report moves at the destination path.
+
+- For a set of affected paths, use plain `Compare`. For a directed move,
+  inspect `Before?.Path` and `After?.Path`. A filter on `Path` alone misses
+  moves out of a directory. Choose the direction before taking the first match.
+- At 50%, growing a file from 10 to 22 equal-length lines can give an
+  add/delete pair in Git and Lokad.Git and a move in libgit2. When two
+  sources share 80% and 90% of a destination, Git can prefer a matching
+  basename at 80%. Lokad.Git and libgit2 can pick the other source.
+- Similarity defaults to 100,000 candidate pairs and 2,000 blob reads.
+  Exceeding either limit or the memory budget throws `GitRenameLimitException`
+  before the first result. Propagate it when move identities matter.
 
 `Diff` uses the same path and rename selection and produces text hunks.
 `DiffStaged` and `DiffUnstaged` compare the index with HEAD and disk.
