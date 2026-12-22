@@ -309,23 +309,28 @@ public sealed class PackStoreTests : IDisposable
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void ReusedCommitBasesStillCountTowardTheChainLimit(bool sha256)
+    [InlineData(false, GitObjectKind.Commit)]
+    [InlineData(true, GitObjectKind.Commit)]
+    [InlineData(false, GitObjectKind.Blob)]
+    [InlineData(true, GitObjectKind.Blob)]
+    public void ReusedBasesStillCountTowardTheChainLimit(bool sha256, GitObjectKind kind)
     {
-        // Raw commit objects suffice here. Each delta replaces two bytes
-        // with its sequence number, giving every link a distinct ID.
+        // Each delta replaces two bytes with its sequence number.
+        var type = kind == GitObjectKind.Commit ? "commit" : "blob";
         var rows = Enumerable.Range(0, 4097).Select(i =>
         {
             byte[] data = [(byte)(i >> 8), (byte)i];
-            byte[] raw = [.. "commit 2\0"u8, .. data];
+            byte[] raw = [.. Encoding.ASCII.GetBytes(type + " 2\0"), .. data];
             var digest = sha256 ? SHA256.HashData(raw) : SHA1.HashData(raw);
-            return (Id: Convert.ToHexStringLower(digest), Type: "commit", Data: data);
+            return (Id: Convert.ToHexStringLower(digest), Type: type, Data: data);
         }).ToArray();
         PackFixture.Write(Packs, sha256, rows, (file, i) =>
         {
-            if (i == 0) PackFixture.WriteEntry(file, 1, rows[0].Data);
-            else PackFixture.WriteEntry(file, 7, [2, 2, 2, .. rows[i].Data], Convert.FromHexString(rows[i - 1].Id));
+            if (i == 0) PackFixture.WriteEntry(file, (int)kind, rows[0].Data);
+            // Force the last step out of the small-blob batch so its cached
+            // base must include all levels already verified by that batch.
+            else PackFixture.WriteEntry(file, 7, [2, 2, 2, .. rows[i].Data], Convert.FromHexString(rows[i - 1].Id),
+                i == 4095 ? CompressionLevel.NoCompression : CompressionLevel.Fastest);
         });
         var store = new PackStore(_objects.FullName, sha256 ? GitObjectFormat.Sha256 : GitObjectFormat.Sha1);
         using var cursor = new PackStore.Cursor(store);
@@ -333,6 +338,7 @@ public sealed class PackStoreTests : IDisposable
         Assert.NotNull(root);
         using var limit = cursor.TryReadActiveOrCached(ObjectId.Parse(rows[4095].Id), default);
         Assert.NotNull(limit);
+        Assert.Equal(kind, limit.Kind);
         Assert.Equal(rows[4095].Data, Assert.IsType<MemoryStream>(limit.Content).ToArray());
         var tooLong = ObjectId.Parse(rows[4096].Id);
         Assert.Throws<NotSupportedException>(() => cursor.TryReadActiveOrCached(tooLong, default));

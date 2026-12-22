@@ -184,11 +184,11 @@ internal sealed partial class PackStore(string objectsDirectory, GitObjectFormat
         private Probe? _probe;
         private IEnumerator<(PackIndex Index, PackReader Pack, long Offset)>? _active;
         internal PackIndex? ActiveIndex => _active?.Current.Index;
-        private Dictionary<ObjectId, (byte[] Bytes, int Depth)>? _bases;
+        private Dictionary<ObjectId, (GitObjectKind Kind, byte[] Bytes, int Depth)>? _bases;
         private int _baseCost;
 
-        // Related commits frequently use the same delta bases. Keep only
-        // verified, small commits for the lifetime of this open pack.
+        // Related objects frequently use the same delta bases. Keep only
+        // verified, small bases for the lifetime of this open pack.
         internal GitObject? FindBase(ObjectId id, int pending, out int depth)
         {
             depth = 0;
@@ -196,13 +196,12 @@ internal sealed partial class PackStore(string objectsDirectory, GitObjectFormat
             depth = saved.Depth;
             if (pending + depth >= MaxChainLength)
                 throw new NotSupportedException("Pack delta chain exceeds 4096 objects.");
-            return GitObject.CopyVerified(id, GitObjectKind.Commit, saved.Bytes);
+            return GitObject.CopyVerified(id, saved.Kind, saved.Bytes);
         }
 
         internal void RememberBase(GitObject basis, int depth)
         {
-            if (basis.Kind != GitObjectKind.Commit || basis.Length > GitObject.BufferedLimit ||
-                basis.Content is not MemoryStream bytes) return;
+            if (basis.Length > GitObject.BufferedLimit || basis.Content is not MemoryStream bytes) return;
             _bases ??= new(ObjectId.DigestComparer.Instance);
             if (_bases.ContainsKey(basis.Id)) return;
             int cost = (int)basis.Length + 256;
@@ -211,7 +210,7 @@ internal sealed partial class PackStore(string objectsDirectory, GitObjectFormat
                 _bases.Clear();
                 _baseCost = 0;
             }
-            _bases.Add(basis.Id, (bytes.ToArray(), depth));
+            _bases.Add(basis.Id, (basis.Kind, bytes.ToArray(), depth));
             _baseCost += cost;
         }
 
@@ -629,13 +628,15 @@ internal sealed partial class PackStore(string objectsDirectory, GitObjectFormat
         // A chain of small blobs can fill one or more SHA-1 batches.
         // Only use a batch when at least three quarters of its lanes
         // could be filled. Larger versions resume on the streaming path.
-        if (deltas.Count >= 12 && current.Kind == GitObjectKind.Blob &&
+        int pending = deltas.Count;
+        if (pending >= 12 && current.Kind == GitObjectKind.Blob &&
             current.Length <= Sha1Batch.BlobLimit && format == GitObjectFormat.Sha1 &&
             Avx2.IsSupported && Ssse3.IsSupported && current.Content is MemoryStream content &&
             ReadSmallBlobs(pack, deltas, content, token) is { } blob)
         {
             current.Dispose();
             current = blob;
+            depth += pending - deltas.Count;
         }
 
         // Streaming reconstruction alternates two scratch buffers.
