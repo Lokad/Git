@@ -167,4 +167,32 @@ public sealed class CheckoutTests : IDisposable
             await GitCli.RunAsync(Target, "fsck", "--strict");
         }
     }
+
+    [Fact]
+    public void HardResetPreservesMatchingFilesAndChecksContentModeAndIncomingAttributes()
+    {
+        var repo = Repository.Init(Target);
+        var first = Commit(repo, [], ("keep", "keep"), ("dirty", "good"), ("mode", "data"),
+            (".gitattributes", "*.txt text eol=lf\n"), ("line.txt", "line\n"));
+        repo.HardReset(first, Ada);
+        var stamp = new DateTime(2010, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        foreach (var name in new[] { "keep", "dirty", "line.txt" }) File.SetLastWriteTimeUtc(At(name), stamp);
+        repo.HardReset(first, Ada);
+        Assert.Equal(stamp, File.GetLastWriteTimeUtc(At("keep")));
+        Assert.Equal(stamp, File.GetLastWriteTimeUtc(At("line.txt")));
+
+        File.WriteAllText(At("dirty"), "oops");
+        File.SetLastWriteTimeUtc(At("dirty"), stamp);
+        if (!OperatingSystem.IsWindows())
+            File.SetUnixFileMode(At("mode"), File.GetUnixFileMode(At("mode")) | UnixFileMode.UserExecute);
+        var second = Commit(repo, [first], ("keep", "keep"), ("dirty", "good"), ("mode", "data"),
+            (".gitattributes", "*.txt text eol=crlf\n"), ("line.txt", "line\n"));
+        repo.HardReset(second, Ada);
+        Assert.Equal(stamp, File.GetLastWriteTimeUtc(At("keep")));
+        Assert.Equal("good", File.ReadAllText(At("dirty")));
+        Assert.Equal("line\r\n", File.ReadAllText(At("line.txt")));
+        if (!OperatingSystem.IsWindows())
+            Assert.False(File.GetUnixFileMode(At("mode")).HasFlag(UnixFileMode.UserExecute));
+        Assert.Empty(repo.Status());
+    }
 }

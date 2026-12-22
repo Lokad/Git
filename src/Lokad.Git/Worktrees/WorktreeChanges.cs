@@ -90,8 +90,17 @@ internal sealed class WorktreeChanges(Repository repo, WorktreePaths paths, Canc
                 }
                 CheckDirectory(name, 0);
             }
-            else if (kind != DiskKind.Missing && !_remove.ContainsKey(name))
-                throw new GitWorktreeConflictException(name);
+            else if (kind != DiskKind.Missing)
+            {
+                if (!_remove.ContainsKey(name)) throw new GitWorktreeConflictException(name);
+                // Compare the checkout bytes with the incoming attributes.
+                // A clean index alone cannot establish that disk is clean.
+                if (hard && staged[name].Path == entry.Path && writer.Matches(name, entry, kind, token))
+                {
+                    _remove.Remove(name);
+                    continue;
+                }
+            }
 
             string? source = null;
             if (entry.Mode != GitFileMode.GitLink)
