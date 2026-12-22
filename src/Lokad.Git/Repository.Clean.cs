@@ -41,8 +41,8 @@ public sealed partial class Repository
         var files = WorktreeIndex.Read(index, Format, cancellationToken).Entries
             .DistinctBy(e => e.Path).Select(e => e.File);
         var tracked = paths.Validate(files, cancellationToken);
-        var cleaner = new WorktreeClean(current, paths, tracked, options);
-        var selected = cleaner.Plan(cancellationToken);
+        var scan = new UntrackedScan(current, paths, tracked, options);
+        var selected = scan.Entries(cancellationToken);
         if (!options.Delete) return selected.Select(item => item.Path).ToArray();
         var changed = new List<GitPath>(selected.Count);
         try
@@ -53,7 +53,7 @@ public sealed partial class Repository
                 string name = item.Path.ToString();
                 paths.CheckParents(name);
                 var state = paths.Kind(name);
-                if (state != item.Kind) throw new IOException("An untracked path changed during clean.");
+                if (state != item.Kind) throw new IOException("An untracked path changed during the scan.");
                 paths.Delete(name, state);
                 changed.Add(item.Path);
             }

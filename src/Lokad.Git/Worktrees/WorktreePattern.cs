@@ -26,7 +26,7 @@ internal sealed class WorktreePattern
     {
         if (_directory && !directory) return false;
         if (_ignoreCase) path = path.ToLowerInvariant();
-        if (_basename) return TagGlob.Matches(Encoding.UTF8.GetBytes(path[(path.LastIndexOf('/') + 1)..]), _parts[0], token);
+        if (_basename) return ByteGlob.Matches(Encoding.UTF8.GetBytes(path[(path.LastIndexOf('/') + 1)..]), _parts[0], token);
         var names = path.Split('/');
         int p = 0, n = 0, star = -1, restart = 0;
         while (n < names.Length)
@@ -38,7 +38,7 @@ internal sealed class WorktreePattern
                 star = p;
                 restart = n;
             }
-            else if (p < _parts.Length && TagGlob.Matches(Encoding.UTF8.GetBytes(names[n]), _parts[p], token))
+            else if (p < _parts.Length && ByteGlob.Matches(Encoding.UTF8.GetBytes(names[n]), _parts[p], token))
             {
                 n++;
                 p++;

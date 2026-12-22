@@ -98,9 +98,9 @@ public sealed partial class Repository
     private IEnumerable<GitPath> Untracked(WorktreePaths paths, Dictionary<string, GitTreeEntry> tracked,
         bool force, CancellationToken token, string? exact = null)
     {
-        var scan = new WorktreeClean(this, paths, tracked,
+        var scan = new UntrackedScan(this, paths, tracked,
             new() { Directories = true, IncludeIgnored = force }, scanReplacements: true);
-        return scan.Plan(token, exact).Where(item => item.Kind != DiskKind.Directory).Select(item => item.Path);
+        return scan.Entries(token, exact).Where(item => item.Kind != DiskKind.Directory).Select(item => item.Path);
     }
 
     /// <summary>Stages one exact file or the files under a directory. Force includes ignored files.</summary>

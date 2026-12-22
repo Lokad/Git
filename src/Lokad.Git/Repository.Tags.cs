@@ -35,7 +35,7 @@ public sealed partial class Repository
             if (filters.Count > 0)
             {
                 var name = Encoding.UTF8.GetBytes(tag.Name[TagPrefix.Length..]);
-                if (!filters.Exists(pattern => TagGlob.Matches(name, pattern, cancellationToken)))
+                if (!filters.Exists(pattern => ByteGlob.Matches(name, pattern, cancellationToken)))
                     continue;
             }
             if (!mergedInto.HasValue)
@@ -144,101 +144,4 @@ public sealed partial class Repository
             return Name;
         }
     }
-}
-
-// Git tag globs match bytes, including '/' in nested tag names. Keep the last
-// star as a restart point instead of recursively trying every possible split.
-internal static class TagGlob
-{
-    internal static bool Matches(ReadOnlySpan<byte> name, ReadOnlySpan<byte> pattern, CancellationToken token)
-    {
-        int n = 0, p = 0, star = -1, restart = 0;
-        while (n < name.Length)
-        {
-            token.ThrowIfCancellationRequested();
-            if (p < pattern.Length && pattern[p] == '*')
-            {
-                star = ++p;
-                restart = n;
-            }
-            else if (p < pattern.Length && MatchesByte(name[n], pattern, ref p))
-                n++;
-            else if (star >= 0)
-            {
-                p = star;
-                n = ++restart;
-            }
-            else
-                return false;
-        }
-        return !pattern[p..].ContainsAnyExcept((byte)'*');
-    }
-
-    private static bool MatchesByte(byte value, ReadOnlySpan<byte> pattern, ref int index)
-    {
-        byte c = pattern[index++];
-        if (c == '?')
-            return true;
-        if (c == '\\')
-            return index < pattern.Length && pattern[index++] == value;
-        if (c != '[')
-            return c == value;
-
-        bool negate = index < pattern.Length && pattern[index] is (byte)'!' or (byte)'^';
-        if (negate)
-            index++;
-        bool matched = false;
-        int start = index;
-        while (index < pattern.Length)
-        {
-            if (index > start && pattern[index] == ']')
-            {
-                index++;
-                return matched != negate;
-            }
-            if (pattern[index..].StartsWith("[:"u8))
-            {
-                int end = pattern[(index + 2)..].IndexOf(":]"u8);
-                if (end < 0)
-                    return false;
-                matched |= InClass(value, pattern.Slice(index + 2, end));
-                index += end + 4;
-                continue;
-            }
-            byte lower = NextLiteral(pattern, ref index);
-            if (index + 1 < pattern.Length && pattern[index] == '-' && pattern[index + 1] != ']')
-            {
-                index++;
-                byte upper = NextLiteral(pattern, ref index);
-                matched |= value >= lower && value <= upper;
-            }
-            else
-                matched |= value == lower;
-        }
-        return false;
-    }
-
-    private static byte NextLiteral(ReadOnlySpan<byte> pattern, ref int index)
-    {
-        if (pattern[index] == '\\' && index + 1 < pattern.Length)
-            index++;
-        return pattern[index++];
-    }
-
-    private static bool InClass(byte value, ReadOnlySpan<byte> name) => Encoding.ASCII.GetString(name) switch
-    {
-        "alnum" => char.IsAsciiLetterOrDigit((char)value),
-        "alpha" => char.IsAsciiLetter((char)value),
-        "blank" => value is 9 or 32,
-        "cntrl" => value is < 32 or 127,
-        "digit" => char.IsAsciiDigit((char)value),
-        "graph" => value is > 32 and < 127,
-        "lower" => char.IsAsciiLetterLower((char)value),
-        "print" => value is >= 32 and < 127,
-        "punct" => value is > 32 and < 127 && !char.IsAsciiLetterOrDigit((char)value),
-        "space" => value is 32 or >= 9 and <= 13,
-        "upper" => char.IsAsciiLetterUpper((char)value),
-        "xdigit" => char.IsAsciiHexDigit((char)value),
-        _ => throw new NotSupportedException("Unknown tag pattern character class.")
-    };
 }

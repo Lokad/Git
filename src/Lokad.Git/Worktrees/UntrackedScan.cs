@@ -1,16 +1,16 @@
 namespace Lokad.Git;
 
-internal sealed class WorktreeClean(Repository repo, WorktreePaths paths,
+internal sealed class UntrackedScan(Repository repo, WorktreePaths paths,
     Dictionary<string, GitTreeEntry> tracked, GitCleanOptions options, bool scanReplacements = false)
 {
-    internal readonly record struct Removal(GitPath Path, DiskKind Kind);
+    internal readonly record struct Entry(GitPath Path, DiskKind Kind);
     private sealed record Rule(string Prefix, WorktreePattern Pattern, bool Negate);
     private readonly HashSet<string> _directories = new(paths.Comparer);
-    private readonly List<Removal> _selected = [];
+    private readonly List<Entry> _selected = [];
     private readonly List<Rule> _rules = [];
     private int _budget = 4 << 20;
 
-    internal List<Removal> Plan(CancellationToken token, string? exact = null)
+    internal List<Entry> Entries(CancellationToken token, string? exact = null)
     {
         foreach (var name in tracked.Keys)
         {
@@ -60,7 +60,7 @@ internal sealed class WorktreeClean(Repository repo, WorktreePaths paths,
                 empty = false;
                 continue;
             }
-            if (kind == DiskKind.Missing) throw new IOException("An untracked path disappeared during clean.");
+            if (kind == DiskKind.Missing) throw new IOException("An untracked path disappeared during the scan.");
             bool directory = kind == DiskKind.Directory;
             bool ignored = excluded || !options.IncludeIgnored && Ignored(name, directory, token);
             bool parent = _directories.Contains(name);
