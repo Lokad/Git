@@ -7,15 +7,15 @@ internal sealed partial class RefStore
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
 
     internal void Update(Repository repo, IReadOnlyList<GitReferenceUpdate> changes, GitIdentity? actor,
-        string message, CancellationToken token, Action<ReferenceWriteStep, string>? before = null,
+        string message, CancellationToken token, Action<MetadataWriteStep, string>? before = null,
         ObjectWalk walk = ObjectWalk.Targets)
     {
-        using var transaction = new ReferenceFiles(before);
+        using var transaction = new MetadataTransaction(before);
         StageUpdates(transaction, repo, changes, actor, message, token, walk);
         transaction.Publish(token);
     }
 
-    internal void StageUpdates(ReferenceFiles transaction, Repository repo, IReadOnlyList<GitReferenceUpdate> changes,
+    internal void StageUpdates(MetadataTransaction transaction, Repository repo, IReadOnlyList<GitReferenceUpdate> changes,
         GitIdentity? actor, string message, CancellationToken token, ObjectWalk walk = ObjectWalk.Targets,
         IReadOnlySet<ObjectId>? boundaries = null,
         (string From, string To)? rename = null, bool allowRootRefs = false)
@@ -229,7 +229,7 @@ internal sealed partial class RefStore
         return path;
     }
 
-    private void StagePackedRemoval(ReferenceFiles transaction, HashSet<string> drop, CancellationToken token)
+    private void StagePackedRemoval(MetadataTransaction transaction, HashSet<string> drop, CancellationToken token)
     {
         string table = MetadataFile.Read(_packedPath, MaxTableBytes)
             ?? throw new IOException("Packed refs disappeared during the transaction.");
@@ -288,7 +288,7 @@ internal sealed partial class RefStore
             logs[new(name, checked(table.Max + 1))] = Reftable.Entry(previous == null ? old : next, next, actor, message);
     }
 
-    private void StageLog(ReferenceFiles transaction, string name, ObjectId? oldId, ObjectId? newId,
+    private void StageLog(MetadataTransaction transaction, string name, ObjectId? oldId, ObjectId? newId,
         bool deleting, string suffix, CancellationToken token, string? previous)
     {
         bool create = CreateLog(name);
@@ -312,7 +312,7 @@ internal sealed partial class RefStore
         var line = StrictUtf8.GetBytes($"{oldId?.ToString() ?? zero} {newId?.ToString() ?? zero} {suffix}");
         transaction.Stage(path, stream =>
         {
-            if (File.Exists(source)) ReferenceFiles.Copy(source, stream, token);
+            if (File.Exists(source)) MetadataTransaction.Copy(source, stream, token);
             stream.Write(line);
         }, token);
     }

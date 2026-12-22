@@ -1,11 +1,11 @@
 namespace Lokad.Git;
 
-internal enum ReferenceWriteStep { Lock, Write, Publish }
+internal enum MetadataWriteStep { Lock, Write, Publish }
 
 // Git reserves each destination by the presence of its .lock file. Keep
 // that reservation across all renames. The lock holds the previous contents
 // for rollback, and a private sibling holds the staged replacement.
-internal sealed class ReferenceFiles(Action<ReferenceWriteStep, string>? before = null) : IDisposable
+internal sealed class MetadataTransaction(Action<MetadataWriteStep, string>? before = null) : IDisposable
 {
     private readonly Dictionary<string, GitLockFile> _locks = new(StringComparer.Ordinal);
     private readonly List<Change> _changes = [];
@@ -23,7 +23,7 @@ internal sealed class ReferenceFiles(Action<ReferenceWriteStep, string>? before 
     internal void Reserve(string path)
     {
         if (_locks.ContainsKey(path)) return;
-        before?.Invoke(ReferenceWriteStep.Lock, path);
+        before?.Invoke(MetadataWriteStep.Lock, path);
         var attributes = new FileInfo(path).Attributes;
         if (attributes != (FileAttributes)(-1) &&
             (attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0)
@@ -37,7 +37,7 @@ internal sealed class ReferenceFiles(Action<ReferenceWriteStep, string>? before 
         var backup = _locks[path];
         bool exists = File.Exists(path);
         if (!exists && write == null) return;
-        before?.Invoke(ReferenceWriteStep.Write, path);
+        before?.Invoke(MetadataWriteStep.Write, path);
         if (exists) Copy(path, backup.Content, token);
         backup.Prepare(durable: false);
         GitLockFile? replacement = null;
@@ -80,7 +80,7 @@ internal sealed class ReferenceFiles(Action<ReferenceWriteStep, string>? before 
             // any later rename restores previous files in reverse order.
             foreach (var item in _changes)
             {
-                before?.Invoke(ReferenceWriteStep.Publish, item.Path);
+                before?.Invoke(MetadataWriteStep.Publish, item.Path);
                 if (item.Replacement == null) File.Delete(item.Path);
                 else item.Replacement.Commit(overwrite: item.Existed);
                 applied++;

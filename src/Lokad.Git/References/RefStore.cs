@@ -90,7 +90,7 @@ internal sealed partial class RefStore
     internal GitReference? Root(string name) =>
         (_private ?? _common)?.References(default).GetValueOrDefault(name);
 
-    internal void ProtectRoots(ReferenceFiles files, HashSet<ObjectId> roots, CancellationToken token)
+    internal void ProtectRoots(MetadataTransaction files, HashSet<ObjectId> roots, CancellationToken token)
     {
         if ((_private ?? _common) is not { } stack) return;
         var table = stack.Lock(files, token).Table;

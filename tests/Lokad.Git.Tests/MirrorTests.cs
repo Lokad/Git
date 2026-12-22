@@ -195,7 +195,7 @@ public sealed class MirrorTests : IDisposable
             if (cancel) stop.Cancel();
         }, (step, _) =>
         {
-            if (step == ReferenceWriteStep.Publish && ++publishes == 3) throw new IOException("injected");
+            if (step == MetadataWriteStep.Publish && ++publishes == 3) throw new IOException("injected");
         });
         if (cancel) Assert.Throws<OperationCanceledException>(Attempt);
         else Assert.Throws<IOException>(Attempt);

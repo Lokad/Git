@@ -104,7 +104,7 @@ public sealed class RangeIndexTests
         Assert.NotNull(obj);
         Assert.Equal(entry.Data, ((MemoryStream)obj.Content).ToArray());
         Assert.Null(cache.Find(Path.ChangeExtension(pack, ".idx")));
-        Assert.Null(cursor.TryReadCurrent(ObjectId.Parse(Name(257)), default));
+        Assert.Null(cursor.TryReadActiveOrCached(ObjectId.Parse(Name(257)), default));
     }
 
     [Theory]
@@ -201,8 +201,8 @@ public sealed class RangeIndexTests
         using var first = cursor.TryRead(left, default);
         Assert.NotNull(first);
         foreach (string file in Directory.GetFiles(Packs(fixture))) File.Move(file, file + ".old");
-        Assert.Throws<OperationCanceledException>(() => cursor.TryReadCurrent(right, new CancellationToken(true)));
-        using var tip = cursor.TryReadCurrent(right, default);
+        Assert.Throws<OperationCanceledException>(() => cursor.TryReadActiveOrCached(right, new CancellationToken(true)));
+        using var tip = cursor.TryReadActiveOrCached(right, default);
         Assert.NotNull(tip);
         Assert.Equal(right, tip.Id);
         Assert.Null(store.TryRead(right, default));

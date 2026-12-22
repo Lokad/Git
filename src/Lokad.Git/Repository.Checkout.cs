@@ -32,7 +32,7 @@ public sealed partial class Repository
         ArgumentNullException.ThrowIfNull(committer);
         token.ThrowIfCancellationRequested();
         CheckFormat(target);
-        using var transaction = new ReferenceFiles();
+        using var transaction = new MetadataTransaction();
         transaction.Reserve(Path.Combine(CommonDirectory, "config"));
         var repo = WorkingCopy(false, null);
         transaction.Reserve(IndexPath);
@@ -54,7 +54,7 @@ public sealed partial class Repository
         transaction.Publish(token);
     }
 
-    private void SaveOriginalHead(ReferenceFiles transaction, List<GitReferenceUpdate> updates, GitReference head,
+    private void SaveOriginalHead(MetadataTransaction transaction, List<GitReferenceUpdate> updates, GitReference head,
         CancellationToken token)
     {
         if (ReferenceStorage == GitReferenceStorage.Reftable)
@@ -90,7 +90,7 @@ public sealed partial class Repository
         using var configLock = new GitLockFile(Path.Combine(CommonDirectory, "config"));
         var repo = WorkingCopy(reset.HasValue, expectedOrigin);
         var paths = new WorktreePaths(repo);
-        using var transaction = new ReferenceFiles();
+        using var transaction = new MetadataTransaction();
         var indexPath = Path.Combine(GitDirectory, "index");
         transaction.Reserve(indexPath);
         repo.CheckNoIntegration();

@@ -173,7 +173,7 @@ public sealed class ReftableTests : IDisposable
         var tip = Commit(repo, []);
         var refs = new RefStore(RepositoryLayout.Open(Root));
         var list = File.ReadAllBytes(List);
-        void Change(Action<ReferenceWriteStep, string>? before = null) =>
+        void Change(Action<MetadataWriteStep, string>? before = null) =>
             refs.Update(repo, [new("refs/heads/main", null, new(tip))], Actor, "first", default, before);
         File.WriteAllText(List + ".lock", "busy");
         Assert.Throws<GitLockException>(() => Change());
@@ -181,7 +181,7 @@ public sealed class ReftableTests : IDisposable
         File.Delete(List + ".lock");
         Assert.Throws<IOException>(() => Change((step, path) =>
         {
-            if (step == ReferenceWriteStep.Publish && path == List) throw new IOException("injected");
+            if (step == MetadataWriteStep.Publish && path == List) throw new IOException("injected");
         }));
         Assert.Equal(list, File.ReadAllBytes(List));
         Assert.Null(repo.FindReference("HEAD")?.Id);

@@ -62,7 +62,7 @@ public sealed partial class Repository
     {
         if (!abort) ArgumentNullException.ThrowIfNull(actor);
         token.ThrowIfCancellationRequested();
-        using var files = new ReferenceFiles();
+        using var files = new MetadataTransaction();
         files.Reserve(Path.Combine(CommonDirectory, "config"));
         var repo = WorkingCopy(abort, expectedOrigin);
         files.Reserve(IndexPath);

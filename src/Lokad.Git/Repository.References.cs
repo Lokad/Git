@@ -61,9 +61,9 @@ public sealed partial class Repository
                     continue;
                 }
                 CheckFormat(item.Id);
-                using var obj = incoming?.TryReadCurrent(item.Id, token) ?? incoming?.TryRead(item.Id, token) ??
+                using var obj = incoming?.TryReadActiveOrCached(item.Id, token) ?? incoming?.TryRead(item.Id, token) ??
                     _loose.TryRead(item.Id, token) ??
-                    cursor.TryReadCurrent(item.Id, token, allowSnapshot: false) ??
+                    cursor.TryReadActiveOrCached(item.Id, token, allowSnapshot: false) ??
                     cursor.TryRead(item.Id, token, retainSnapshot: false);
                 if (obj == null)
                 {

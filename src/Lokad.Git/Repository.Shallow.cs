@@ -57,7 +57,7 @@ public sealed partial class Repository
         }
     }
 
-    private static void StageBoundaries(ReferenceFiles transaction, string path, IReadOnlySet<ObjectId> boundaries,
+    private static void StageBoundaries(MetadataTransaction transaction, string path, IReadOnlySet<ObjectId> boundaries,
         CancellationToken token)
     {
         transaction.Stage(path, boundaries.Count == 0 ? null : output =>

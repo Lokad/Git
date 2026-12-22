@@ -167,7 +167,7 @@ internal sealed class PackWriter : IDisposable
         foreach (var member in _members)
         {
             token.ThrowIfCancellationRequested();
-            using var obj = cursor.TryReadCurrent(member.Id, token) ?? cursor.TryRead(member.Id, token) ??
+            using var obj = cursor.TryReadActiveOrCached(member.Id, token) ?? cursor.TryRead(member.Id, token) ??
                 throw new InvalidDataException("Missing object in new pack.");
         }
     }

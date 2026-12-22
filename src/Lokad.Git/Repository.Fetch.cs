@@ -24,7 +24,7 @@ public sealed partial class Repository
     }
 
     internal GitFetchResult FetchLocal(GitRemote settings, GitIdentity committer, GitFetchOptions options,
-        CancellationToken cancellationToken, Action? afterPack = null, Action<ReferenceWriteStep, string>? before = null)
+        CancellationToken cancellationToken, Action? afterPack = null, Action<MetadataWriteStep, string>? before = null)
     {
         var (source, _) = OpenLocal(settings.FetchUrls[0], WorkingDirectory ?? GitDirectory);
         if (source.Format != Format) throw new NotSupportedException("The remote has a different object format.");
@@ -47,7 +47,7 @@ public sealed partial class Repository
         var head = options.ExactCommit ?? source.FindReference("HEAD", cancellationToken)?.Id;
         var selection = new FetchSelection(settings, options, advertised, head, cancellationToken);
         var local = EnumerateReferences(cancellationToken).ToDictionary(r => r.Name, StringComparer.Ordinal);
-        using var transaction = new ReferenceFiles(before);
+        using var transaction = new MetadataTransaction(before);
         string shallowPath = Path.Combine(CommonDirectory, "shallow");
         transaction.Reserve(shallowPath);
         var previous = _refs.ReadShallow(cancellationToken);
@@ -92,13 +92,13 @@ public sealed partial class Repository
         void Transfer(GitObject obj)
         {
             using var existing = _loose.TryRead(obj.Id, cancellationToken) ??
-                cursor.TryReadCurrent(obj.Id, cancellationToken, allowSnapshot: false) ??
+                cursor.TryReadActiveOrCached(obj.Id, cancellationToken, allowSnapshot: false) ??
                 cursor.TryRead(obj.Id, cancellationToken, retainSnapshot: false);
             if (existing == null) pack.Add(obj, cancellationToken);
         }
     }
 
-    private GitFetchResult PublishFetch(ReferenceFiles transaction, FetchSelection selection,
+    private GitFetchResult PublishFetch(MetadataTransaction transaction, FetchSelection selection,
         List<GitReferenceUpdate> changes, GitFetchOptions options, GitIdentity? committer, ObjectId? head,
         IReadOnlySet<ObjectId> previous, IReadOnlySet<ObjectId> next, int objects, long bytes, CancellationToken token)
     {
@@ -153,7 +153,7 @@ public sealed partial class Repository
         }
     }
 
-    private ObjectId? StageFetchHead(ReferenceFiles transaction, FetchSelection selection, bool write,
+    private ObjectId? StageFetchHead(MetadataTransaction transaction, FetchSelection selection, bool write,
         ObjectId? preferred, CancellationToken token)
     {
         var wants = selection.Wants.OrderByDescending(r => r.Value == preferred).ToArray();

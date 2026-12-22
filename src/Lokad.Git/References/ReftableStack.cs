@@ -78,7 +78,7 @@ internal sealed class ReftableStack(string root, GitObjectFormat format)
     {
         Repository.EnsureDirectory(Path.Combine(directory, "reftable"));
         var stack = new ReftableStack(directory, format);
-        using var transaction = new ReferenceFiles();
+        using var transaction = new MetadataTransaction();
         transaction.Reserve(stack._path);
         var batch = new Reftable.Batch();
         batch.Refs.Add("HEAD", new("HEAD", null, "refs/heads/" + branch));
@@ -86,7 +86,7 @@ internal sealed class ReftableStack(string root, GitObjectFormat format)
         transaction.Publish(default);
     }
 
-    internal Edit Lock(ReferenceFiles files, CancellationToken token)
+    internal Edit Lock(MetadataTransaction files, CancellationToken token)
     {
         Check(_directory);
         files.Reserve(_path);
@@ -105,7 +105,7 @@ internal sealed class ReftableStack(string root, GitObjectFormat format)
         }
     }
 
-    private void Stage(ReferenceFiles files, Snapshot snapshot, Reftable.Batch batch, CancellationToken token)
+    private void Stage(MetadataTransaction files, Snapshot snapshot, Reftable.Batch batch, CancellationToken token)
     {
         var table = snapshot.Table;
         bool compact = snapshot.Names.Length >= 16;

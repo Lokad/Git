@@ -331,11 +331,11 @@ public sealed class PackStoreTests : IDisposable
         using var cursor = new PackStore.Cursor(store);
         using var root = cursor.TryRead(ObjectId.Parse(rows[0].Id), default);
         Assert.NotNull(root);
-        using var limit = cursor.TryReadCurrent(ObjectId.Parse(rows[4095].Id), default);
+        using var limit = cursor.TryReadActiveOrCached(ObjectId.Parse(rows[4095].Id), default);
         Assert.NotNull(limit);
         Assert.Equal(rows[4095].Data, Assert.IsType<MemoryStream>(limit.Content).ToArray());
         var tooLong = ObjectId.Parse(rows[4096].Id);
-        Assert.Throws<NotSupportedException>(() => cursor.TryReadCurrent(tooLong, default));
+        Assert.Throws<NotSupportedException>(() => cursor.TryReadActiveOrCached(tooLong, default));
         Assert.Throws<NotSupportedException>(() => store.TryRead(tooLong, default));
     }
 
@@ -633,7 +633,7 @@ public sealed class PackStoreTests : IDisposable
         foreach (var row in rows.Concat(rows.Reverse()))
         {
             var id = ObjectId.Parse(row.Id);
-            using var obj = cursor.TryReadCurrent(id, default) ?? cursor.TryRead(id, default);
+            using var obj = cursor.TryReadActiveOrCached(id, default) ?? cursor.TryRead(id, default);
             Assert.NotNull(obj);
             using var output = new MemoryStream();
             obj.Content.CopyTo(output);

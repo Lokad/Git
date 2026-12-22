@@ -276,7 +276,7 @@ internal sealed partial class PackStore(string objectsDirectory, GitObjectFormat
             }
         }
 
-        internal GitObject? TryReadCurrent(ObjectId id, CancellationToken token, bool allowSnapshot = true)
+        internal GitObject? TryReadActiveOrCached(ObjectId id, CancellationToken token, bool allowSnapshot = true)
         {
             if (_probe != null)
             {

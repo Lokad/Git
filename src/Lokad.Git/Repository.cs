@@ -80,7 +80,7 @@ public sealed partial class Repository
         CheckFormat(id);
         if (cursor == null)
             return _packs.TryRead(id, token, _loose) ?? throw new GitObjectNotFoundException(id);
-        return cursor.TryReadCurrent(id, token) ?? _loose.TryRead(id, token) ??
+        return cursor.TryReadActiveOrCached(id, token) ?? _loose.TryRead(id, token) ??
             cursor.TryRead(id, token) ?? throw new GitObjectNotFoundException(id);
     }
 

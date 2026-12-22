@@ -38,7 +38,7 @@ public sealed partial class Repository
         ArgumentNullException.ThrowIfNull(actor);
         token.ThrowIfCancellationRequested();
         string source = ShortRef(HeadsPrefix, name);
-        using var transaction = new ReferenceFiles();
+        using var transaction = new MetadataTransaction();
         string config = Path.Combine(CommonDirectory, "config");
         transaction.Reserve(config);
         var repo = new Repository(_layout.PreviewConfig(config));

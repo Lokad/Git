@@ -1,6 +1,6 @@
 namespace Lokad.Git.Tests;
 
-public sealed class ReferenceFileTests : IDisposable
+public sealed class MetadataTransactionTests : IDisposable
 {
     private readonly DirectoryInfo _root = Directory.CreateTempSubdirectory("lokad-ref-files-");
     private string PathFor(string name) => Path.Combine(_root.FullName, name);
@@ -21,7 +21,7 @@ public sealed class ReferenceFileTests : IDisposable
         int seen = 0;
         var error = Assert.Throws<IOException>(() =>
         {
-            using var transaction = new ReferenceFiles((op, _) =>
+            using var transaction = new MetadataTransaction((op, _) =>
             {
                 if (op.ToString() == operation && ++seen == step) throw new IOException("injected");
             });
@@ -43,7 +43,7 @@ public sealed class ReferenceFileTests : IDisposable
     public void PartialWritesAndCancellationBeforePublicationLeaveNoStagingFiles()
     {
         var path = PathFor("destination");
-        using (var files = new ReferenceFiles())
+        using (var files = new MetadataTransaction())
         {
             files.Reserve(path);
             Assert.Throws<IOException>(() => files.Stage(path, stream =>
@@ -53,7 +53,7 @@ public sealed class ReferenceFileTests : IDisposable
             }, default));
         }
         Assert.Empty(_root.GetFiles());
-        using (var files = new ReferenceFiles())
+        using (var files = new MetadataTransaction())
         {
             files.Reserve(path);
             files.Stage(path, stream => stream.Write("all"u8), default);
@@ -68,9 +68,9 @@ public sealed class ReferenceFileTests : IDisposable
         using var cts = new CancellationTokenSource();
         var a = PathFor("a");
         var b = PathFor("b");
-        using (var files = new ReferenceFiles((op, path) =>
+        using (var files = new MetadataTransaction((op, path) =>
         {
-            if (op != ReferenceWriteStep.Publish) return;
+            if (op != MetadataWriteStep.Publish) return;
             cts.Cancel();
             if (path == b) Assert.Throws<GitLockException>(() => new GitLockFile(a));
         }))

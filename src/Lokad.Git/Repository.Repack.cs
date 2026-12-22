@@ -14,7 +14,7 @@ public sealed partial class Repository
     internal GitRepackResult Consolidate(bool prune, CancellationToken token, Action? afterPublication = null)
     {
         token.ThrowIfCancellationRequested();
-        using var reservation = new ReferenceFiles();
+        using var reservation = new MetadataTransaction();
         reservation.Reserve(Path.Combine(CommonDirectory, "lokad-repack"));
         string config = Path.Combine(CommonDirectory, "config");
         reservation.Reserve(config);
@@ -86,7 +86,7 @@ public sealed partial class Repository
             foreach (var id in ids.OrderBy(x => x, Comparer<ObjectId>.Create((a, b) => a.CompareDigest(b))))
             {
                 token.ThrowIfCancellationRequested();
-                using var obj = cursor.TryReadCurrent(id, token, allowSnapshot: false) ?? _loose.TryRead(id, token) ??
+                using var obj = cursor.TryReadActiveOrCached(id, token, allowSnapshot: false) ?? _loose.TryRead(id, token) ??
                     cursor.TryRead(id, token, retainSnapshot: false) ?? throw new GitObjectNotFoundException(id);
                 result.Add(obj, token);
             }
@@ -150,7 +150,7 @@ public sealed partial class Repository
             throw new NotSupportedException("Maintenance cannot follow filesystem links.");
     }
 
-    private HashSet<ObjectId> ProtectedObjects(ReferenceFiles reservation, CancellationToken token)
+    private HashSet<ObjectId> ProtectedObjects(MetadataTransaction reservation, CancellationToken token)
     {
         if (ReferenceStorage == GitReferenceStorage.Files) reservation.Reserve(Path.Combine(CommonDirectory, "packed-refs"));
         reservation.Reserve(Path.Combine(CommonDirectory, "shallow"));

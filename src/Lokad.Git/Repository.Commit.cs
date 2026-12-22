@@ -150,7 +150,7 @@ public sealed partial class Repository
     {
         cancellationToken.ThrowIfCancellationRequested();
         options ??= new();
-        using var transaction = new ReferenceFiles();
+        using var transaction = new MetadataTransaction();
         transaction.Reserve(Path.Combine(CommonDirectory, "config"));
         var repo = WorkingCopy(false, null);
         transaction.Reserve(IndexPath);

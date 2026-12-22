@@ -184,7 +184,7 @@ public sealed class ReferenceUpdateTests
             new(Tag, Id(fixture.TagId), null), new(Main, Id(fixture.TipId), first), new(Topic, null, first)
         ], Actor, "attempt", default, (step, path) =>
         {
-            if (step == ReferenceWriteStep.Publish && path == Path.Combine(repo.CommonDirectory, "refs", "heads", "topic"))
+            if (step == MetadataWriteStep.Publish && path == Path.Combine(repo.CommonDirectory, "refs", "heads", "topic"))
                 throw new IOException("injected");
         }));
         Assert.Equal("injected", failure.Message);

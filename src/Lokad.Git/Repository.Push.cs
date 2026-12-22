@@ -79,7 +79,7 @@ public sealed partial class Repository
                 r.Target is { } id ? new(id) : null)).ToList();
             try
             {
-                using var transaction = new ReferenceFiles();
+                using var transaction = new MetadataTransaction();
                 string config = Path.Combine(repo.CommonDirectory, "config");
                 transaction.Reserve(config);
                 if (!repo.Configuration.SequenceEqual(repo._layout.PreviewConfig(config).Configuration))
