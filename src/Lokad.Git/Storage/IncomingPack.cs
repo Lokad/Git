@@ -14,7 +14,6 @@ internal sealed class IncomingPack : IDisposable
     internal int Count => _writer.Count;
     internal long Bytes { get; private set; }
     internal PackStore? VerifiedStore { get; private set; }
-    internal string? PreparedBase => _base;
     internal string? PublishedBase { get; private set; }
 
     internal IncomingPack(Repository destination)

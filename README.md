@@ -343,16 +343,15 @@ following annotated tags. By default, a branch update can succeed even
 when an older revision is incomplete. `Commit` also verifies the new tree
 and its files.
 
-With `FullVerification`, updates check every reachable object under lock,
-including historical blobs, up to shallow boundaries. Clone, fetch and
-local push receivers always check connectivity before publishing refs.
+By default, fetch verifies incoming objects and stops at objects already
+present on the receiver. A poll can succeed despite damage or missing
+objects deeper in local history, even after reopening or repacking.
+Shallow operations, exact requests and automatic tags on older targets
+can require a longer walk.
 
-Keep the handle returned by `Clone` or `CloneAsync` for repeated fetches.
-In a fully packed repository, fetch can reuse verified tips, root trees
-and a bounded set of subtrees. It still hashes every pack and index on
-disk, including the source for local fetches. Reopening, loose objects,
-shallow history, exact IDs and full verification require a fresh walk.
-A tag on an older commit may also require checking reachability again.
+With `FullVerification`, fetch walks selected history even on an unchanged
+poll. Ref updates check every reachable object under lock, including
+historical blobs, up to shallow boundaries.
 
 `GitLockException` means a lock is busy. `GitReferenceConflictException`
 means a precondition failed. Cancellation stops at the first publication.

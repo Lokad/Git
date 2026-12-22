@@ -63,11 +63,6 @@ internal sealed class FetchSelection
                 if (name.StartsWith("refs/tags/", StringComparison.Ordinal)) AddTag(name, id);
     }
 
-    // VisitObjects uses a stack and deduplicates by ID. Start with the
-    // selected HEAD so older tag snapshots cannot fill the subtree cache first.
-    internal IEnumerable<ObjectId> WalkRoots(ObjectId? head) =>
-        head is { } tip && Wants.ContainsValue(tip) ? Wants.Values.Append(tip) : Wants.Values;
-
     internal readonly record struct AutoTag(string Name, ObjectId Id, ObjectId Target);
     internal List<AutoTag> PendingTags { get; } = [];
 
@@ -88,15 +83,17 @@ internal sealed class FetchSelection
     {
         foreach (var tag in PendingTags)
         {
-            if (!reachable.ContainsKey(tag.Target)) continue;
+            if (!reachable.ContainsKey(tag.Target) && !Wants.ContainsValue(tag.Target)) continue;
             AddTag(tag.Name, tag.Id);
             yield return tag.Id;
         }
     }
 
-    internal bool CanReuseConnectivity =>
+    // A tag on an older local commit may have been abandoned by a
+    // rewrite. Existence alone cannot establish selected reachability.
+    internal bool CanStopAtExisting(Func<ObjectId, bool> present) =>
         _options.Depth == null && _options.Deepen == null && !_options.Unshallow && _options.ExactCommit == null &&
-        Wants.Count != 0;
+        !PendingTags.Any(tag => !Wants.ContainsValue(tag.Target) && present(tag.Target));
 
     internal bool Excluded(string name) => _specs.Any(s => s.Negative && s.Matches(name));
 

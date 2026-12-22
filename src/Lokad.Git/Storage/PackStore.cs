@@ -309,10 +309,23 @@ internal sealed partial class PackStore(string objectsDirectory, GitObjectFormat
                 if (_probe?.TryRead(id, this, token) is { } commit) return commit;
                 ClosePack();
             }
-            _active = store.OpenPacks(id, token, store._indexes.Candidate(id, token).Path, retainSnapshot).GetEnumerator();
-            if (_active.MoveNext()) return Read(_active.Current.Offset, token);
+            return Locate(id, token, retainSnapshot) ? Read(_active!.Current.Offset, token) : null;
+        }
+
+        internal bool Contains(ObjectId id, CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            if (_active != null && _active.Current.Index.FindOffset(id) >= 0) return true;
             ClosePack();
-            return null;
+            return Locate(id, token, retainSnapshot: false);
+        }
+
+        private bool Locate(ObjectId id, CancellationToken token, bool retainSnapshot)
+        {
+            _active = store.OpenPacks(id, token, store._indexes.Candidate(id, token).Path, retainSnapshot).GetEnumerator();
+            if (_active.MoveNext()) return true;
+            ClosePack();
+            return false;
         }
 
         private GitObject Read(long offset, CancellationToken token, bool reuseBases = false)

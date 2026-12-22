@@ -219,7 +219,7 @@ public sealed class FetchTests : IDisposable
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public void RepeatedPollChecksPackedBytesOnBothSidesEvenWithUnchangedTimestamps(bool corruptSource)
+    public void OnlyFullVerificationRechecksPackedHistoryOnUnchangedPolls(bool corruptSource)
     {
         using var source = new ReaderFixture(false, true);
         var repo = Mirror(source);
@@ -243,7 +243,10 @@ public sealed class FetchTests : IDisposable
         data[12] = 0;
         File.WriteAllBytes(path, data);
         File.SetLastWriteTimeUtc(path, timestamp);
-        Assert.Throws<InvalidDataException>(() => Poll());
+        Assert.Empty(Poll().Updates);
+        Assert.Empty(Repository.Open(Target).Fetch("origin", Ada, options).Updates);
+        var strict = Repository.Open(Target, new() { FullVerification = true });
+        Assert.Throws<InvalidDataException>(() => strict.Fetch("origin", Ada, options));
         Assert.Empty(Directory.GetFiles(Target, "*.lock", SearchOption.AllDirectories));
     }
 
@@ -263,12 +266,13 @@ public sealed class FetchTests : IDisposable
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public void AdvanceRequiresIntactHistoryAtPublication(bool remove)
+    public void FullVerificationRequiresIntactHistoryAtPublication(bool remove)
     {
         using var source = new ReaderFixture(false, true);
         var repo = Mirror(source);
         var options = new GitFetchOptions { RefSpecs = ["+refs/heads/*:refs/heads/*"], Tags = GitFetchTags.None };
         repo.Fetch("origin", Ada, options);
+        repo = Repository.Open(Target, new() { FullVerification = true });
         var previous = File.ReadAllBytes(At("FETCH_HEAD"));
         string path = Assert.Single(Directory.GetFiles(At("objects/pack"), "*.pack"));
         AdvancePackedBranch(source, source.TipTreeId);

@@ -9,14 +9,21 @@ internal sealed partial class LooseStore(string objectsDirectory, GitObjectForma
     // metadata probe to avoid repeated exceptions for packed objects.
     private volatile bool _probe = true;
 
+    private string ObjectPath(ObjectId id)
+    {
+        string hex = id.ToString();
+        return Path.Combine(objectsDirectory, hex[..2], hex[2..]);
+    }
+
+    internal bool Contains(ObjectId id) => File.Exists(ObjectPath(id));
+
     internal GitObject? TryRead(ObjectId id, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        string hex = id.ToString();
         FileStream file;
         try
         {
-            var path = Path.Combine(objectsDirectory, hex[..2], hex[2..]);
+            var path = ObjectPath(id);
             if (_probe && new FileInfo(path).Attributes == (FileAttributes)(-1)) return null;
             file = new FileStream(RepositoryFile.OpenRead(path), FileAccess.Read);
             _probe = false;

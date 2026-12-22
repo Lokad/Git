@@ -43,7 +43,7 @@ public sealed partial class Repository
         ObjectWalk walk, Action<GitObject>? visit, CancellationToken token,
         IReadOnlySet<ObjectId>? shallow = null,
         Dictionary<ObjectId, GitObjectKind>? visited = null, PackStore? quarantine = null,
-        FetchProof? proof = null)
+        Func<ObjectId, bool>? present = null)
     {
         var kinds = visited ?? new Dictionary<ObjectId, GitObjectKind>(ObjectId.DigestComparer.Instance);
         var pending = new Stack<(ObjectId Id, GitObjectKind? Expected)>();
@@ -61,6 +61,13 @@ public sealed partial class Repository
             if (ancestor) item = parents.Pop();
             if (!kinds.TryGetValue(item.Id, out var kind))
             {
+                // A receiver with complete history already owns everything
+                // behind this edge. Keep its type constraint for other edges.
+                if (present != null && present(item.Id))
+                {
+                    if (item.Expected is { } expected) kinds.Add(item.Id, expected);
+                    continue;
+                }
                 // A shared tree already names the blobs the receiver owns.
                 if (tipsOnly && item.Expected == GitObjectKind.Blob)
                 {
@@ -83,7 +90,6 @@ public sealed partial class Repository
                 {
                     case GitObjectKind.Commit:
                         var commit = new GitCommit(item.Id, Metadata(obj, kind, token));
-                        if (proof?.TipTrees.ContainsKey(item.Id) == true) proof.TipTrees[item.Id] = commit.TreeId;
                         if (walk == ObjectWalk.Targets) break;
                         if (walk != ObjectWalk.Snapshot && shallow?.Contains(item.Id) != true)
                             foreach (var parent in commit.Parents) parents.Push((parent, GitObjectKind.Commit));
@@ -94,7 +100,6 @@ public sealed partial class Repository
                         while (tree.Next(token) is { } entry)
                         {
                             if (entry.Mode == GitFileMode.GitLink) continue;
-                            if (entry.Kind == GitObjectKind.Tree) proof?.VisitSubtree(entry.Id);
                             pending.Push((entry.Id, entry.Kind));
                         }
                         break;

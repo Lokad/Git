@@ -45,27 +45,28 @@ public sealed partial class Repository
         var previous = _refs.ReadShallow(token);
         var next = new HashSet<ObjectId>(previous);
         selection.FindTags(local, (name, id) => refs.Peeled.GetValueOrDefault(name, id), token);
-        var proof = BeginFetchProof(null, selection, previous, token);
-        if (proof != null && selection.PendingTags.Count == 0 && selection.Wants.Values.All(proof.Known.ContainsKey))
+        using var storage = new PackStore.Cursor(_packs);
+        bool Present(ObjectId id) => storage.Contains(id, token) || _loose.Contains(id);
+        bool requestAll = options.ExactCommit.HasValue || options.Depth.HasValue ||
+            options.Deepen.HasValue || options.Unshallow;
+        var requested = selection.Wants.Values.Distinct().Where(id => requestAll || !Present(id)).ToList();
+        bool incremental = committer != null && !_layout.FullVerification && previous.Count == 0 &&
+            selection.CanStopAtExisting(Present);
+        if (incremental && requested.Count == 0 && selection.PendingTags.Count == 0)
         {
             await connection.CompleteAsync(token).ConfigureAwait(false);
             var updates = PlanFetch(this, selection, local, token);
             return PublishFetch(transaction, selection, updates, options, committer, refs.Head,
-                previous, previous, 0, 0, token, proof);
+                previous, previous, 0, 0, token);
         }
         using var pack = new IncomingPack(this);
         long bytes = 0;
-        var wants = selection.Wants.Values.Distinct();
-        bool requestAll = options.ExactCommit.HasValue || options.Depth.HasValue ||
-            options.Deepen.HasValue || options.Unshallow;
-        var requested = wants.Where(id => requestAll || proof?.Known.ContainsKey(id) != true && !Present(id)).ToList();
         // include-tag covers targets sent in the pack. An annotation on a
         // common object must itself be wanted, even on a branch-only poll.
         foreach (var tag in selection.PendingTags)
         {
             token.ThrowIfCancellationRequested();
-            if (tag.Id != tag.Target && (proof?.Known.ContainsKey(tag.Target) == true || Present(tag.Target)) &&
-                !Present(tag.Id)) requested.Add(tag.Id);
+            if (tag.Id != tag.Target && Present(tag.Target) && !Present(tag.Id)) requested.Add(tag.Id);
         }
         if (requested.Count > 0)
         {
@@ -76,7 +77,7 @@ public sealed partial class Repository
                 .Where(pair => local.GetValueOrDefault(pair.Key)?.Id != pair.Value.Id)
                 .Select(pair => local.GetValueOrDefault(pair.Key)?.Id);
             var haves = prior.Append(FindReference("HEAD", token)?.Id).Concat(local.Values.Select(r => r.Id))
-                .OfType<ObjectId>().Distinct().Where(id => Present(id, GitObjectKind.Commit)).Take(256);
+                .OfType<ObjectId>().Distinct().Where(IsCommit).Take(256);
             next = await protocol.ReceiveAsync(stream, Format, options, requested, haves, previous, progress, token)
                 .ConfigureAwait(false);
             bytes = stream.Length;
@@ -88,9 +89,9 @@ public sealed partial class Repository
 
         // A valid wire checksum alone says nothing about reachability.
         // Traverse with the quarantined pack overlaid on current storage.
-        if (next.Count != 0) proof = null;
-        var kinds = VisitObjects(selection.WalkRoots(refs.Head), ObjectWalk.Reachable, null, token, next,
-            proof?.Known, pack.VerifiedStore, proof);
+        Func<ObjectId, bool>? present = incremental && next.Count == 0 ? Present : null;
+        var kinds = VisitObjects(selection.Wants.Values, ObjectWalk.Reachable, null, token, next,
+            quarantine: pack.VerifiedStore, present: present);
         if (options.ExactCommit is { } exact && kinds[exact] != GitObjectKind.Commit)
             throw new GitFetchRejectedException("The requested object is not a commit.");
         foreach (var boundary in next)
@@ -101,28 +102,30 @@ public sealed partial class Repository
                 throw new InvalidDataException("Remote removed an unrelated shallow boundary.");
         if (selection.PendingTags.Count != 0)
         {
-            VisitObjects(selection.FollowTags(kinds), ObjectWalk.Reachable, null, token, next, kinds, pack.VerifiedStore);
+            VisitObjects(selection.FollowTags(kinds), ObjectWalk.Reachable, null, token, next, kinds, pack.VerifiedStore, present);
             // The advertisement is only a hint. Check the actual chain
             // against the selected history before publishing either pack or refs.
             using var incoming = pack.VerifiedStore == null ? null : new PackStore.Cursor(pack.VerifiedStore);
             using var stored = new PackStore.Cursor(_packs);
             foreach (var (name, id, expected) in selection.PendingTags)
-                if (selection.Wants.ContainsKey(name) && refs.Peeled.ContainsKey(name) &&
-                    (kinds[id] != GitObjectKind.Tag || PeelWithInfo(id, null, token, stored, incoming).Id != expected))
+            {
+                if (!selection.Wants.ContainsKey(name) || !refs.Peeled.ContainsKey(name)) continue;
+                var peeled = PeelWithInfo(id, null, token, stored, incoming);
+                if (peeled.Tag == null || peeled.Id != expected)
                     throw new InvalidDataException("Tag disagrees with its advertised peeled target.");
+            }
         }
-        proof?.Complete(null, pack, selection, token);
         pack.Publish(token);
         var changes = PlanFetch(this, selection, local, token);
         return PublishFetch(transaction, selection, changes, options, committer, options.ExactCommit ?? refs.Head,
-            previous, next, pack.Count, bytes, token, proof);
+            previous, next, pack.Count, bytes, token);
 
-        bool Present(ObjectId id, GitObjectKind? kind = null)
+        bool IsCommit(ObjectId id)
         {
             try
             {
                 using var obj = ReadObject(id, token);
-                return kind == null || obj.Kind == kind;
+                return obj.Kind == GitObjectKind.Commit;
             }
             catch (GitObjectNotFoundException) { return false; }
         }
