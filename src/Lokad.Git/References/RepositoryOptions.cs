@@ -23,6 +23,9 @@ public sealed class RepositoryOptions
     /// targets and tag chains. Commit also verifies the new snapshot.
     /// Default fetch stops at existing objects. Full verification walks
     /// selected history to shallow boundaries even on an unchanged poll.
+    /// Status, unstaged diff and hard reset check file contents even when
+    /// size, modification time and mode match the index. By default an
+    /// edit that preserves this metadata can go unnoticed.
     /// Network pushes with full verification read shared trees and blobs
     /// even when the receiver already has them.
     /// </summary>

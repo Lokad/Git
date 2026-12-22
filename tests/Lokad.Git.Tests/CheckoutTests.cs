@@ -168,6 +168,34 @@ public sealed class CheckoutTests : IDisposable
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void TrustsMatchingFileMetadataOnlyWhenOlderThanTheIndex(bool racy)
+    {
+        var repo = Repository.Init(Target);
+        var tip = Commit(repo, [], ("file", "good"));
+        repo.HardReset(tip, Ada);
+        var stamp = new DateTime(2010, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        File.SetLastWriteTimeUtc(At("file"), stamp);
+        repo.HardReset(tip, Ada);
+        File.WriteAllText(At("file"), "oops");
+        File.SetLastWriteTimeUtc(At("file"), stamp);
+        if (racy) File.SetLastWriteTimeUtc(At(".git/index"), stamp);
+
+        repo = Repository.Open(Target);
+        Assert.Equal(racy, repo.Status().Count != 0);
+        Assert.Equal(racy, repo.CompareUnstaged().Count != 0);
+        Assert.Equal(racy, repo.DiffUnstaged().Any());
+        var strict = Repository.Open(Target, new() { FullVerification = true });
+        Assert.Single(strict.Status());
+        Assert.Single(strict.CompareUnstaged());
+        repo.HardReset(tip, Ada);
+        Assert.Equal(racy ? "good" : "oops", File.ReadAllText(At("file")));
+        strict.HardReset(tip, Ada);
+        Assert.Equal("good", File.ReadAllText(At("file")));
+    }
+
     [Fact]
     public void HardResetPreservesMatchingFilesAndChecksContentModeAndIncomingAttributes()
     {

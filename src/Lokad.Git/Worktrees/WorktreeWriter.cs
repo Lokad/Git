@@ -12,15 +12,18 @@ internal sealed class WorktreeWriter(Repository repo, WorktreePaths paths, Workt
         using var cursor = repository.OpenCursor();
         var writer = new WorktreeWriter(repository, paths, attributes, cursor);
         using var index = new GitLockFile(Path.Combine(repository.GitDirectory, "index"));
-        WorktreeIndex.Write(index.Content, repository.Format, entries.Values.Select(x => new GitIndexEntry(x)).ToArray(),
-            token, repository.InitialIndexVersion());
+        var stats = new Dictionary<GitTreeEntry, IndexStat>();
         foreach (var (name, file) in entries)
         {
             token.ThrowIfCancellationRequested();
             string path = paths.Full(name);
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
             writer.Create(name, file, path, token);
+            if (file.Mode is GitFileMode.Regular or GitFileMode.Executable)
+                stats[file] = IndexStat.FromFile(path);
         }
+        WorktreeIndex.Write(index.Content, repository.Format, entries.Values.Select(x => new GitIndexEntry(x)).ToArray(),
+            token, repository.InitialIndexVersion(), stats);
         index.Commit(overwrite: false);
     }
 
@@ -48,23 +51,30 @@ internal sealed class WorktreeWriter(Repository repo, WorktreePaths paths, Workt
         conversion.Checkout(stream, output, token);
     }
 
-    internal bool Matches(string name, GitTreeEntry entry, DiskKind kind, CancellationToken token)
+    internal bool Matches(string name, GitTreeEntry entry, DiskKind kind, CancellationToken token,
+        Dictionary<GitTreeEntry, IndexStat>? stats = null)
     {
         string path = paths.Full(name);
         if (entry.Mode == GitFileMode.GitLink) return kind == DiskKind.Directory;
-        using var blob = repo.ReadBlob(entry.Id, token, cursor);
-        var stream = blob.Content;
         if (entry.Mode == GitFileMode.SymbolicLink && paths.Symlinks)
-            return kind == DiskKind.Link && new FileInfo(path).LinkTarget == WorktreePaths.LinkTarget(stream, name);
+        {
+            using var link = repo.ReadBlob(entry.Id, token, cursor);
+            return kind == DiskKind.Link && new FileInfo(path).LinkTarget == WorktreePaths.LinkTarget(link.Content, name);
+        }
         if (kind != DiskKind.File) return false;
         if (!OperatingSystem.IsWindows() && paths.FileMode && entry.Mode != GitFileMode.SymbolicLink &&
             File.GetUnixFileMode(path).HasFlag(UnixFileMode.UserExecute) != (entry.Mode == GitFileMode.Executable))
             return false;
+        var current = stats == null || entry.Mode == GitFileMode.SymbolicLink ? default : IndexStat.FromFile(path);
+        if (current != default && stats!.GetValueOrDefault(entry) == current) return true;
+        using var blob = repo.ReadBlob(entry.Id, token, cursor);
         using var disk = File.OpenRead(path);
         using var compare = new Comparison(disk);
         var conversion = entry.Mode == GitFileMode.SymbolicLink ? default : attributes.For(name, token);
-        conversion.Checkout(stream, compare, token);
-        return compare.Equal && disk.ReadByte() == -1;
+        conversion.Checkout(blob.Content, compare, token);
+        if (!compare.Equal || disk.ReadByte() != -1) return false;
+        if (current != default) stats![entry] = current;
+        return true;
     }
 
     private sealed class Comparison(Stream disk) : Stream

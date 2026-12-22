@@ -13,6 +13,8 @@ public sealed partial class Repository
     /// <summary>Resets the current branch or detached HEAD, index and tracked files to an exact commit.
     /// Matching tracked files remain in place. Requires the effective origin URL in a clone.
     /// Untracked collisions must be cleaned separately.</summary>
+    /// <remarks>Enable <see cref="RepositoryOptions.FullVerification"/> to restore edits that
+    /// preserve file size, modification time and mode.</remarks>
     public void HardReset(ObjectId target, GitIdentity committer, string? expectedOrigin = null,
         CancellationToken cancellationToken = default)
     {
@@ -95,7 +97,8 @@ public sealed partial class Repository
         var indexPath = Path.Combine(GitDirectory, "index");
         transaction.Reserve(indexPath);
         repo.CheckNoIntegration();
-        var (entries, version) = repo.ReadIndexForUpdate(token);
+        var stats = reset.HasValue && !_layout.FullVerification ? new Dictionary<GitTreeEntry, IndexStat>() : null;
+        var (entries, version) = repo.ReadIndexForUpdate(token, stats);
         var head = repo.RequireHead(token);
         var updates = HeadUpdates(head, reset);
         ObjectId target;
@@ -130,9 +133,9 @@ public sealed partial class Repository
             }
         }
 
-        using var plan = new WorktreeChanges(repo, paths, token);
+        using var plan = new WorktreeChanges(repo, paths, token, stats);
         var next = plan.Prepare(head.Id, target, entries, reset.HasValue);
-        transaction.Stage(indexPath, stream => WorktreeIndex.Write(stream, Format, next, token, version), token);
+        transaction.Stage(indexPath, stream => WorktreeIndex.Write(stream, Format, next, token, version, stats), token);
         repo._refs.StageUpdates(transaction, repo, updates, committer,
             reset.HasValue ? $"reset: moving to {target}" : $"checkout: moving to {revision}", token, allowRootRefs: true);
         var changed = new List<GitPath>();

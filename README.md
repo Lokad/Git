@@ -176,8 +176,13 @@ or removing the final newline always counts as a change. Git's
 `Checkout(revision, actor)` switches branches or detaches HEAD. It carries
 compatible edits and raises `GitWorktreeConflictException` on conflicts.
 Checkout and hard reset refuse to overwrite untracked files. Hard reset
-compares tracked files with the requested checkout, including line endings
-and executable mode where applicable. Matching files keep their timestamps.
+leaves matching files in place.
+
+By default, status, unstaged diff and hard reset can trust the index when
+a regular file's size, modification time and applicable executable mode
+match. Files as new as the index are read again. An edit that preserves
+size and restores an older timestamp can be missed, even by hard reset.
+Use `FullVerification` to compare file contents regardless of timestamps.
 
 | Operation | Effect | Required in a clone |
 | --- | --- | --- |
@@ -454,7 +459,7 @@ multi-pack-index, keep markers, promisor metadata or cruft timestamps.
 | Enumerate and compare trees | Raw paths up to 1 MiB, executable bits, symlinks and gitlinks. Up to 1,024 open tree levels including the root and 128 MiB of active tree data. No link traversal, submodule recursion or copy detection. |
 | Read metadata and text | Up to 64 MiB per object or text read. Text diffs allow one million lines per input and a 4,096-edit search after trimming common ends. Pure additions and deletions skip the search. |
 | Write trees and scan working directories | Up to 512 nested directories below the root. Working trees require safe UTF-8 paths. Hooks never run. |
-| Update the index | Full indexes v2–4. Select `index.version` before the first write. The default is v2. Writes preserve the version and invalidate stat data. No split, sparse, extended or assume-unchanged entries. |
+| Update the index | Full indexes v2–4. Select `index.version` before the first write. The default is v2. Writes preserve the version. Clone and hard reset record file metadata. No split, sparse, extended or assume-unchanged entries. |
 | Handle signatures | Raw objects preserve signatures. Signing and signature verification are unsupported. Configured signing policies and required merge verification block the affected operations. |
 | Transfer objects | Local paths, file URLs, smart HTTPS and provider-backed SSH. Push sends whole objects. Local push requires complete source history. HTTPS and SSH pushes can stop at shared history, including a shared shallow boundary. Qualify authentication and push policies with your hosting service. |
 

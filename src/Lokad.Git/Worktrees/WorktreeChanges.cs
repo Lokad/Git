@@ -12,7 +12,8 @@ public sealed class GitWorktreeConflictException : InvalidOperationException
 
 // Prepare all replacement files in private storage and inspect every affected
 // path before touching the visible tree. Never recursively delete a directory.
-internal sealed class WorktreeChanges(Repository repo, WorktreePaths paths, CancellationToken token) : IDisposable
+internal sealed class WorktreeChanges(Repository repo, WorktreePaths paths, CancellationToken token,
+    Dictionary<GitTreeEntry, IndexStat>? stats = null) : IDisposable
 {
     private readonly string _stage = Path.Combine(repo.GitDirectory, "checkout-" + Guid.NewGuid().ToString("N"));
     private readonly Dictionary<string, DiskKind> _remove = new(paths.Comparer);
@@ -45,6 +46,12 @@ internal sealed class WorktreeChanges(Repository repo, WorktreePaths paths, Canc
             next = paths.Validate(next.Values, token);
         }
 
+        // An unchanged blob can require different checkout bytes after
+        // a change of attributes, even when the file metadata still matches.
+        if (stats != null && staged.Keys.Concat(next.Keys).Any(name =>
+            paths.Comparer.Equals(Path.GetFileName(name), ".gitattributes") &&
+            staged.GetValueOrDefault(name) != next.GetValueOrDefault(name)))
+            stats.Clear();
         PrepareFiles(staged, next, hard);
         return next.Values.OrderBy(e => e.Path).Select(e => new GitIndexEntry(e)).ToArray();
     }
@@ -56,6 +63,7 @@ internal sealed class WorktreeChanges(Repository repo, WorktreePaths paths, Canc
         var oldAttributes = hard ? null : new WorktreeAttributes(repo, paths, staged, token);
         var old = oldAttributes == null ? null : new WorktreeWriter(repo, paths, oldAttributes, cursor);
         var writer = new WorktreeWriter(repo, paths, new WorktreeAttributes(repo, paths, next, token), cursor);
+        var keep = new HashSet<string>(paths.Comparer);
         foreach (var (name, entry) in staged)
         {
             token.ThrowIfCancellationRequested();
@@ -70,6 +78,11 @@ internal sealed class WorktreeChanges(Repository repo, WorktreePaths paths, Canc
                 if (incoming == default && !Directory.EnumerateFileSystemEntries(paths.Full(name)).Any()) _prune.Add(name);
                 continue;
             }
+            if (hard && incoming.Path == entry.Path && writer.Matches(name, incoming, kind, token, stats))
+            {
+                keep.Add(name);
+                continue;
+            }
             if (old != null && !old.Matches(name, entry, kind, token))
                 throw new GitWorktreeConflictException(name);
             _remove.Add(name, kind);
@@ -80,7 +93,7 @@ internal sealed class WorktreeChanges(Repository repo, WorktreePaths paths, Canc
         {
             token.ThrowIfCancellationRequested();
             if (only != null && !paths.Comparer.Equals(only, name)) continue;
-            if (!hard && entry == staged.GetValueOrDefault(name)) continue;
+            if (hard ? keep.Contains(name) : entry == staged.GetValueOrDefault(name)) continue;
             var kind = Inspect(name);
             if (kind == DiskKind.Directory)
             {
@@ -91,17 +104,8 @@ internal sealed class WorktreeChanges(Repository repo, WorktreePaths paths, Canc
                 }
                 CheckDirectory(name, 0);
             }
-            else if (kind != DiskKind.Missing)
-            {
-                if (!_remove.ContainsKey(name)) throw new GitWorktreeConflictException(name);
-                // Compare the checkout bytes with the incoming attributes.
-                // A clean index alone cannot establish that disk is clean.
-                if (hard && staged[name].Path == entry.Path && writer.Matches(name, entry, kind, token))
-                {
-                    _remove.Remove(name);
-                    continue;
-                }
-            }
+            else if (kind != DiskKind.Missing && !_remove.ContainsKey(name))
+                throw new GitWorktreeConflictException(name);
 
             string? source = null;
             if (entry.Mode != GitFileMode.GitLink)
@@ -113,6 +117,8 @@ internal sealed class WorktreeChanges(Repository repo, WorktreePaths paths, Canc
                 }
                 source = Path.Combine(_stage, Path.GetRandomFileName());
                 writer.Create(name, entry, source, token);
+                if (stats != null && entry.Mode is GitFileMode.Regular or GitFileMode.Executable)
+                    stats[entry] = IndexStat.FromFile(source);
             }
             _put.Add((name, source));
         }

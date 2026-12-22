@@ -39,10 +39,9 @@ internal sealed class WorktreePaths
 
     internal DiskKind Kind(string name)
     {
-        FileAttributes attributes;
-        try { attributes = File.GetAttributes(Full(name)); }
-        catch (FileNotFoundException) { return DiskKind.Missing; }
-        catch (DirectoryNotFoundException) { return DiskKind.Missing; }
+        // Most probes for a nested .git or HEAD are expected misses.
+        var attributes = new FileInfo(Full(name)).Attributes;
+        if (attributes == (FileAttributes)(-1)) return DiskKind.Missing;
         if ((attributes & FileAttributes.ReparsePoint) != 0) return DiskKind.Link;
         return (attributes & FileAttributes.Directory) != 0 ? DiskKind.Directory : DiskKind.File;
     }

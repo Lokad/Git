@@ -24,15 +24,46 @@ public readonly record struct GitIndexEntry(GitTreeEntry File, GitIndexStage Sta
     public GitPath Path => File.Path;
 }
 
-// Stat fields are deliberately invalidated on write. Compare object bytes
-// before trusting a working file, including edits racing the index timestamp.
+// Git stores modification times in seconds and nanoseconds. Compare at
+// FileInfo precision and never reuse a timestamp that races the index.
+internal readonly record struct IndexStat(DateTime Modified, uint Size)
+{
+    internal static IndexStat FromFile(string path)
+    {
+        var file = new FileInfo(path);
+        return file.Exists && file.Length is > 0 and <= uint.MaxValue
+            ? new(file.LastWriteTimeUtc, (uint)file.Length) : default;
+    }
+
+    internal static IndexStat Read(ReadOnlySpan<byte> header, DateTime indexTime)
+    {
+        uint seconds = BinaryPrimitives.ReadUInt32BigEndian(header[8..]);
+        uint nanos = BinaryPrimitives.ReadUInt32BigEndian(header[12..]);
+        uint size = BinaryPrimitives.ReadUInt32BigEndian(header[36..]);
+        // Git can zero the size of a racily clean entry to force a reread.
+        if (seconds == 0 || nanos >= 1_000_000_000 || size == 0) return default;
+        var modified = DateTime.UnixEpoch.AddTicks(seconds * TimeSpan.TicksPerSecond + nanos / 100);
+        return modified < indexTime ? new(modified, size) : default;
+    }
+
+    internal void Write(Span<byte> header)
+    {
+        long ticks = (Modified - DateTime.UnixEpoch).Ticks;
+        if (ticks <= 0 || ticks / TimeSpan.TicksPerSecond > uint.MaxValue) return;
+        BinaryPrimitives.WriteUInt32BigEndian(header[8..], (uint)(ticks / TimeSpan.TicksPerSecond));
+        BinaryPrimitives.WriteUInt32BigEndian(header[12..], (uint)(ticks % TimeSpan.TicksPerSecond * 100));
+        BinaryPrimitives.WriteUInt32BigEndian(header[36..], Size);
+    }
+}
+
 internal static class WorktreeIndex
 {
     private const int Limit = 128 << 20;
     private const int PathMask = 0xfff;
 
     internal static (GitIndexEntry[] Entries, int? Version) Read(string path, GitObjectFormat format,
-        CancellationToken token, HashSet<ObjectId>? protectedObjects = null)
+        CancellationToken token, HashSet<ObjectId>? protectedObjects = null,
+        Dictionary<GitTreeEntry, IndexStat>? stats = null)
     {
         token.ThrowIfCancellationRequested();
         var info = new FileInfo(path);
@@ -49,12 +80,14 @@ internal static class WorktreeIndex
                 token.ThrowIfCancellationRequested();
                 input.ReadExactly(data.AsSpan(i, Math.Min(data.Length - i, 65536)));
             }
-            return Decode(data, format, token, protectedObjects);
+            return Decode(data, format, token, protectedObjects, stats,
+                stats == null ? default : File.GetLastWriteTimeUtc(input.SafeFileHandle));
         }
     }
 
     private static (GitIndexEntry[] Entries, int Version) Decode(ReadOnlySpan<byte> data, GitObjectFormat format,
-        CancellationToken token, HashSet<ObjectId>? protectedObjects)
+        CancellationToken token, HashSet<ObjectId>? protectedObjects,
+        Dictionary<GitTreeEntry, IndexStat>? stats, DateTime indexTime)
     {
         int size = format.ByteLength();
         if (data.Length < 12 + size || !data.StartsWith("DIRC"u8)) throw Invalid();
@@ -78,6 +111,7 @@ internal static class WorktreeIndex
             int flags = BinaryPrimitives.ReadUInt16BigEndian(body[(header - 2)..]);
             if ((flags & 0xc000) != 0)
                 throw new NotSupportedException("Extended and assume-unchanged index entries are unsupported.");
+            var stat = stats == null ? default : IndexStat.Read(body, indexTime);
             var name = body[header..];
             var previous = i == 0 ? default : result[i - 1];
             int prefix = 0;
@@ -110,6 +144,9 @@ internal static class WorktreeIndex
             }
             var entry = new GitIndexEntry(new(path, mode, id), (GitIndexStage)((flags >> 12) & 3));
             Check(previous, entry, format);
+            if (entry.Stage == GitIndexStage.Resolved && stat != default &&
+                mode is GitFileMode.Regular or GitFileMode.Executable)
+                stats!.Add(entry.File, stat);
             result[i] = entry;
         }
 
@@ -209,7 +246,7 @@ internal static class WorktreeIndex
     }
 
     internal static void Write(Stream output, GitObjectFormat format, IReadOnlyList<GitIndexEntry> entries,
-        CancellationToken token, int version)
+        CancellationToken token, int version, Dictionary<GitTreeEntry, IndexStat>? stats = null)
     {
         token.ThrowIfCancellationRequested();
         if (version is < 2 or > 4) throw new ArgumentOutOfRangeException(nameof(version));
@@ -219,7 +256,6 @@ internal static class WorktreeIndex
         BinaryPrimitives.WriteInt32BigEndian(header[4..], version);
         BinaryPrimitives.WriteInt32BigEndian(header[8..], entries.Count);
         Append(header[..12]);
-        header.Clear();
         Span<byte> padding = stackalloc byte[8];
         padding.Clear();
         Span<byte> strip = stackalloc byte[4];
@@ -229,6 +265,8 @@ internal static class WorktreeIndex
         {
             token.ThrowIfCancellationRequested();
             Check(previous, item, format);
+            header.Clear();
+            if (stats != null && stats.TryGetValue(item.File, out var stat)) stat.Write(header);
             BinaryPrimitives.WriteInt32BigEndian(header[24..], (int)item.File.Mode);
             item.File.Id.CopyTo(header[40..]);
             var name = item.Path.Bytes;

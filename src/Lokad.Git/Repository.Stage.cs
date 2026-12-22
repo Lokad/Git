@@ -15,11 +15,18 @@ public sealed partial class Repository
         return WorktreeIndex.Read(IndexPath, Format, cancellationToken).Entries;
     }
 
+    private GitIndexEntry[] ReadTrackedIndex(CancellationToken token, out Dictionary<GitTreeEntry, IndexStat>? stats)
+    {
+        stats = _layout.FullVerification ? null : new();
+        return WorktreeIndex.Read(IndexPath, Format, token, stats: stats).Entries;
+    }
+
     // Read the version from the same validated snapshot as the entries.
     // A Git writer can change the encoding between operations on this reader.
-    private (GitIndexEntry[] Entries, int Version) ReadIndexForUpdate(CancellationToken token)
+    private (GitIndexEntry[] Entries, int Version) ReadIndexForUpdate(CancellationToken token,
+        Dictionary<GitTreeEntry, IndexStat>? stats = null)
     {
-        var (entries, version) = WorktreeIndex.Read(IndexPath, Format, token);
+        var (entries, version) = WorktreeIndex.Read(IndexPath, Format, token, stats: stats);
         return (entries, version ?? InitialIndexVersion());
     }
 
@@ -39,10 +46,10 @@ public sealed partial class Repository
         cancellationToken.ThrowIfCancellationRequested();
         var repo = WorkingCopy(false, null);
         var paths = new WorktreePaths(repo);
-        var entries = repo.ReadIndex(cancellationToken);
+        var entries = repo.ReadTrackedIndex(cancellationToken, out var stats);
         var index = paths.Validate(entries.DistinctBy(e => e.Path).Select(e => e.File), cancellationToken);
         var conflicts = entries.Where(e => e.Stage != GitIndexStage.Resolved).Select(e => e.Path).ToHashSet();
-        var files = new WorktreeReader(repo, paths, index, cancellationToken);
+        var files = new WorktreeReader(repo, paths, index, cancellationToken, stats);
         var changes = new Dictionary<GitPath, GitStatusEntry>();
         foreach (var staged in repo.StagedChanges(entries, repo.RequireHead(cancellationToken), cancellationToken))
             changes.Add(staged.Path, new(staged.Path, staged, null, false, false));
@@ -73,8 +80,9 @@ public sealed partial class Repository
         token.ThrowIfCancellationRequested();
         var repo = WorkingCopy(false, null);
         var paths = new WorktreePaths(repo);
-        var index = paths.Validate(repo.ReadIndex(token).Where(e => e.Stage == GitIndexStage.Resolved).Select(e => e.File), token);
-        return new WorktreeReader(repo, paths, index, token);
+        var entries = repo.ReadTrackedIndex(token, out var stats);
+        var index = paths.Validate(entries.Where(e => e.Stage == GitIndexStage.Resolved).Select(e => e.File), token);
+        return new WorktreeReader(repo, paths, index, token, stats);
     }
 
     private IEnumerable<GitChange> StagedChanges(IReadOnlyList<GitIndexEntry> index, GitReference head,

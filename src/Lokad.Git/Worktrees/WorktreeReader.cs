@@ -2,9 +2,10 @@ using System.Security.Cryptography;
 
 namespace Lokad.Git;
 
-// Read the bytes Git would store, independent of stat cache timestamps.
+// Read the bytes Git would store when the index cannot establish a clean file.
 internal sealed class WorktreeReader(Repository repo, WorktreePaths paths,
-    Dictionary<string, GitTreeEntry> index, CancellationToken token)
+    Dictionary<string, GitTreeEntry> index, CancellationToken token,
+    Dictionary<GitTreeEntry, IndexStat>? stats = null)
 {
     private readonly WorktreeAttributes _attributes = new(repo, paths, index, token, preferWorking: true);
 
@@ -51,6 +52,10 @@ internal sealed class WorktreeReader(Repository repo, WorktreePaths paths,
             ? File.GetUnixFileMode(path).HasFlag(UnixFileMode.UserExecute)
             : previous?.Mode == GitFileMode.Executable)
             mode = GitFileMode.Executable;
+
+        if (previous is { } tracked && mode == tracked.Mode && stats != null &&
+            stats.TryGetValue(tracked, out var cached) && cached == IndexStat.FromFile(path))
+            return tracked;
 
         // All reads below supply their own buffer. A per-file FileStream
         // buffer dominates allocation for repositories full of small files.
