@@ -10,6 +10,35 @@ public sealed class StagingTests : IDisposable
     private void Put(string name, string text) => File.WriteAllText(At(name), text);
     public void Dispose() => _root.DeleteFixture();
 
+    [Fact]
+    public void ExactStagingOnlyReadsIgnoreRulesOnTheSelectedPath()
+    {
+        var repo = Repository.Init(Root);
+        Directory.CreateDirectory(At("project/src"));
+        Put("project/src/a", "old");
+        repo.Stage(new("project/src/a"));
+        var old = Assert.Single(repo.ReadIndex()).File.Id;
+
+        Directory.CreateDirectory(At("project/unrelated"));
+        File.WriteAllBytes(At("project/unrelated/.gitignore"), [0xff]);
+        Put(".gitignore", "*.log\n");
+        Put("project/.gitignore", "skip\n");
+        Put("project/src/a", "new");
+        Put("project/src/b", "added");
+        Put("project/src/c.log", "ignored");
+        Put("project/src/skip", "ignored");
+        repo.Stage(new("project/src/a"));
+        Assert.NotEqual(old, Assert.Single(repo.ReadIndex()).File.Id);
+        repo.Stage(new("project/src/b"));
+        Assert.Equal(2, repo.ReadIndex().Count);
+        File.Delete(At("project/src/a"));
+        repo.Stage(new("project/src/a"));
+        Assert.Equal("project/src/b", Assert.Single(repo.ReadIndex()).Path.ToString());
+        Put("project/src/d", "added");
+        repo.Stage(new("project/src"));
+        Assert.Equal(["project/src/b", "project/src/d"], repo.ReadIndex().Select(e => e.Path.ToString()));
+    }
+
     [Theory]
     [InlineData(GitObjectFormat.Sha1)]
     [InlineData(GitObjectFormat.Sha256)]

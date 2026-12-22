@@ -93,11 +93,11 @@ public sealed partial class Repository
     }
 
     private IEnumerable<GitPath> Untracked(WorktreePaths paths, Dictionary<string, GitTreeEntry> tracked,
-        bool force, CancellationToken token)
+        bool force, CancellationToken token, string? exact = null)
     {
         var scan = new WorktreeClean(this, paths, tracked,
             new() { Directories = true, IncludeIgnored = force }, scanReplacements: true);
-        return scan.Plan(token).Where(item => item.Kind != DiskKind.Directory).Select(item => item.Path);
+        return scan.Plan(token, exact).Where(item => item.Kind != DiskKind.Directory).Select(item => item.Path);
     }
 
     /// <summary>Stages one exact file or the files under a directory. Force includes ignored files.</summary>
@@ -138,7 +138,7 @@ public sealed partial class Repository
         foreach (string name in tracked.Keys)
             if (Matches(name)) names.Add(name);
         if (!trackedOnly)
-            foreach (var path in Untracked(paths, tracked, force, token))
+            foreach (var path in Untracked(paths, tracked, force, token, exact))
             {
                 string name = WorktreePaths.Name(path);
                 if (Matches(name) && !names.Add(name)) throw new InvalidDataException("Colliding working files.");

@@ -10,7 +10,7 @@ internal sealed class WorktreeClean(Repository repo, WorktreePaths paths,
     private readonly List<Rule> _rules = [];
     private int _budget = 4 << 20;
 
-    internal List<Removal> Plan(CancellationToken token)
+    internal List<Removal> Plan(CancellationToken token, string? exact = null)
     {
         foreach (var name in tracked.Keys)
         {
@@ -24,17 +24,25 @@ internal sealed class WorktreeClean(Repository repo, WorktreePaths paths,
                 throw new NotSupportedException("External excludes are unsupported.");
             Load(Path.Combine(repo.CommonDirectory, "info", "exclude"), "", token);
         }
-        Walk("", 0, false, token);
+        Walk("", 0, false, exact, token);
         return _selected;
     }
 
-    private bool Walk(string prefix, int depth, bool excluded, CancellationToken token)
+    private bool Walk(string prefix, int depth, bool excluded, string? exact, CancellationToken token)
     {
         if (depth > 512) throw new NotSupportedException("Working directory exceeds 512 levels.");
         int ruleCount = _rules.Count;
         if (!options.IncludeIgnored && !excluded) Load(paths.Full(prefix + ".gitignore"), prefix, token);
         bool empty = true;
-        foreach (var entry in Directory.EnumerateFileSystemEntries(paths.Full(prefix)).Order(StringComparer.Ordinal))
+        var entries = Directory.EnumerateFileSystemEntries(paths.Full(prefix));
+        if (exact != null && prefix.Length < exact.Length)
+        {
+            // Follow only the selected branch, preserving actual spelling and case collisions.
+            int slash = exact.IndexOf('/', prefix.Length);
+            string component = slash < 0 ? exact[prefix.Length..] : exact[prefix.Length..slash];
+            entries = entries.Where(entry => paths.Comparer.Equals(Path.GetFileName(entry), component));
+        }
+        foreach (var entry in entries.Order(StringComparer.Ordinal))
         {
             token.ThrowIfCancellationRequested();
             string component = Path.GetFileName(entry);
@@ -58,7 +66,7 @@ internal sealed class WorktreeClean(Repository repo, WorktreePaths paths,
             bool parent = _directories.Contains(name);
             if (directory && (parent || options.Directories && !ignored) && !paths.Nested(name))
             {
-                bool removed = Walk(name + "/", depth + 1, ignored, token);
+                bool removed = Walk(name + "/", depth + 1, ignored, exact, token);
                 if (removed && !parent) _selected.Add(new(new(name), kind));
                 else empty = false;
             }
