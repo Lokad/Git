@@ -73,7 +73,8 @@ public sealed partial class Repository
     // A selected tag may lead to a commit, tree or blob. Only commits
     // have parents. No dates, messages or snapshots are needed for this walk.
     private void FindAncestors(Stack<ObjectId> pending, HashSet<ObjectId> missing,
-        CancellationToken token, PackStore? quarantine = null, IReadOnlySet<ObjectId>? shallow = null)
+        CancellationToken token, PackStore? quarantine = null, IReadOnlySet<ObjectId>? shallow = null,
+        IReadOnlySet<ObjectId>? selectedRoots = null)
     {
         using var cursor = new PackStore.Cursor(_packs);
         using var incoming = quarantine == null ? null : new PackStore.Cursor(quarantine);
@@ -100,10 +101,15 @@ public sealed partial class Repository
             batch.Flush();
             using var obj = incoming?.TryReadActiveOrCached(id, token) ?? incoming?.TryRead(id, token) ??
                 ReadForConnectivity(id, cursor, token) ?? throw new GitObjectNotFoundException(id);
-            if (obj.Kind == GitObjectKind.Tag)
-                pending.Push(new GitTag(id, Metadata(obj, obj.Kind, token)).TargetId);
-            else if (obj.Kind == GitObjectKind.Commit)
+            if (obj.Kind == GitObjectKind.Commit)
                 GitCommit.ReadAncestry(Metadata(obj, obj.Kind, token), Format, pending);
+            else if (selectedRoots?.Contains(id) != true)
+                throw new InvalidDataException("A commit parent must be a commit.");
+            else
+            {
+                var peeled = PeelWithInfo(id, null, token, cursor, incoming);
+                if (peeled.Kind == GitObjectKind.Commit) pending.Push(peeled.Id);
+            }
         }
         batch.Flush();
         if (missing.Count != 0 && boundary.HasValue) throw new ShallowHistoryException(boundary.Value);

@@ -70,6 +70,15 @@ public sealed class TagTests
         Assert.Equal("release/1", repo.DescribeTag(target));
     }
 
+    [Fact]
+    public void MergedFilterRejectsANonCommitParent()
+    {
+        using var source = new ReaderFixture(false, false);
+        var bad = source.Commit(source.TipTreeId, source.TagId, 1700000300, "invalid parent\n");
+        var repo = Repository.Open(source.DirectoryPath);
+        Assert.Throws<InvalidDataException>(() => repo.EnumerateTags(mergedInto: ObjectId.Parse(bad)).ToList());
+    }
+
     [Theory]
     [InlineData("release/*", "release/item-4")]
     [InlineData("release/i*e?-?", "release/item-4")]

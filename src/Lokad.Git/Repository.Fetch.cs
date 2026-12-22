@@ -121,7 +121,7 @@ public sealed partial class Repository
         var pending = new Stack<ObjectId>(roots);
         if (head is { } tip && roots.Contains(tip)) pending.Push(tip);
         var candidates = missing.ToArray();
-        source.FindAncestors(pending, missing, token, quarantine);
+        source.FindAncestors(pending, missing, token, quarantine, selectedRoots: roots);
         foreach (var id in candidates)
             if (!missing.Contains(id)) kinds.Add(id, GitObjectKind.Commit);
         if (missing.Count is > 0 and <= 4096 && roots.Count <= 16384)

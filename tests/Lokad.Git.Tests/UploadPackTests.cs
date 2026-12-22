@@ -178,6 +178,34 @@ public sealed class UploadPackTests
     [GitTheory]
     [InlineData(true)]
     [InlineData(false)]
+    public async Task AbandonedParentIsFollowedOnlyWhenTheSelectedTipReachesItAgain(bool sha256)
+    {
+        using var source = new ReaderFixture(sha256, false);
+        using var target = new ReaderFixture(sha256, false, empty: true);
+        var repo = Repository.Open(target.DirectoryPath);
+        repo.AddRemote("origin", source.DirectoryPath);
+        Task<GitFetchResult> Fetch() => repo.FetchOverProtocolAsync(new GitCliConnection(source.DirectoryPath, "upload-pack"),
+            repo.FindRemote("origin")!, Ada, new() { Prune = true }, null, default);
+        await Fetch();
+
+        string branch = Path.Combine(source.DirectoryPath, "refs/heads/main");
+        File.WriteAllText(branch, source.FirstCommitId + "\n");
+        var parent = ObjectId.Parse(source.TaggedCommitId);
+        Repository.Open(source.DirectoryPath).CreateAnnotatedTag("pending", parent, Ada, "pending\n"u8);
+        await Fetch();
+        Assert.Null(repo.FindReference("refs/tags/pending"));
+        Assert.Equal(0, (await Fetch()).ReceivedBytes);
+        Assert.Null(repo.FindReference("refs/tags/pending"));
+
+        File.WriteAllText(branch, source.TipId + "\n");
+        await Fetch();
+        Assert.Equal(parent, repo.PeelTag("pending"));
+        await GitCli.RunAsync(target.DirectoryPath, "fsck", "--strict");
+    }
+
+    [GitTheory]
+    [InlineData(true)]
+    [InlineData(false)]
     public async Task FollowsAnnotationsOnKnownHistoryAndAdvancesTheBranch(bool sha256)
     {
         using var source = new ReaderFixture(sha256, false);
