@@ -86,4 +86,31 @@ public sealed class ReleaseWorkflowTests : IDisposable
         Assert.Equal(merge.Head, repo.Resolve("HEAD"));
         Assert.Empty(repo.Status());
     }
+
+    [Theory]
+    [InlineData(GitPullMode.FastForwardOnly)]
+    [InlineData(GitPullMode.Merge)]
+    [InlineData(GitPullMode.Rebase)]
+    public async Task ShallowPullAdvancesWhenTheCurrentTipIsTheBoundary(GitPullMode mode)
+    {
+        var remote = Repository.Init(At("remote"), new() { Bare = true });
+        var root = Commit(remote, [], ("x", "base"));
+        var first = Commit(remote, [root], ("x", "first"));
+        remote.CreateBranch("main", first, Actor);
+        var repo = Repository.Init(At("work"));
+        repo.AddRemote("origin", remote.GitDirectory);
+        repo.Fetch("origin", Actor, new() { Depth = 1 });
+        repo.HardReset(first, Actor, remote.GitDirectory);
+        repo.SetConfigValues("branch", "main", "remote", ["origin"]);
+        repo.SetConfigValues("branch", "main", "merge", [Main]);
+        var next = Commit(remote, [first], ("x", "next"));
+        remote.UpdateReferences([new(Main, new(first), new(next))], Actor, "advance");
+
+        Assert.Equal(GitIntegrationStatus.FastForwarded, (await repo.PullAsync(Actor, mode)).Status);
+        Assert.True(repo.IsShallow(first));
+        Assert.Equal(next, repo.Resolve("HEAD"));
+        Assert.Equal("next", File.ReadAllText(At("work/x")));
+        Assert.Equal(GitIntegrationStatus.UpToDate, repo.Merge(first, Actor).Status);
+        Assert.Equal(GitIntegrationStatus.UpToDate, repo.Rebase(next, Actor).Status);
+    }
 }

@@ -232,4 +232,25 @@ public sealed class IntegrationTests : IDisposable
         Assert.Empty(await GitCli.RunAsync(Root, "status", "--porcelain"));
         await GitCli.RunAsync(Root, "fsck", "--strict");
     }
+
+    [Fact]
+    public void ShallowIntegrationRequiresProofAndHonorsMergePolicy()
+    {
+        var repo = Repository.Init(Root);
+        var root = Commit(repo, [], ("x", "root"));
+        var current = Commit(repo, [root], ("x", "local"));
+        var other = Commit(repo, [root], ("x", "other"));
+        var next = Commit(repo, [current], ("x", "incoming"));
+        repo.HardReset(current, Actor);
+        Put(".git/shallow", current + "\n");
+        Assert.Throws<ShallowHistoryException>(() => repo.Merge(other, Actor));
+        Assert.Throws<ShallowHistoryException>(() => repo.Rebase(other, Actor));
+        repo.SetConfigValues("merge", null, "verifySignatures", ["true"]);
+        Assert.Throws<NotSupportedException>(() => repo.Merge(next, Actor));
+        Assert.Equal(current, repo.Resolve("HEAD"));
+        repo.SetConfigValues("merge", null, "verifySignatures", []);
+        var result = repo.Merge(next, Actor, GitMergeMode.NoFastForward);
+        Assert.Equal(GitIntegrationStatus.Committed, result.Status);
+        Assert.Equal([current, next], repo.ReadCommit(result.Head).Parents);
+    }
 }

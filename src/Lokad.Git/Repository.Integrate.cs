@@ -155,17 +155,52 @@ public sealed partial class Repository
         return new(entries, entries.Select(e => new GitIndexEntry(e)).ToArray(), []);
     }
 
+    private enum TipRelation { UpToDate, FastForward, Diverged }
+
+    // Explore both tips breadth first. A shallow boundary on one side
+    // cannot invalidate a positive ancestry proof from the other side.
+    private TipRelation CompareTips(ObjectId current, ObjectId incoming, CancellationToken token)
+    {
+        if (current == incoming) return TipRelation.UpToDate;
+        var shallow = _refs.ReadShallow(token);
+        ObjectId? incomplete = null;
+        HashSet<ObjectId> local = [current], remote = [incoming];
+        var pending = new Queue<(ObjectId Id, bool Incoming)>();
+        pending.Enqueue((incoming, true));
+        pending.Enqueue((current, false));
+        using var cursor = new PackStore.Cursor(_packs);
+        while (pending.TryDequeue(out var item))
+        {
+            var commit = ReadCommit(item.Id, token, cursor);
+            if (shallow.Contains(item.Id))
+            {
+                incomplete ??= item.Id;
+                continue;
+            }
+            foreach (var parent in commit.Parents)
+            {
+                if (parent == (item.Incoming ? current : incoming))
+                    return item.Incoming ? TipRelation.FastForward : TipRelation.UpToDate;
+                if ((item.Incoming ? remote : local).Add(parent)) pending.Enqueue((parent, item.Incoming));
+            }
+        }
+        if (incomplete.HasValue) throw new ShallowHistoryException(incomplete.Value);
+        return TipRelation.Diverged;
+    }
+
     private Transition? PlanMerge(GitReference head, ObjectId target, GitIdentity actor, GitMergeMode mode,
         ReadOnlyMemory<byte>? message, CancellationToken token)
     {
         var current = head.Id!.Value;
-        if (IsAncestor(target, current, token)) return null;
+        var relation = CompareTips(current, target, token);
+        if (relation == TipRelation.UpToDate) return null;
         CheckSigning("merge", "verifysignatures");
-        if (mode != GitMergeMode.NoFastForward && IsAncestor(current, target, token))
+        if (mode != GitMergeMode.NoFastForward && relation == TipRelation.FastForward)
             return new(GitIntegrationStatus.FastForwarded, target, Snapshot(target, token));
         if (mode == GitMergeMode.FastForwardOnly) throw new InvalidOperationException("A fast-forward is impossible.");
         CheckSigning("commit");
-        var snapshot = CombineHeads(current, target, actor, token);
+        var snapshot = relation == TipRelation.FastForward
+            ? Snapshot(target, token) : CombineHeads(current, target, actor, token);
         var state = new IntegrationState(IntegrationKind.Merge, current, head.SymbolicTarget, current, target, []);
         var bytes = message?.ToArray() ?? HeaderEncoding.GetBytes($"Merge commit '{target}'\n");
         return CompleteOrStop(state, snapshot, actor, bytes, token);
@@ -192,11 +227,11 @@ public sealed partial class Repository
     {
         if (snapshot.Conflicts.Length != 0)
             return new(GitIntegrationStatus.Conflicts, state.Original, snapshot, state, message);
-        return FinishStep(state, actor, WriteTree(snapshot.Files, token), message, token);
+        return FinishStep(state, actor, WriteTree(snapshot.Files, token), message, token, snapshot);
     }
 
     private Transition FinishStep(IntegrationState state, GitIdentity actor, ObjectId tree, byte[] message,
-        CancellationToken token)
+        CancellationToken token, MergeSnapshot? prepared = null)
     {
         bool preserve = state.Kind is IntegrationKind.CherryPick or IntegrationKind.Rebase;
         var source = preserve ? ReadCommit(state.Source, token) : null;
@@ -205,14 +240,16 @@ public sealed partial class Repository
             ? state.Current : WriteCommit(tree, parents, source?.Author ?? actor, actor, message, source?.EncodingName, token);
         if (state.Kind == IntegrationKind.Rebase)
             return Replay(state.Original, state.Branch, state.Onto!.Value, next, state.Remaining, actor, token);
-        return new(GitIntegrationStatus.Committed, next, Snapshot(next, token));
+        return new(GitIntegrationStatus.Committed, next, prepared ?? Snapshot(next, token));
     }
 
     private Transition? PlanRebase(GitReference head, ObjectId onto, GitIdentity actor, CancellationToken token)
     {
         var original = head.Id!.Value;
-        if (IsAncestor(onto, original, token)) return null;
-        if (IsAncestor(original, onto, token)) return new(GitIntegrationStatus.FastForwarded, onto, Snapshot(onto, token));
+        var relation = CompareTips(original, onto, token);
+        if (relation == TipRelation.UpToDate) return null;
+        if (relation == TipRelation.FastForward)
+            return new(GitIntegrationStatus.FastForwarded, onto, Snapshot(onto, token));
         var todo = WalkRange(onto, original, order: GitHistoryOrder.Topological, cancellationToken: token)
             .Where(c => c.Parents.Count < 2).Select(c => c.Id).Reverse().ToArray();
         return Replay(original, head.SymbolicTarget, onto, onto, todo, actor, token);
