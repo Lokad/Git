@@ -53,18 +53,17 @@ public sealed partial class Repository
         var previous = _refs.ReadShallow(cancellationToken);
         var boundaries = source.FetchBoundaries(options, selection.Wants.Values, previous, cancellationToken);
 
-        byte[]? Fingerprint() => PollFingerprint(source, selection, local, boundaries, cancellationToken);
-        var proof = Fingerprint();
-        if (proof != null && proof.AsSpan().SequenceEqual(_verifiedPoll))
+        var proof = BeginFetchProof(source, selection, local, boundaries, cancellationToken);
+        if (proof != null && selection.Wants.Values.All(proof.Known.ContainsKey))
         {
             var updates = PlanFetch(source, selection, local, cancellationToken);
             afterPack?.Invoke();
             cancellationToken.ThrowIfCancellationRequested();
             return PublishFetch(transaction, selection, updates, options, committer, head,
-                previous, previous, 0, 0, cancellationToken);
+                previous, previous, 0, 0, cancellationToken, proof);
         }
         using var pack = new IncomingPack(this);
-        var kinds = CopyMissing(source, selection.Wants.Values, boundaries, pack, cancellationToken);
+        var kinds = CopyMissing(source, selection.Wants.Values, boundaries, pack, cancellationToken, proof?.Known, proof?.TipTrees);
         if (options.Tags == GitFetchTags.Auto && !options.ExactCommit.HasValue)
         {
             var tags = new List<ObjectId>();
@@ -82,9 +81,7 @@ public sealed partial class Repository
 
         var changes = PlanFetch(source, selection, local, cancellationToken);
         pack.Prepare(cancellationToken);
-        // Recheck the exact inputs after the walk before retaining its result.
-        if (proof != null && pack.Count == 0 && proof.AsSpan().SequenceEqual(Fingerprint()))
-            _verifiedPoll = proof;
+        proof?.Complete(this, source, pack, kinds, cancellationToken);
         pack.Publish(cancellationToken);
         afterPack?.Invoke();
         cancellationToken.ThrowIfCancellationRequested();
@@ -92,15 +89,15 @@ public sealed partial class Repository
         var next = previous.Where(id => !kinds.ContainsKey(id)).ToHashSet();
         next.UnionWith(boundaries.Where(kinds.ContainsKey));
         return PublishFetch(transaction, selection, changes, options, committer, head, previous, next,
-            pack.Count, pack.Bytes, cancellationToken);
+            pack.Count, pack.Bytes, cancellationToken, proof);
     }
 
     private Dictionary<ObjectId, GitObjectKind> CopyMissing(Repository source, IEnumerable<ObjectId> roots,
         IReadOnlySet<ObjectId> boundaries, IncomingPack pack, CancellationToken cancellationToken,
-        Dictionary<ObjectId, GitObjectKind>? visited = null)
+        Dictionary<ObjectId, GitObjectKind>? visited = null, Dictionary<ObjectId, ObjectId>? tipTrees = null)
     {
         using var cursor = new PackStore.Cursor(_packs);
-        return source.VisitObjects(roots, ObjectWalk.Reachable, Transfer, cancellationToken, boundaries, visited);
+        return source.VisitObjects(roots, ObjectWalk.Reachable, Transfer, cancellationToken, boundaries, visited, tipTrees: tipTrees);
 
         void Transfer(GitObject obj)
         {
@@ -111,15 +108,17 @@ public sealed partial class Repository
 
     private GitFetchResult PublishFetch(MetadataTransaction transaction, FetchSelection selection,
         List<GitReferenceUpdate> changes, GitFetchOptions options, GitIdentity? committer, ObjectId? head,
-        IReadOnlySet<ObjectId> previous, IReadOnlySet<ObjectId> next, int objects, long bytes, CancellationToken token)
+        IReadOnlySet<ObjectId> previous, IReadOnlySet<ObjectId> next, int objects, long bytes, CancellationToken token, FetchProof? proof)
     {
         if (!previous.SetEquals(next))
             StageBoundaries(transaction, Path.Combine(CommonDirectory, "shallow"), next, token);
         var primary = StageFetchHead(transaction, selection, options.WriteFetchHead, head, token);
-        _refs.StageUpdates(transaction, this, changes, committer, "fetch", token, ObjectWalk.Reachable, next);
+        _refs.StageUpdates(transaction, this, changes, committer, "fetch", token, ObjectWalk.Reachable, next, fetch: proof);
         if (UpdatesCheckedOutBranch(changes, token))
             throw new GitFetchRejectedException("Cannot fetch into a checked-out branch.");
+        if (changes.Count == 0 && proof?.Retain == true) proof.Confirm(this, token);
         transaction.Publish(token);
+        if (proof?.Retain == true) _verifiedPoll = proof;
         return new(changes.AsReadOnly(), primary, objects, bytes);
     }
 

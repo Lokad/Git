@@ -336,11 +336,12 @@ With `FullVerification`, updates check every reachable object under lock,
 including historical blobs, up to shallow boundaries. Clone, fetch and
 local push receivers always check connectivity before publishing refs.
 
-For unchanged fetches, reuse the same repository handle. It can reuse
-a connectivity check when the requested tips and the bytes of every
-pack and index still match, including the source for local fetches.
-This still reads the packed bytes. Loose objects, shallow history,
-exact-ID requests and full verification require a fresh walk.
+Reuse the repository handle for repeated fetches. In a fully packed
+repository, a fetch can stop at previously verified tips and their root
+trees. It still hashes every pack and index on disk, including the source
+for local fetches. New edges are checked before publication. Reopening,
+loose objects, shallow history, exact IDs, pending automatic tags and
+full verification require a fresh walk.
 
 `GitLockException` means a lock is busy. `GitReferenceConflictException`
 means a precondition failed. Cancellation stops at the first publication.

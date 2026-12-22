@@ -63,11 +63,11 @@ internal sealed class FetchSelection
                 if (name.StartsWith("refs/tags/", StringComparison.Ordinal)) AddTag(name, id);
     }
 
-    // A changed target, depth request or pending auto-tag requires a fresh
-    // walk. Deletion and FETCH_HEAD still go through normal publication.
+    // Changes in depth or pending auto-tags need a fresh walk.
+    // Pruning and FETCH_HEAD still go through normal publication.
     internal bool CanReuseConnectivity(Dictionary<string, GitReference> local) =>
         _options.Depth == null && _options.Deepen == null && !_options.Unshallow && _options.ExactCommit == null &&
-        Destinations.Count != 0 && Destinations.All(d => local.GetValueOrDefault(d.Key)?.Id == d.Value.Id) &&
+        Destinations.Count != 0 &&
         (_options.Tags != GitFetchTags.Auto || !_advertised.Keys.Any(name =>
             name.StartsWith("refs/tags/", StringComparison.Ordinal) && !local.ContainsKey(name)));
 

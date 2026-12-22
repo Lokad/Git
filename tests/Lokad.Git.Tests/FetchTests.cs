@@ -246,4 +246,86 @@ public sealed class FetchTests : IDisposable
         Assert.Throws<InvalidDataException>(() => Poll());
         Assert.Empty(Directory.GetFiles(Target, "*.lock", SearchOption.AllDirectories));
     }
+
+    private static ObjectId AdvancePackedBranch(ReaderFixture source, string tree)
+    {
+        byte[] commit = System.Text.Encoding.ASCII.GetBytes(
+            $"tree {tree}\nparent {source.TipId}\nauthor A <a@example.org> 1700000300 +0000\n" +
+            "committer A <a@example.org> 1700000300 +0000\n\nNext\n");
+        string id = source.WriteLoose("commit", commit);
+        string objects = Path.Combine(source.DirectoryPath, "objects");
+        PackFixture.Write(Path.Combine(objects, "pack"), false, [(id, "commit", commit)]);
+        File.Delete(Path.Combine(objects, id[..2], id[2..]));
+        Put(source, "heads/main", id);
+        return ObjectId.Parse(id);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AdvanceRequiresIntactHistoryAtPublication(bool remove)
+    {
+        using var source = new ReaderFixture(false, true);
+        var repo = Mirror(source);
+        var options = new GitFetchOptions { RefSpecs = ["+refs/heads/*:refs/heads/*"], Tags = GitFetchTags.None };
+        repo.Fetch("origin", Ada, options);
+        var previous = File.ReadAllBytes(At("FETCH_HEAD"));
+        string path = Assert.Single(Directory.GetFiles(At("objects/pack"), "*.pack"));
+        AdvancePackedBranch(source, source.TipTreeId);
+
+        void Fetch() => repo.FetchLocal(repo.FindRemote("origin")!, Ada, options, default, afterPack: () =>
+        {
+            if (remove)
+            {
+                File.Delete(Path.ChangeExtension(path, ".idx"));
+                File.Delete(path);
+                return;
+            }
+            var timestamp = File.GetLastWriteTimeUtc(path);
+            byte[] data = File.ReadAllBytes(path);
+            data[12] = 0;
+            File.WriteAllBytes(path, data);
+            File.SetLastWriteTimeUtc(path, timestamp);
+        });
+        if (remove) Assert.Throws<GitObjectNotFoundException>(Fetch);
+        else Assert.Throws<InvalidDataException>(Fetch);
+        Assert.Equal(ObjectId.Parse(source.TipId), repo.FindReference("refs/heads/main")!.Id);
+        Assert.Equal(previous, File.ReadAllBytes(At("FETCH_HEAD")));
+        Assert.Empty(Directory.GetFiles(Target, "*.lock", SearchOption.AllDirectories));
+    }
+
+    [Fact]
+    public void AdvanceSurvivesRepackAndCancellationBeforePublication()
+    {
+        using var source = new ReaderFixture(false, true);
+        var repo = Mirror(source);
+        var options = new GitFetchOptions { RefSpecs = ["+refs/heads/*:refs/heads/*"], Tags = GitFetchTags.None };
+        repo.Fetch("origin", Ada, options);
+        var tip = AdvancePackedBranch(source, source.TipTreeId);
+        using var cancel = new CancellationTokenSource();
+        var remote = repo.FindRemote("origin")!;
+        Assert.Throws<OperationCanceledException>(() =>
+            repo.FetchLocal(remote, Ada, options, cancel.Token, afterPack: cancel.Cancel));
+        Assert.Equal(ObjectId.Parse(source.TipId), repo.Resolve("main"));
+        Assert.Equal(ObjectId.Parse(source.TipId), repo.Resolve("FETCH_HEAD"));
+        var result = repo.FetchLocal(remote, Ada, options, default, afterPack: () => Repository.Open(Target).Repack());
+        Assert.Single(result.Updates);
+        Assert.Equal(tip, repo.Resolve("main"));
+        Assert.Empty(repo.Fetch("origin", Ada, options).Updates);
+        repo.Fetch("origin", Ada, new() { Depth = 1, Tags = GitFetchTags.None });
+        Assert.True(repo.IsShallow(tip));
+    }
+
+    [Fact]
+    public void NewCommitCannotUseVerifiedParentAsItsTree()
+    {
+        using var source = new ReaderFixture(false, true);
+        var repo = Mirror(source);
+        var options = new GitFetchOptions { RefSpecs = ["+refs/heads/*:refs/heads/*"], Tags = GitFetchTags.None };
+        repo.Fetch("origin", Ada, options);
+        var invalid = AdvancePackedBranch(source, source.TipId);
+        Assert.Throws<InvalidDataException>(() => repo.Fetch("origin", Ada, options));
+        Assert.Throws<GitObjectNotFoundException>(() => repo.ReadObject(invalid));
+        Assert.Equal(ObjectId.Parse(source.TipId), repo.Resolve("main"));
+    }
 }

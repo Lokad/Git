@@ -18,7 +18,7 @@ internal sealed partial class RefStore
     internal void StageUpdates(MetadataTransaction transaction, Repository repo, IReadOnlyList<GitReferenceUpdate> changes,
         GitIdentity? actor, string message, CancellationToken token, ObjectWalk walk = ObjectWalk.Targets,
         IReadOnlySet<ObjectId>? boundaries = null,
-        (string From, string To)? rename = null, bool allowRootRefs = false)
+        (string From, string To)? rename = null, bool allowRootRefs = false, Repository.FetchProof? fetch = null)
     {
         token.ThrowIfCancellationRequested();
         string? logSuffix = actor == null ? null : ReflogSuffix(actor, message);
@@ -90,7 +90,9 @@ internal sealed partial class RefStore
 
         if (_layout.FullVerification) walk = ObjectWalk.Reachable;
         if (walk == ObjectWalk.Reachable) boundaries ??= ReadShallow(token);
-        var targets = repo.VisitObjects(roots, walk, null, token, boundaries);
+        var targets = fetch?.Confirm(repo, token);
+        if (targets == null || !roots.All(targets.ContainsKey))
+            targets = repo.VisitObjects(roots, walk, null, token, boundaries);
         if (logs.Count == 0) return;
         foreach (var (name, value) in logs)
         {

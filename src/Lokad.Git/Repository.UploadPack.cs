@@ -44,14 +44,13 @@ public sealed partial class Repository
         transaction.Reserve(Path.Combine(CommonDirectory, "shallow"));
         var previous = _refs.ReadShallow(token);
         var next = new HashSet<ObjectId>(previous);
-        byte[]? Fingerprint() => PollFingerprint(null, selection, local, previous, token);
-        var proof = Fingerprint();
-        if (proof != null && proof.AsSpan().SequenceEqual(_verifiedPoll))
+        var proof = BeginFetchProof(null, selection, local, previous, token);
+        if (proof != null && selection.Wants.Values.All(proof.Known.ContainsKey))
         {
             await connection.CompleteAsync(token).ConfigureAwait(false);
             var updates = PlanFetch(this, selection, local, token);
             return PublishFetch(transaction, selection, updates, options, committer, refs.Head,
-                previous, previous, 0, 0, token);
+                previous, previous, 0, 0, token, proof);
         }
         using var pack = new IncomingPack(this);
         long bytes = 0;
@@ -61,7 +60,7 @@ public sealed partial class Repository
         bool requestAll = options.ExactCommit.HasValue || options.Depth.HasValue ||
             options.Deepen.HasValue || options.Unshallow ||
             options.Tags == GitFetchTags.Auto && refs.Peeled.Keys.Any(name => !local.ContainsKey(name));
-        var requested = requestAll ? wants : wants.Where(id => !Present(id)).ToArray();
+        var requested = requestAll ? wants : wants.Where(id => proof?.Known.ContainsKey(id) != true && !Present(id)).ToArray();
         if (requested.Length > 0)
         {
             using var stream = Scratch.CreateFile();
@@ -83,7 +82,8 @@ public sealed partial class Repository
 
         // A valid wire checksum alone says nothing about reachability.
         // Traverse with the quarantined pack overlaid on current storage.
-        var kinds = VisitObjects(wants, ObjectWalk.Reachable, null, token, next, quarantine: pack.VerifiedStore);
+        if (next.Count != 0) proof = null;
+        var kinds = VisitObjects(wants, ObjectWalk.Reachable, null, token, next, proof?.Known, pack.VerifiedStore, proof?.TipTrees);
         if (options.ExactCommit is { } exact && kinds[exact] != GitObjectKind.Commit)
             throw new GitFetchRejectedException("The requested object is not a commit.");
         foreach (var boundary in next)
@@ -106,13 +106,11 @@ public sealed partial class Repository
             }
             VisitObjects(tags, ObjectWalk.Reachable, null, token, next, kinds, pack.VerifiedStore);
         }
-        // Recheck the exact inputs after the walk before retaining its result.
-        if (proof != null && pack.Count == 0 && proof.AsSpan().SequenceEqual(Fingerprint()))
-            _verifiedPoll = proof;
+        proof?.Complete(this, null, pack, kinds, token);
         pack.Publish(token);
         var changes = PlanFetch(this, selection, local, token);
         return PublishFetch(transaction, selection, changes, options, committer, options.ExactCommit ?? refs.Head,
-            previous, next, pack.Count, bytes, token);
+            previous, next, pack.Count, bytes, token, proof);
 
         bool Present(ObjectId id, GitObjectKind? kind = null)
         {
