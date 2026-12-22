@@ -26,7 +26,7 @@ public sealed class TransferTests
             string url = ssh ? SshUrl : HttpsUrl;
             var script = new Script(source);
             var session = new Session(new ShortStream(script.All));
-            using var handler = new SmartHttp(script, false, false);
+            using var handler = new SmartHttp(script, false);
             var options = ssh ? new GitTransferOptions { SshTransport = new Provider(session) }
                 : new GitTransferOptions { HttpHandler = handler };
             if (ssh) await Assert.ThrowsAsync<NotSupportedException>(() => Repository.CloneAsync(url, path));
@@ -178,7 +178,8 @@ public sealed class TransferTests
         var repo = Repository.Open(target.DirectoryPath);
         repo.AddRemote("origin", HttpsUrl);
         var secrets = new Credentials();
-        using var handler = new SmartHttp(new Script(source), challenge, reject);
+        using var handler = new SmartHttp(new Script(source), challenge,
+            reject ? () => new HttpResponseMessage(HttpStatusCode.Unauthorized) : null);
         var options = new GitTransferOptions { Credentials = secrets, HttpHandler = handler };
         if (reject)
         {
@@ -193,6 +194,45 @@ public sealed class TransferTests
         Assert.Equal(challenge ? 1 : 0, secrets.Gets);
         Assert.Equal(challenge && !reject ? 1 : 0, secrets.Stores);
         Assert.Equal(reject ? 1 : 0, secrets.Erases);
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.Forbidden)]
+    [InlineData(HttpStatusCode.Redirect)]
+    [InlineData(null)]
+    public async Task DeniedAccessOrTransportLossPreservesCredentials(HttpStatusCode? status)
+    {
+        using var source = new ReaderFixture(false, true);
+        using var target = new ReaderFixture(false, false, empty: true);
+        var repo = Repository.Open(target.DirectoryPath);
+        repo.AddRemote("origin", HttpsUrl);
+        var secrets = new Credentials();
+        using var handler = new SmartHttp(new Script(source), true, () =>
+            status.HasValue ? new HttpResponseMessage(status.Value) : throw new HttpRequestException());
+        var error = await Assert.ThrowsAsync<HttpRequestException>(() => repo.FetchAsync("origin", Ada,
+            transfer: new() { Credentials = secrets, HttpHandler = handler }));
+        Assert.Equal(status, error.StatusCode);
+        Assert.Equal((1, 0, 0), (secrets.Gets, secrets.Stores, secrets.Erases));
+        Assert.Empty(repo.EnumerateReferences());
+    }
+
+    [Fact]
+    public async Task CancellationDuringBasicRetryPreservesCredentials()
+    {
+        using var source = new ReaderFixture(false, true);
+        using var target = new ReaderFixture(false, false, empty: true);
+        var repo = Repository.Open(target.DirectoryPath);
+        repo.AddRemote("origin", HttpsUrl);
+        using var cancel = new CancellationTokenSource();
+        var secrets = new Credentials();
+        using var handler = new SmartHttp(new Script(source), true, () =>
+        {
+            cancel.Cancel();
+            return new HttpResponseMessage(HttpStatusCode.Unauthorized);
+        });
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => repo.FetchAsync("origin", Ada,
+            transfer: new() { Credentials = secrets, HttpHandler = handler }, cancellationToken: cancel.Token));
+        Assert.Equal((1, 0, 0), (secrets.Gets, secrets.Stores, secrets.Erases));
     }
 
     private static byte[] Advertisement(bool atomic)
@@ -343,7 +383,7 @@ public sealed class TransferTests
         }
     }
 
-    private sealed class SmartHttp(Script script, bool challenge, bool reject) : HttpMessageHandler
+    private sealed class SmartHttp(Script script, bool challenge, Func<HttpResponseMessage>? retry = null) : HttpMessageHandler
     {
         private int _step;
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage message, CancellationToken token)
@@ -351,7 +391,7 @@ public sealed class TransferTests
             bool get = message.Method == HttpMethod.Get;
             Assert.Equal(HttpsUrl + (get ? "/info/refs?service=git-upload-pack" : "/git-upload-pack"), message.RequestUri?.AbsoluteUri);
             Assert.Equal("version=2", Assert.Single(message.Headers.GetValues("Git-Protocol")));
-            if (challenge && (message.Headers.Authorization == null || reject))
+            if (challenge && message.Headers.Authorization == null)
             {
                 var response = new HttpResponseMessage(HttpStatusCode.Unauthorized);
                 response.Headers.WwwAuthenticate.Add(new AuthenticationHeaderValue("Basic"));
@@ -359,6 +399,7 @@ public sealed class TransferTests
             }
             if (challenge) Assert.Equal("Basic", message.Headers.Authorization?.Scheme);
             else Assert.Null(message.Headers.Authorization);
+            if (retry != null) return Task.FromResult(retry());
             var result = new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(script.Replies[_step++]) };
             result.Content.Headers.ContentType = new MediaTypeHeaderValue("application/x-git-upload-pack-" + (get ? "advertisement" : "result"));
             return Task.FromResult(result);

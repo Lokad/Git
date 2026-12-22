@@ -60,11 +60,12 @@ internal sealed class HttpsConnection : IGitConnection
                 message.Headers.Authorization = new AuthenticationHeaderValue("Basic", basic);
             }
             _response = await _client.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false);
-            if (_response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
+            if (_response.StatusCode == HttpStatusCode.Unauthorized)
             {
+                token.ThrowIfCancellationRequested();
                 if (_credential != null)
                     await _credentials!.EraseAsync(_repository, _credential, token).ConfigureAwait(false);
-                else if (_credentials != null && _response.StatusCode == HttpStatusCode.Unauthorized &&
+                else if (_credentials != null &&
                     _response.Headers.WwwAuthenticate.Any(h => h.Scheme.Equals("Basic", StringComparison.OrdinalIgnoreCase)))
                 {
                     _credential = await _credentials.GetAsync(_repository, token).ConfigureAwait(false);

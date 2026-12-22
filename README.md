@@ -215,8 +215,12 @@ destinations. To isolate one namespace, use `["+refs/heads/*:refs/builds/*"]`,
 Network clones and fetches require Git protocol v2.
 
 - HTTPS uses platform trust, disables redirects and accepts an
-  `IGitCredentialProvider` for Basic authentication. Keep credentials
-  out of URLs. The library runs no credential helpers.
+  `IGitCredentialProvider` for Basic authentication. Scope credentials
+  to the effective repository URI and account. Use an injected secret or
+  an OS credential store. The provider receives one lookup after a Basic
+  challenge, a store on success and an erase only on a rejected retry
+  (401). A 403 leaves credentials intact. Keep secrets out of URLs and
+  logs. The library runs no credential helpers.
 - Set `SshTransport` to an application-owned `IGitSshTransport`. The provider
   verifies the host, authenticates and opens the requested service.
   Lokad.Git owns each session and checks its exit status. See the

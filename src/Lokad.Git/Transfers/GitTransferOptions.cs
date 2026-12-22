@@ -38,6 +38,6 @@ public interface IGitCredentialProvider
     ValueTask<GitCredential?> GetAsync(Uri repository, CancellationToken cancellationToken);
     /// <summary>Record credentials accepted by the service.</summary>
     ValueTask StoreAsync(Uri repository, GitCredential credential, CancellationToken cancellationToken);
-    /// <summary>Forget credentials rejected by the service.</summary>
+    /// <summary>Forget supplied credentials rejected with HTTP 401. A 403 does not erase them.</summary>
     ValueTask EraseAsync(Uri repository, GitCredential credential, CancellationToken cancellationToken);
 }
