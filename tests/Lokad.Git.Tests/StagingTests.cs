@@ -10,6 +10,45 @@ public sealed class StagingTests : IDisposable
     private void Put(string name, string text) => File.WriteAllText(At(name), text);
     public void Dispose() => _root.DeleteFixture();
 
+    [Theory]
+    [InlineData(".gitignore")]
+    [InlineData(".gitattributes")]
+    public void InvalidRulesIdentifyTheFile(string file)
+    {
+        var repo = Repository.Init(Root);
+        Put("x", "text");
+        File.WriteAllBytes(At(file), [255]);
+        var error = Assert.Throws<InvalidDataException>(() => repo.Stage(new("x")));
+        Assert.Contains(file, error.Message);
+        Assert.IsType<System.Text.DecoderFallbackException>(error.InnerException);
+        Assert.Empty(repo.ReadIndex());
+    }
+
+    [Fact]
+    public void InvalidLinkTargetIdentifiesTheLink()
+    {
+        using var target = new MemoryStream([255]);
+        var error = Assert.Throws<NotSupportedException>(() => WorktreePaths.LinkTarget(target, "sub/link"));
+        Assert.Contains("sub/link", error.Message);
+        Assert.IsType<System.Text.DecoderFallbackException>(error.InnerException);
+    }
+
+    [Fact]
+    public void ExactStagingFallsBackToIndexedAttributesOnlyForAncestors()
+    {
+        var repo = Repository.Init(Root);
+        Directory.CreateDirectory(At("other"));
+        Put("other/.gitattributes", "* text");
+        Put(".gitattributes", "*.txt text");
+        repo.StageAll();
+        File.Delete(At(".gitattributes"));
+        File.WriteAllBytes(At("other/.gitattributes"), [255]);
+        Put("x.txt", "a\r\n");
+        repo.Stage(new("x.txt"));
+        var entry = repo.ReadIndex().Single(e => e.Path.ToString() == "x.txt");
+        Assert.Equal(repo.WriteObject(GitObjectKind.Blob, "a\n"u8), entry.File.Id);
+    }
+
     [Fact]
     public void ExactStagingOnlyReadsIgnoreRulesOnTheSelectedPath()
     {

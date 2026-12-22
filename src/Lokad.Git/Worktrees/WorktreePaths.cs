@@ -111,6 +111,12 @@ internal sealed class WorktreePaths
         return entries;
     }
 
+    internal static string DecodeRules(ReadOnlySpan<byte> bytes, string file)
+    {
+        try { return Utf8.GetString(bytes).TrimStart('\ufeff'); }
+        catch (DecoderFallbackException e) { throw new InvalidDataException($"Invalid UTF-8 in '{file}'.", e); }
+    }
+
     internal static string Name(GitPath raw)
     {
         if (raw.Bytes.Length is 0 or > 32767) throw new InvalidDataException("Unsupported checkout path length.");
@@ -139,7 +145,12 @@ internal sealed class WorktreePaths
         if (stream.Length is 0 or > 4096) throw new InvalidDataException("Invalid symbolic link length.");
         byte[] bytes = new byte[stream.Length];
         stream.ReadExactly(bytes);
-        string target = Utf8.GetString(bytes);
+        string target;
+        try { target = Utf8.GetString(bytes); }
+        catch (DecoderFallbackException e)
+        {
+            throw new NotSupportedException($"Symbolic link target for '{name}' requires UTF-8.", e);
+        }
         int depth = name.Count(c => c == '/');
         bool descending = false;
         foreach (var part in target.Split('/'))

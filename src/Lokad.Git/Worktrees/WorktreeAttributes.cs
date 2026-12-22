@@ -7,13 +7,12 @@ namespace Lokad.Git;
 internal sealed class WorktreeAttributes
 {
     private sealed record Rule(WorktreePattern Pattern, string[] Attributes);
-    private readonly Dictionary<string, List<Rule>> _rules;
+    private readonly Dictionary<string, List<Rule>?> _rules;
     private readonly List<Rule> _info = [];
     private readonly bool _auto;
     private readonly bool _crlf;
     private readonly bool _ignoreCase;
-    private readonly (WorktreePaths Paths, Dictionary<string, GitTreeEntry> Index)? _working;
-    private readonly HashSet<string> _loaded;
+    private readonly (Repository Repo, WorktreePaths Paths, Dictionary<string, GitTreeEntry> Index)? _working;
     private int _budget = 4 << 20;
 
     internal WorktreeAttributes(Repository repo, WorktreePaths paths, Dictionary<string, GitTreeEntry> entries,
@@ -21,8 +20,7 @@ internal sealed class WorktreeAttributes
     {
         _ignoreCase = paths.IgnoreCase;
         _rules = new(paths.Comparer);
-        _working = preferWorking ? (paths, entries) : null;
-        _loaded = new(paths.Comparer);
+        _working = preferWorking ? (repo, paths, entries) : null;
         GitConfigEntry? Core(string key) =>
             repo.Configuration.LastOrDefault(e => e.Section == "core" && e.Subsection == null && e.Name == key);
         if (Core("attributesfile") != null) throw new NotSupportedException("External attributes are unsupported.");
@@ -38,48 +36,55 @@ internal sealed class WorktreeAttributes
             "native" or null => OperatingSystem.IsWindows(),
             _ => throw new InvalidDataException("Invalid core.eol.")
         };
+        var file = Path.Combine(repo.CommonDirectory, "info", "attributes");
+        if (File.Exists(file))
+        {
+            if (new FileInfo(file).LinkTarget != null) throw new NotSupportedException("Linked attributes are unsupported.");
+            using var stream = File.OpenRead(file);
+            _info = Load(stream, file, token);
+        }
+        // Staging and status read working rules on demand, with an index fallback.
+        if (preferWorking) return;
         foreach (var (name, entry) in entries)
         {
             token.ThrowIfCancellationRequested();
             int slash = name.LastIndexOf('/');
             if (!paths.Comparer.Equals(name[(slash + 1)..], ".gitattributes") || entry.Mode == GitFileMode.GitLink)
                 continue;
-            if (LoadWorking(name[..(slash + 1)], token)) continue;
             using var blob = repo.OpenBlob(entry.Id, token);
-            var rules = new List<Rule>();
-            Load(blob, rules, token);
-            _rules.Add(name[..(slash + 1)], rules);
-        }
-        var file = Path.Combine(repo.CommonDirectory, "info", "attributes");
-        if (File.Exists(file))
-        {
-            if (new FileInfo(file).LinkTarget != null) throw new NotSupportedException("Linked attributes are unsupported.");
-            using var stream = File.OpenRead(file);
-            Load(stream, _info, token);
+            _rules.Add(name[..(slash + 1)], Load(blob, name, token));
         }
     }
 
-    private bool LoadWorking(string prefix, CancellationToken token)
+    private List<Rule>? RulesFor(string prefix, CancellationToken token)
     {
-        if (_working is not { } working || !_loaded.Add(prefix)) return false;
+        if (_rules.TryGetValue(prefix, out var rules)) return rules;
+        if (_working is not { } working) return null;
         string name = prefix + ".gitattributes";
         var kind = working.Paths.Inspect(name, working.Index);
         if (kind == DiskKind.Link) throw new NotSupportedException("Linked attributes are unsupported.");
-        if (kind != DiskKind.File) return false;
-        using var stream = File.OpenRead(working.Paths.Full(name));
-        var rules = new List<Rule>();
-        Load(stream, rules, token);
+        if (kind == DiskKind.File)
+        {
+            using var stream = File.OpenRead(working.Paths.Full(name));
+            rules = Load(stream, name, token);
+        }
+        else if (working.Index.TryGetValue(name, out var entry) && entry.Mode != GitFileMode.GitLink)
+        {
+            using var blob = working.Repo.OpenBlob(entry.Id, token);
+            rules = Load(blob, name, token);
+        }
         _rules.Add(prefix, rules);
-        return true;
+        return rules;
     }
 
-    private void Load(Stream stream, List<Rule> rules, CancellationToken token)
+    private List<Rule> Load(Stream stream, string file, CancellationToken token)
     {
+        var rules = new List<Rule>();
         if (stream.Length > _budget) throw new NotSupportedException("Attributes exceed 4 MiB.");
         var data = new byte[stream.Length];
         _budget -= data.Length;
         stream.ReadExactly(data);
-        using var lines = new StringReader(WorktreePaths.Utf8.GetString(data).TrimStart('\ufeff'));
+        using var lines = new StringReader(WorktreePaths.DecodeRules(data, file));
         while (lines.ReadLine() is { } line)
         {
             token.ThrowIfCancellationRequested();
@@ -91,6 +96,7 @@ internal sealed class WorktreeAttributes
             if (fields.Length > 1)
                 rules.Add(new(new WorktreePattern(fields[0], _ignoreCase), fields[1..]));
         }
+        return rules;
     }
 
     internal TextConversion For(string name, CancellationToken token)
@@ -99,8 +105,7 @@ internal sealed class WorktreeAttributes
         bool filter = false, encoding = false, ident = false;
         for (int start = 0; start < name.Length;)
         {
-            LoadWorking(name[..start], token);
-            if (_rules.TryGetValue(name[..start], out var local)) Apply(local, name[start..]);
+            if (RulesFor(name[..start], token) is { } local) Apply(local, name[start..]);
             int slash = name.IndexOf('/', start);
             if (slash < 0) break;
             start = slash + 1;

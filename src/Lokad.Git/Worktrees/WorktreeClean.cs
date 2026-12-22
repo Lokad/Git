@@ -97,7 +97,7 @@ internal sealed class WorktreeClean(Repository repo, WorktreePaths paths,
         byte[] bytes = new byte[stream.Length];
         _budget -= bytes.Length;
         stream.ReadExactly(bytes);
-        using var reader = new StringReader(WorktreePaths.Utf8.GetString(bytes).TrimStart('\ufeff'));
+        using var reader = new StringReader(WorktreePaths.DecodeRules(bytes, file));
         while (reader.ReadLine() is { } line)
         {
             token.ThrowIfCancellationRequested();
