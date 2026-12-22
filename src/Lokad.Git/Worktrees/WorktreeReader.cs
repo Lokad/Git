@@ -24,6 +24,9 @@ internal sealed class WorktreeReader(Repository repo, WorktreePaths paths,
         Func<Stream, byte[]>? inspect = null)
     {
         token.ThrowIfCancellationRequested();
+        if (previous is { } tracked && stats != null && stats.TryGetValue(tracked, out var cached) &&
+            paths.MatchesIndex(name, tracked, cached, index))
+            return tracked;
         var kind = paths.Inspect(name, !write && previous.HasValue ? index : null);
         if (kind == DiskKind.Missing) return null;
         if (kind == DiskKind.Directory)
@@ -52,10 +55,6 @@ internal sealed class WorktreeReader(Repository repo, WorktreePaths paths,
             ? File.GetUnixFileMode(path).HasFlag(UnixFileMode.UserExecute)
             : previous?.Mode == GitFileMode.Executable)
             mode = GitFileMode.Executable;
-
-        if (previous is { } tracked && mode == tracked.Mode && stats != null &&
-            stats.TryGetValue(tracked, out var cached) && cached == IndexStat.FromFile(path))
-            return tracked;
 
         // All reads below supply their own buffer. A per-file FileStream
         // buffer dominates allocation for repositories full of small files.

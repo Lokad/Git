@@ -54,17 +54,39 @@ internal sealed class WorktreePaths
         Kind(directory + "/HEAD") == DiskKind.File && Kind(directory + "/objects") == DiskKind.Directory &&
         Kind(directory + "/refs") == DiskKind.Directory && readIndex?.ContainsKey(directory + "/HEAD") != true;
 
+    // Only reuse a checked parent for consecutive metadata probes. Content
+    // reads and mutations still inspect the entire path independently.
+    private string? _checkedParent;
+    internal bool MatchesIndex(string name, GitTreeEntry entry, IndexStat cached,
+        Dictionary<string, GitTreeEntry>? readIndex = null)
+    {
+        int slash = name.LastIndexOf('/');
+        if (slash >= 0 && !name.AsSpan(0, slash).SequenceEqual(_checkedParent))
+        {
+            if (!ParentsPresent(name, readIndex)) return false;
+            _checkedParent = name[..slash];
+        }
+        var file = new FileInfo(Full(name));
+        return file.Exists && (file.Attributes & FileAttributes.ReparsePoint) == 0 &&
+            file.Length == cached.Size && file.LastWriteTimeUtc == cached.Modified &&
+            (!FileMode || OperatingSystem.IsWindows() ||
+                file.UnixFileMode.HasFlag(UnixFileMode.UserExecute) == (entry.Mode == GitFileMode.Executable));
+    }
+
     // A symlink or file replacing a directory hides the old indexed
     // children. Never follow it to discover what replaced them.
-    internal DiskKind Inspect(string name, Dictionary<string, GitTreeEntry>? readIndex = null)
+    internal DiskKind Inspect(string name, Dictionary<string, GitTreeEntry>? readIndex = null) =>
+        ParentsPresent(name, readIndex) ? Kind(name) : DiskKind.Missing;
+
+    private bool ParentsPresent(string name, Dictionary<string, GitTreeEntry>? readIndex)
     {
         for (int end = name.IndexOf('/'); end > 0; end = name.IndexOf('/', end + 1))
         {
             string parent = name[..end];
-            if (Kind(parent) != DiskKind.Directory) return DiskKind.Missing;
+            if (Kind(parent) != DiskKind.Directory) return false;
             if (Nested(parent, readIndex)) throw new GitWorktreeConflictException(parent);
         }
-        return Kind(name);
+        return true;
     }
 
     internal void CheckParents(string name)

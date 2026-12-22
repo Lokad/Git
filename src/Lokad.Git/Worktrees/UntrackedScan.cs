@@ -53,13 +53,13 @@ internal sealed class UntrackedScan(Repository repo, WorktreePaths paths,
             }
             WorktreePaths.ValidateComponent(component, OperatingSystem.IsWindows());
             string name = prefix + component;
-            var kind = paths.Kind(name);
             if (tracked.TryGetValue(name, out var file) &&
-                (!scanReplacements || kind != DiskKind.Directory || file.Mode == GitFileMode.GitLink))
+                (!scanReplacements || file.Mode == GitFileMode.GitLink || paths.Kind(name) != DiskKind.Directory))
             {
                 empty = false;
                 continue;
             }
+            var kind = paths.Kind(name);
             if (kind == DiskKind.Missing) throw new IOException("An untracked path disappeared during the scan.");
             bool directory = kind == DiskKind.Directory;
             bool ignored = excluded || !options.IncludeIgnored && Ignored(name, directory, token);

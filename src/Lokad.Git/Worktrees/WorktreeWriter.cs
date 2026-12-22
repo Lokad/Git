@@ -66,7 +66,6 @@ internal sealed class WorktreeWriter(Repository repo, WorktreePaths paths, Workt
             File.GetUnixFileMode(path).HasFlag(UnixFileMode.UserExecute) != (entry.Mode == GitFileMode.Executable))
             return false;
         var current = stats == null || entry.Mode == GitFileMode.SymbolicLink ? default : IndexStat.FromFile(path);
-        if (current != default && stats!.GetValueOrDefault(entry) == current) return true;
         using var blob = repo.ReadBlob(entry.Id, token, cursor);
         using var disk = File.OpenRead(path);
         using var compare = new Comparison(disk);

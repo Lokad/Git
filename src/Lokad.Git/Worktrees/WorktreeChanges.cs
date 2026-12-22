@@ -29,7 +29,13 @@ internal sealed class WorktreeChanges(Repository repo, WorktreePaths paths, Canc
         var next = paths.Validate(repo.EnumerateFiles(target, token), token);
         if (!hard)
         {
-            var head = paths.Validate(current.HasValue ? repo.EnumerateFiles(current.Value, token) : [], token);
+            var head = current.HasValue ? repo.EnumerateFiles(current.Value, token).ToArray() : [];
+            if (!staged.Values.SequenceEqual(head))
+                CarryStaged(paths.Validate(head, token));
+        }
+
+        void CarryStaged(Dictionary<string, GitTreeEntry> head)
+        {
             // Carry staged changes only when the two commits agree at this
             // path, or the index already contains the incoming version.
             foreach (string name in staged.Keys.Union(head.Keys, paths.Comparer))
@@ -70,6 +76,12 @@ internal sealed class WorktreeChanges(Repository repo, WorktreePaths paths, Canc
             if (only != null && !paths.Comparer.Equals(only, name)) continue;
             var incoming = next.GetValueOrDefault(name);
             if (!hard && incoming == entry) continue;
+            if (hard && entry == incoming && stats != null && stats.TryGetValue(entry, out var cached) &&
+                paths.MatchesIndex(name, entry, cached))
+            {
+                keep.Add(name);
+                continue;
+            }
             var kind = Inspect(name);
             if (kind == DiskKind.Missing) continue;
             if (kind == DiskKind.Directory)
