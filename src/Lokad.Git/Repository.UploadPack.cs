@@ -110,7 +110,7 @@ public sealed partial class Repository
                     (kinds[id] != GitObjectKind.Tag || PeelWithInfo(id, null, token, stored, incoming).Id != expected))
                     throw new InvalidDataException("Tag disagrees with its advertised peeled target.");
         }
-        proof?.Complete(this, null, pack, selection, token);
+        proof?.Complete(null, pack, selection, token);
         pack.Publish(token);
         var changes = PlanFetch(this, selection, local, token);
         return PublishFetch(transaction, selection, changes, options, committer, options.ExactCommit ?? refs.Head,

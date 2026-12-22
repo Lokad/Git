@@ -91,7 +91,7 @@ internal sealed class FetchSelection
 
     internal bool CanReuseConnectivity =>
         _options.Depth == null && _options.Deepen == null && !_options.Unshallow && _options.ExactCommit == null &&
-        Destinations.Count != 0;
+        Wants.Count != 0;
 
     internal bool Excluded(string name) => _specs.Any(s => s.Negative && s.Matches(name));
 

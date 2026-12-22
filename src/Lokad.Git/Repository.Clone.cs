@@ -83,10 +83,17 @@ public sealed partial class Repository
 
         if (input.Branch == null)
             changes.Add(new("HEAD", clone.FindReference("HEAD", cancellationToken)!.Value, new(selected!.Value)));
-        clone._refs.Update(clone, changes, null, "", cancellationToken,
-            walk: ObjectWalk.Reachable);
+        using (var transaction = new MetadataTransaction())
+        {
+            clone._refs.StageUpdates(transaction, clone, changes, null, "", cancellationToken,
+                ObjectWalk.Reachable, fetch: clone._verifiedPoll);
+            transaction.Publish(cancellationToken);
+        }
         if (!bare && selected is { } tip) WorktreeWriter.Populate(clone, tip, cancellationToken);
-        return stage.Publish(cancellationToken);
+        var published = stage.Publish(cancellationToken);
+        // The next fetch hashes the final pack files before trusting the proof.
+        if (clone._verifiedPoll is { Retain: true } proof) published._verifiedPoll = proof;
+        return published;
     }
 
     private static (Repository Repository, string Url) OpenLocal(string source, string? relativeTo = null)
@@ -169,12 +176,15 @@ public sealed partial class Repository
         internal void CopyObjects(Repository repository, Repository destination, CancellationToken token)
         {
             var shallow = repository._refs.ReadShallow(token);
-            IEnumerable<ObjectId> roots = Refs.Values;
-            if (Tip is { } id) roots = roots.Append(id);
+            var selection = new FetchSelection(Refs, Tip, new() { Tags = GitFetchTags.None });
+            var proof = destination.BeginFetchProof(repository, selection, shallow, token);
             using var pack = new IncomingPack(destination);
-            var visited = repository.VisitObjects(roots, ObjectWalk.Reachable, obj => pack.Add(obj, token), token, shallow);
+            var visited = repository.VisitObjects(selection.Wants.Values, ObjectWalk.Reachable, obj => pack.Add(obj, token),
+                token, shallow, proof?.Known, proof: proof);
             pack.Prepare(token);
+            proof?.Complete(repository, pack, selection, token);
             pack.Publish(token);
+            destination._verifiedPoll = proof;
             var boundaries = shallow.Where(visited.ContainsKey).ToArray();
             if (boundaries.Length == 0) return;
             using var file = new GitLockFile(Path.Combine(destination.CommonDirectory, "shallow"));

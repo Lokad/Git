@@ -70,7 +70,7 @@ public sealed partial class Repository
 
         var changes = PlanFetch(source, selection, local, cancellationToken);
         pack.Prepare(cancellationToken);
-        proof?.Complete(this, source, pack, selection, cancellationToken);
+        proof?.Complete(source, pack, selection, cancellationToken);
         pack.Publish(cancellationToken);
         afterPack?.Invoke();
         cancellationToken.ThrowIfCancellationRequested();

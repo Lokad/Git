@@ -76,16 +76,13 @@ public sealed partial class Repository
             if (_subtrees.Count < SubtreeLimit) _subtrees.Add(id);
         }
 
-        internal void Complete(Repository repo, Repository? source, IncomingPack pack,
+        internal void Complete(Repository? source, IncomingPack pack,
             FetchSelection selection, CancellationToken token)
         {
             // Bind the new proof to the verified quarantine bytes, before
             // moving them into storage. The receiver is rechecked under lock.
             if (pack.PreparedBase is { } path)
-            {
-                string index = Path.Combine(repo.CommonDirectory, "objects", "pack", Path.GetFileName(path) + ".idx");
-                _receiver[index] = Digest(path + ".idx", token);
-            }
+                _receiver[Path.GetFileName(path) + ".idx"] = Digest(path + ".idx", token);
             if (_previousSubtrees != null)
             {
                 foreach (var id in _previousSubtrees)
@@ -120,8 +117,9 @@ public sealed partial class Repository
             // every entry of an addition, including copies of known objects.
             try
             {
-                foreach (var path in actual.Keys)
-                    if (!expected.ContainsKey(path)) source._packs.VerifyPack(path, token);
+                foreach (var file in actual.Keys)
+                    if (!expected.ContainsKey(file))
+                        source._packs.VerifyPack(Path.Combine(source.CommonDirectory, "objects", "pack", file), token);
                 return true;
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException)
@@ -143,7 +141,7 @@ public sealed partial class Repository
                     token.ThrowIfCancellationRequested();
                     if (new FileInfo(index).LinkTarget != null ||
                         new FileInfo(Path.ChangeExtension(index, ".pack")).LinkTarget != null) return null;
-                    packs.Add(index, Digest(index, token));
+                    packs.Add(Path.GetFileName(index), Digest(index, token));
                 }
                 return packs;
             }
