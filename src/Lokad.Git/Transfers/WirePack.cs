@@ -7,23 +7,28 @@ namespace Lokad.Git;
 // A wire pack has no index. Validate its trailer before inflation, then
 // resolve delta dependencies by offset or ID. Keep payloads and programs
 // in a single scratch file. Only independently verified objects are exported.
-internal sealed class WirePack(Repository repo, IncomingPack output, FileStream scratch, long budget,
-    CancellationToken token)
+internal sealed class WirePack(Repository repo, IncomingPack output, CancellationToken token,
+    long budget = 16L << 30) : IDisposable
 {
+    private readonly FileStream _scratch = Scratch.CreateFile();
     private readonly record struct Payload(long Start, long Length, GitObjectKind Kind, int Depth);
     private readonly record struct Delta(long Offset, Payload Program);
     private readonly Dictionary<ObjectId, List<Delta>> _byId = new(ObjectId.DigestComparer.Instance);
     private readonly Dictionary<long, List<Delta>> _byOffset = [];
     private readonly Queue<(long Offset, ObjectId Id, Payload Data)> _ready = [];
-    private readonly HashSet<ObjectId> _emitted = new(ObjectId.DigestComparer.Instance);
+    private readonly Dictionary<ObjectId, (long Offset, Payload Data)> _emitted = new(ObjectId.DigestComparer.Instance);
 
-    internal static void Ingest(Repository repository, Stream input, IncomingPack destination,
-        CancellationToken cancellationToken, long maxExpandedBytes = 16L << 30)
+    public void Dispose() => _scratch.Dispose();
+
+    // The bytes in each slice were hashed as they were expanded. Keep them
+    // private to the connectivity walk and avoid expanding entire chains again.
+    internal GitObject? Find(ObjectId id) => _emitted.TryGetValue(id, out var item)
+        ? new GitObject(id, item.Data.Kind, Open(item.Data)) : null;
+
+    internal void Ingest(Stream input)
     {
-        cancellationToken.ThrowIfCancellationRequested();
-        using var scratch = Scratch.CreateFile();
-        var wire = new WirePack(repository, destination, scratch, maxExpandedBytes, cancellationToken);
-        try { wire.Decode(input); }
+        token.ThrowIfCancellationRequested();
+        try { Decode(input); }
         catch (EndOfStreamException e) { throw new InvalidDataException("Truncated transfer pack.", e); }
     }
 
@@ -44,7 +49,8 @@ internal sealed class WirePack(Repository repo, IncomingPack output, FileStream 
         }
         Span<byte> digest = stackalloc byte[size];
         input.ReadExactly(digest);
-        if (!digest.SequenceEqual(hash.GetHashAndReset())) throw new InvalidDataException("Wire pack checksum mismatch.");
+        byte[] checksum = hash.GetHashAndReset();
+        if (!digest.SequenceEqual(checksum)) throw new InvalidDataException("Wire pack checksum mismatch.");
 
         input.Position = 0;
         Span<byte> header = stackalloc byte[12];
@@ -85,6 +91,7 @@ internal sealed class WirePack(Repository repo, IncomingPack output, FileStream 
         if (input.Position != end) throw new InvalidDataException("Invalid wire pack entry extent.");
 
         Resolve();
+        bool thin = _byId.Count != 0;
         // Thin packs omit bases the receiver advertised. A referenced base
         // may also be the result of a delta that appears later in the pack.
         foreach (var id in _byId.Keys.ToArray())
@@ -104,6 +111,22 @@ internal sealed class WirePack(Repository repo, IncomingPack output, FileStream 
         }
         if (_byId.Count != 0 || _byOffset.Count != 0 || _emitted.Count != count)
             throw new InvalidDataException("Missing or cyclic wire pack delta base.");
+
+        if (!thin)
+        {
+            // Each base is in this pack. Preserve its offsets and compressed
+            // programs instead of writing a second copy as whole objects.
+            output.Import(input, header[7], checksum, _emitted.Select(e => (e.Key, e.Value.Offset)), token);
+            return;
+        }
+        // A thin pack cannot stand alone. Store only received objects.
+        foreach (var (id, entry) in _emitted)
+        {
+            token.ThrowIfCancellationRequested();
+            using var stream = Open(entry.Data);
+            using var obj = GitObject.ReadVerified(id, entry.Data.Kind, entry.Data.Length, stream, token);
+            output.Add(obj, token);
+        }
     }
 
     private (ObjectId, Payload) Inflate(Stream input, long end, long length, GitObjectKind kind, byte[] buffer)
@@ -168,18 +191,18 @@ internal sealed class WirePack(Repository repo, IncomingPack output, FileStream 
 
     private (ObjectId, Payload) Append(Stream stream, long length, GitObjectKind kind, int depth)
     {
-        if (length < 0 || length > budget - scratch.Length)
+        if (length < 0 || length > budget - _scratch.Length)
             throw new NotSupportedException("Expanded transfer exceeds its scratch space limit.");
         if (kind is GitObjectKind.Commit or GitObjectKind.Tree or GitObjectKind.Tag && length > 64L << 20)
             throw new NotSupportedException("Transfer metadata exceeds 64 MiB.");
-        long start = scratch.Position = scratch.Length;
+        long start = _scratch.Position = _scratch.Length;
         using var hash = IncrementalHash.CreateHash(repo.Format.HashAlgorithm());
         if (kind is >= GitObjectKind.Commit and <= GitObjectKind.Tag)
         {
             Span<byte> header = stackalloc byte[32];
             hash.AppendData(header[..GitObject.WriteHeader(header, kind, length)]);
         }
-        GitObject.CopyAndHash(stream, scratch, length, hash, token);
+        GitObject.CopyAndHash(stream, _scratch, length, hash, token);
         return (new ObjectId(hash.GetHashAndReset()), new(start, length, kind, depth));
     }
 
@@ -188,10 +211,8 @@ internal sealed class WirePack(Repository repo, IncomingPack output, FileStream 
         while (_ready.TryDequeue(out var item))
         {
             token.ThrowIfCancellationRequested();
-            if (!_emitted.Add(item.Id)) throw new InvalidDataException("Duplicate wire pack object.");
-            using var stream = Open(item.Data);
-            using var obj = GitObject.ReadVerified(item.Id, item.Data.Kind, item.Data.Length, stream, token);
-            output.Add(obj, token);
+            if (!_emitted.TryAdd(item.Id, (item.Offset, item.Data)))
+                throw new InvalidDataException("Duplicate wire pack object.");
             if (_byOffset.Remove(item.Offset, out var offsets)) Expand(item.Data, offsets);
             if (_byId.Remove(item.Id, out var ids)) Expand(item.Data, ids);
         }
@@ -199,7 +220,7 @@ internal sealed class WirePack(Repository repo, IncomingPack output, FileStream 
 
     private void Expand(Payload basis, List<Delta> dependents)
     {
-        if (basis.Depth >= 4096) throw new NotSupportedException("Wire pack delta chain exceeds 4,096 entries.");
+        if (basis.Depth >= 4095) throw new NotSupportedException("Wire pack delta chain exceeds 4,096 entries.");
         foreach (var dependent in dependents)
         {
             token.ThrowIfCancellationRequested();
@@ -213,8 +234,8 @@ internal sealed class WirePack(Repository repo, IncomingPack output, FileStream 
 
     private Slice Open(Payload data)
     {
-        scratch.Flush();
-        return new Slice(scratch, data.Start, data.Length);
+        _scratch.Flush();
+        return new Slice(_scratch, data.Start, data.Length);
     }
 
     private sealed class Slice(FileStream file, long start, long length) : ReadOnlyStream

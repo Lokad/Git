@@ -276,6 +276,8 @@ Network clones and fetches require Git protocol v2.
   [pinned SSH.NET example](examples/SshNet/README.md).
 
 Incoming network packs are checked in quarantine before publication.
+Self-contained packs retain their deltas. Thin packs are stored as
+whole objects so they remain readable without their external bases.
 Limits per transfer are 8 GiB of pack data, 16 GiB of expanded scratch
 data and one million objects.
 

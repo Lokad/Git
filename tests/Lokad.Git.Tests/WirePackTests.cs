@@ -21,7 +21,8 @@ public sealed class WirePackTests
         var repo = Repository.Open(local.DirectoryPath);
         using var input = File.OpenRead(file);
         using var incoming = new IncomingPack(repo);
-        WirePack.Ingest(repo, input, incoming, default);
+        using var wire = new WirePack(repo, incoming, default);
+        wire.Ingest(input);
         incoming.Prepare(default);
         incoming.Publish(default);
         foreach (var row in rows) repo.ReadObject(ObjectId.Parse(row.Id)).Dispose();
@@ -50,11 +51,13 @@ public sealed class WirePackTests
             });
         using var input = File.OpenRead(file);
         using var pack = new IncomingPack(repo);
-        WirePack.Ingest(repo, input, pack, default);
+        using var wire = new WirePack(repo, pack, default);
+        wire.Ingest(input);
         Assert.Equal(thin ? 2 : 3, pack.Count);
         pack.Prepare(default);
         Assert.Throws<GitObjectNotFoundException>(() => repo.ReadObject(ObjectId.Parse(c.Id)));
         pack.Publish(default);
+        if (!thin) Assert.Equal(File.ReadAllBytes(file), File.ReadAllBytes(pack.PublishedBase + ".pack"));
         foreach (var item in new[] { a, b, c })
         {
             using var obj = repo.ReadObject(ObjectId.Parse(item.Id));
@@ -73,21 +76,24 @@ public sealed class WirePackTests
         byte[] bytes = File.ReadAllBytes(Assert.Single(Directory.GetFiles(packs, "*.pack")));
         var repo = Repository.Open(local.DirectoryPath);
         using var pack = new IncomingPack(repo);
-        Assert.Throws<OperationCanceledException>(() => WirePack.Ingest(repo, new MemoryStream(bytes), pack, new(true)));
-        Assert.Throws<NotSupportedException>(() => WirePack.Ingest(repo, new MemoryStream(bytes), pack, default, 1));
+        using var canceled = new WirePack(repo, pack, new(true));
+        Assert.Throws<OperationCanceledException>(() => canceled.Ingest(new MemoryStream(bytes)));
+        using var limited = new WirePack(repo, pack, default, 1);
+        using var wire = new WirePack(repo, pack, default);
+        Assert.Throws<NotSupportedException>(() => limited.Ingest(new MemoryStream(bytes)));
         var header = bytes[..12];
         BinaryPrimitives.WriteUInt32BigEndian(header.AsSpan(8), 1_000_001);
         using var oversized = new MemoryStream([.. header, .. SHA1.HashData(header)]);
-        Assert.Throws<NotSupportedException>(() => WirePack.Ingest(repo, oversized, pack, default));
+        Assert.Throws<NotSupportedException>(() => wire.Ingest(oversized));
         Assert.Equal(0, pack.Count);
         Assert.Empty(Directory.GetFiles(Path.Combine(local.DirectoryPath, "objects", "pack")));
         bytes[14] ^= 32;
-        Assert.Throws<InvalidDataException>(() => WirePack.Ingest(repo, new MemoryStream(bytes), pack, default));
+        Assert.Throws<InvalidDataException>(() => wire.Ingest(new MemoryStream(bytes)));
         var delta = PackFixture.Blob("abc"u8.ToArray());
         var missing = PackFixture.Write(packs, false, [delta], (s, _) =>
             PackFixture.WriteEntry(s, 7, [2, 3, 0x90, 2, 1, (byte)'c'], new byte[20]));
         using var stream = File.OpenRead(missing);
-        Assert.Throws<InvalidDataException>(() => WirePack.Ingest(repo, stream, pack, default));
+        Assert.Throws<InvalidDataException>(() => wire.Ingest(stream));
         Assert.Empty(Directory.GetFiles(Path.Combine(local.DirectoryPath, "objects/pack")));
     }
 
@@ -105,10 +111,12 @@ public sealed class WirePackTests
             Encoding.ASCII.GetBytes(string.Join('\n', ids) + "\n"), "pack-objects", "--stdout", "--delta-base-offset");
         var repo = Repository.Open(local.DirectoryPath);
         using var incoming = new IncomingPack(repo);
-        WirePack.Ingest(repo, new MemoryStream(bytes), incoming, default);
+        using var wire = new WirePack(repo, incoming, default);
+        wire.Ingest(new MemoryStream(bytes));
         incoming.Prepare(default);
         incoming.Publish(default);
         Assert.Equal(ids.Length, incoming.Count);
+        Assert.Equal(bytes, File.ReadAllBytes(incoming.PublishedBase + ".pack"));
         foreach (var id in ids) repo.ReadObject(ObjectId.Parse(id)).Dispose();
         await GitCli.RunAsync(local.DirectoryPath, "fsck", "--strict");
     }

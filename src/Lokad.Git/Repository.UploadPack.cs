@@ -59,6 +59,7 @@ public sealed partial class Repository
                 previous, previous, 0, 0, token);
         }
         using var pack = new IncomingPack(this);
+        using var wire = new WirePack(this, pack, token);
         long bytes = 0;
         // include-tag covers targets sent in the pack. An annotation on a
         // common object must itself be wanted, even on a branch-only poll.
@@ -81,7 +82,7 @@ public sealed partial class Repository
                 .ConfigureAwait(false);
             bytes = stream.Length;
             await connection.CompleteAsync(token).ConfigureAwait(false);
-            WirePack.Ingest(this, stream, pack, token);
+            wire.Ingest(stream);
             pack.Prepare(token);
         }
         else await connection.CompleteAsync(token).ConfigureAwait(false);
@@ -90,7 +91,7 @@ public sealed partial class Repository
         // Traverse with the quarantined pack overlaid on current storage.
         Func<ObjectId, bool>? present = incremental && next.Count == 0 ? Present : null;
         var kinds = VisitObjects(selection.Wants.Values, ObjectWalk.Reachable, null, token, next,
-            quarantine: pack.VerifiedStore, present: present);
+            quarantine: wire.Find, present: present);
         if (options.ExactCommit is { } exact && kinds[exact] != GitObjectKind.Commit)
             throw new GitFetchRejectedException("The requested object is not a commit.");
         foreach (var boundary in next)
@@ -102,7 +103,7 @@ public sealed partial class Repository
         if (selection.PendingTags.Count != 0)
         {
             if (present != null) FindOlderTargets(this, selection, refs.Head, kinds, token, pack.VerifiedStore);
-            VisitObjects(selection.FollowTags(kinds), ObjectWalk.Reachable, null, token, next, kinds, pack.VerifiedStore, present);
+            VisitObjects(selection.FollowTags(kinds), ObjectWalk.Reachable, null, token, next, kinds, wire.Find, present);
             // The advertisement is only a hint. Check the actual chain
             // against the selected history before publishing either pack or refs.
             using var incoming = pack.VerifiedStore == null ? null : new PackStore.Cursor(pack.VerifiedStore);

@@ -120,7 +120,8 @@ public sealed class UploadPackTests
         Assert.Equal(shallow, boundaries.Contains(tip));
         await connection.CompleteAsync(default);
         using var incoming = new IncomingPack(repo);
-        WirePack.Ingest(repo, stream, incoming, default);
+        using var wire = new WirePack(repo, incoming, default);
+        wire.Ingest(stream);
         incoming.Prepare(default);
         incoming.Publish(default);
         Assert.Equal(tip, repo.ReadCommit(tip).Id);

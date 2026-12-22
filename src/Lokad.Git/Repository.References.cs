@@ -42,7 +42,7 @@ public sealed partial class Repository
     internal Dictionary<ObjectId, GitObjectKind> VisitObjects(IEnumerable<ObjectId> roots,
         ObjectWalk walk, Action<GitObject>? visit, CancellationToken token,
         IReadOnlySet<ObjectId>? shallow = null,
-        Dictionary<ObjectId, GitObjectKind>? visited = null, PackStore? quarantine = null,
+        Dictionary<ObjectId, GitObjectKind>? visited = null, Func<ObjectId, GitObject?>? quarantine = null,
         Func<ObjectId, bool>? present = null)
     {
         var kinds = visited ?? new Dictionary<ObjectId, GitObjectKind>(ObjectId.DigestComparer.Instance);
@@ -53,7 +53,6 @@ public sealed partial class Repository
         bool tipsOnly = walk == ObjectWalk.Advertised && !_layout.FullVerification;
         Stack<(ObjectId, GitObjectKind?)> parents = tipsOnly ? new() : pending;
         using var cursor = new PackStore.Cursor(_packs);
-        using var incoming = quarantine == null ? null : new PackStore.Cursor(quarantine);
         while (pending.Count != 0 || parents.Count != 0)
         {
             token.ThrowIfCancellationRequested();
@@ -75,8 +74,7 @@ public sealed partial class Repository
                     continue;
                 }
                 CheckFormat(item.Id);
-                using var obj = incoming?.TryReadActiveOrCached(item.Id, token) ?? incoming?.TryRead(item.Id, token) ??
-                    ReadForConnectivity(item.Id, cursor, token);
+                using var obj = quarantine?.Invoke(item.Id) ?? ReadForConnectivity(item.Id, cursor, token);
                 if (obj == null)
                 {
                     // A remote tip can be absent locally. Every edge

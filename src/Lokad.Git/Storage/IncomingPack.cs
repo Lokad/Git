@@ -39,6 +39,9 @@ internal sealed class IncomingPack : IDisposable
 
     internal void Add(GitObject obj, CancellationToken token) => _writer.Add(obj, token);
 
+    internal void Import(Stream input, byte version, byte[] checksum, IEnumerable<(ObjectId Id, long Offset)> members, CancellationToken token)
+        => _writer.Import(input, version, checksum, members, token);
+
     internal void Prepare(CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
@@ -50,7 +53,7 @@ internal sealed class IncomingPack : IDisposable
         File.Move(_temporary, path + ".pack");
         _writer.WriteIndex(path + ".idx", checksum, token);
         var store = new PackStore(_directory, _format);
-        _writer.Verify(store, token);
+        _writer.Verify(store, path + ".idx", token);
         VerifiedStore = store;
         _base = path;
     }

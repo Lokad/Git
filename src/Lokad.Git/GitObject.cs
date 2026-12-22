@@ -31,7 +31,7 @@ public sealed class GitObject : IDisposable
     /// <summary>A private, seekable stream positioned at the start of the payload on return.</summary>
     public Stream Content { get; }
 
-    private GitObject(ObjectId id, GitObjectKind kind, Stream content)
+    internal GitObject(ObjectId id, GitObjectKind kind, Stream content)
     {
         Id = id;
         Kind = kind;

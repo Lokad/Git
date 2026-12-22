@@ -5,7 +5,7 @@ using System.Security.Cryptography;
 
 namespace Lokad.Git;
 
-// Encode whole objects for local transfers. Re-read the completed stream
+// Write whole objects or retain a self-contained pack. Re-read the completed stream
 // once to checksum the exact compressed ranges and the patched header.
 internal sealed class PackWriter : IDisposable
 {
@@ -17,6 +17,8 @@ internal sealed class PackWriter : IDisposable
     private readonly bool _leaveOpen;
     private readonly byte[] _buffer;
     private bool _disposed;
+    private byte _version = 2;
+    private byte[]? _expected;
 
     internal PackWriter(string file, GitObjectFormat format)
         : this(new FileStream(file, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None), format, false) { }
@@ -67,13 +69,35 @@ internal sealed class PackWriter : IDisposable
         }
     }
 
+    internal void Import(Stream input, byte version, byte[] checksum, IEnumerable<(ObjectId Id, long Offset)> members, CancellationToken token)
+    {
+        foreach (var (id, offset) in members)
+        {
+            token.ThrowIfCancellationRequested();
+            _members.Add(new(id, offset, 0));
+        }
+        // Delta resolution order can differ from physical pack order.
+        _members.Sort(static (a, b) => a.Offset.CompareTo(b.Offset));
+        _expected = checksum;
+        _version = version;
+        long end = input.Length - checksum.Length;
+        input.Position = 12;
+        while (input.Position < end)
+        {
+            token.ThrowIfCancellationRequested();
+            var chunk = _buffer.AsSpan(0, (int)Math.Min(end - input.Position, _buffer.Length));
+            input.ReadExactly(chunk);
+            _stream.Write(chunk);
+        }
+    }
+
     internal byte[] Finish(CancellationToken token)
     {
         long end = _stream.Position;
         _stream.Position = _start;
         Span<byte> header = stackalloc byte[12];
         "PACK"u8.CopyTo(header);
-        BinaryPrimitives.WriteInt32BigEndian(header[4..], 2);
+        BinaryPrimitives.WriteInt32BigEndian(header[4..], _version);
         BinaryPrimitives.WriteInt32BigEndian(header[8..], Count);
         _stream.Write(header);
         using var hash = IncrementalHash.CreateHash(_format.HashAlgorithm());
@@ -94,6 +118,8 @@ internal sealed class PackWriter : IDisposable
             _members[i] = _members[i] with { Crc = crc };
         }
         byte[] checksum = hash.GetHashAndReset();
+        if (_expected != null && !checksum.AsSpan().SequenceEqual(_expected))
+            throw new InvalidDataException("Copied pack checksum mismatch.");
         _stream.Write(checksum);
         _stream.Flush(flushToDisk: !_leaveOpen);
         if (!_leaveOpen) _stream.Dispose();
@@ -161,8 +187,22 @@ internal sealed class PackWriter : IDisposable
         }
     }
 
-    internal void Verify(PackStore store, CancellationToken token)
+    internal void Verify(PackStore store, string path, CancellationToken token)
     {
+        if (_expected != null)
+        {
+            // The pack is byte-identical to the one already decoded and
+            // verified. Check the index against those same object offsets.
+            using var file = RepositoryFile.OpenRead(path);
+            var index = new PackIndex(file, _format, PackStore.CacheLimit, token);
+            foreach (var member in _members)
+            {
+                token.ThrowIfCancellationRequested();
+                if (index.FindOffset(member.Id) != member.Offset)
+                    throw new InvalidDataException("Copied pack index offset mismatch.");
+            }
+            return;
+        }
         using var cursor = new PackStore.Cursor(store);
         foreach (var member in _members)
         {

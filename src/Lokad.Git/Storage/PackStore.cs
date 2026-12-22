@@ -9,7 +9,7 @@ namespace Lokad.Git;
 internal sealed partial class PackStore(string objectsDirectory, GitObjectFormat format, PackIndexCache? cache = null,
     bool fullVerification = true)
 {
-    private const long CacheLimit = 256L * 1024 * 1024;
+    internal const long CacheLimit = 256L * 1024 * 1024;
     private const int MaxChainLength = 4096;
     private const int MaxSpillToCache = 8 * Scratch.MemoryLimit;
     private readonly string _directory = Path.Combine(objectsDirectory, "pack");
