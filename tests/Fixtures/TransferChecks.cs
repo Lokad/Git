@@ -26,7 +26,10 @@ internal static class TransferChecks
         exact.AddRemote("origin", url);
         Task<GitFetchResult> Fetch(GitFetchOptions selection) => exact.FetchAsync("origin", actor, selection, services, token);
         var fetched = await Fetch(new() { ExactCommit = tip, Depth = 1 });
-        if (fetched.FetchHead != tip || !exact.IsShallow(tip) || exact.Checkout("FETCH_HEAD", actor, token) != tip)
+        if (fetched.FetchHead != tip || !exact.IsShallow(tip) || exact.FindReference("HEAD")?.Id != null ||
+            exact.EnumerateReferences(token).Any() || exact.ReadIndex(token).Count != 0)
+            throw new InvalidDataException("Exact fetch must leave branches, HEAD and the index alone.");
+        if (exact.Checkout(tip.ToString(), actor, token) != tip)
             throw new InvalidDataException("Wrong shallow checkout.");
         await Fetch(new() { ExactCommit = tip, Deepen = 1 });
         if (!exact.IsShallow(parent) || exact.Resolve("HEAD~1") != parent)
@@ -34,6 +37,8 @@ internal static class TransferChecks
         await Fetch(new() { ExactCommit = tip, Unshallow = true });
         if (exact.IsShallow(parent) || exact.Resolve("HEAD~2") != first)
             throw new InvalidDataException("Wrong unshallow result.");
+        // Make a fallback to either the remote default branch or stale FETCH_HEAD observable.
+        exact.Checkout(first.ToString(), actor, token);
         var missing = ObjectId.Parse(new string('1', tip.ToString().Length));
         try
         {
@@ -41,8 +46,10 @@ internal static class TransferChecks
             throw new InvalidDataException("Missing commit was accepted.");
         }
         catch (GitFetchRejectedException) { }
-        if (exact.Resolve("HEAD") != tip || exact.FindReference("HEAD")?.SymbolicTarget != null)
-            throw new InvalidDataException("Rejected fetch changed HEAD.");
+        if (exact.Resolve("HEAD") != first || exact.FindReference("HEAD")?.SymbolicTarget != null ||
+            exact.Resolve("FETCH_HEAD") != tip || exact.EnumerateReferences(token).Any() ||
+            exact.CompareStaged(token).Count != 0 || exact.CompareUnstaged(cancellationToken: token).Count != 0)
+            throw new InvalidDataException("Rejected exact fetch changed local state.");
     }
 
     internal static async Task VerifyPushAsync(string url, string root, Repository clone, GitTransferOptions services,

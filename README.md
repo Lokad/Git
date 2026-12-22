@@ -223,6 +223,8 @@ Network clones and fetches require Git protocol v2.
   logs. The library runs no credential helpers.
 - Set `SshTransport` to an application-owned `IGitSshTransport`. The provider
   verifies the host, authenticates and opens the requested service.
+  Restricted servers may require setting `GIT_PROTOCOL=version=2` on
+  the SSH channel while keeping the service command unchanged.
   Lokad.Git owns each session and checks its exit status. See the
   [pinned SSH.NET example](examples/SshNet/README.md).
 

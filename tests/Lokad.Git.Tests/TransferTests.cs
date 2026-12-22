@@ -129,6 +129,24 @@ public sealed class TransferTests
         Assert.Contains("want " + remote.TipId, sent);
     }
 
+    [Fact]
+    public async Task RestrictedSshRequiresProtocolV2WithoutChangingTheServiceCommand()
+    {
+        using var target = new ReaderFixture(false, false, empty: true);
+        var repo = Repository.Open(target.DirectoryPath);
+        repo.AddRemote("origin", "git@host.example:team/repo.git");
+        var legacy = new PacketRequest();
+        legacy.Line(new string('1', 40) + " HEAD");
+        var session = new Session(new MemoryStream(legacy.Finish().ToArray()));
+        var provider = new Provider(session);
+        await Assert.ThrowsAsync<NotSupportedException>(() =>
+            repo.FetchAsync("origin", Ada, transfer: new() { SshTransport = provider }));
+        Assert.Equal(2, provider.Request?.ProtocolVersion);
+        Assert.Equal("git-upload-pack 'team/repo.git'", provider.Request?.Command);
+        Assert.True(session.Disposed);
+        Assert.Empty(repo.EnumerateReferences());
+    }
+
     [Theory]
     [InlineData(0, true)]
     [InlineData(9, false)]
