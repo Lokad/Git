@@ -70,8 +70,8 @@ internal sealed class WorktreeReader(Repository repo, WorktreePaths paths,
                 content.Position = 0;
                 // Verify the exact bytes that the diff will consume. A third
                 // read of the path could miss an intervening same-size edit.
-                using var captured = new MemoryStream(inspect(content), writable: false);
-                if (HashBlob(captured, repo.Format, token) != id)
+                byte[] captured = inspect(content);
+                if (HashBlob(content, repo.Format, token, captured) != id)
                     throw new IOException("Working file changed during comparison.");
             }
             if (write && id != previous?.Id)
@@ -83,11 +83,12 @@ internal sealed class WorktreeReader(Repository repo, WorktreePaths paths,
         }
     }
 
-    private static ObjectId HashBlob(Stream content, GitObjectFormat format, CancellationToken token)
+    private static ObjectId HashBlob(Stream content, GitObjectFormat format, CancellationToken token,
+        byte[]? captured = null)
     {
         long length = content.Length;
         Span<byte> digest = stackalloc byte[32];
-        if (length <= GitObject.BufferedLimit)
+        if (captured == null && length <= GitObject.BufferedLimit)
         {
             Span<byte> bytes = stackalloc byte[32 + (int)length];
             int header = GitObject.WriteHeader(bytes, GitObjectKind.Blob, length);
@@ -99,6 +100,15 @@ internal sealed class WorktreeReader(Repository repo, WorktreePaths paths,
         using var hash = IncrementalHash.CreateHash(format.HashAlgorithm());
         Span<byte> prefix = stackalloc byte[32];
         hash.AppendData(prefix[..GitObject.WriteHeader(prefix, GitObjectKind.Blob, length)]);
+        // Binary patches retain just the probe. Verify that prefix together
+        // with the remainder from the same open stream.
+        if (captured != null)
+        {
+            if (captured.Length > length) throw new IOException("Working file changed length while reading.");
+            hash.AppendData(captured);
+            content.Position = captured.Length;
+            length -= captured.Length;
+        }
         GitObject.CopyAndHash(content, Stream.Null, length, hash, token);
         return new ObjectId(digest[..hash.GetHashAndReset(digest)]);
     }

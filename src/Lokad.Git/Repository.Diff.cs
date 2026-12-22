@@ -26,7 +26,7 @@ public sealed partial class Repository
         ArgumentOutOfRangeException.ThrowIfNegative(contextLines);
         var files = ResolvedWorktree(cancellationToken);
         byte[]? content = null;
-        foreach (var change in files.Changes(inspect: s => content = TextBytes(s, cancellationToken)))
+        foreach (var change in files.Changes(inspect: s => content = PatchBytes(s, cancellationToken)))
         {
             yield return Patch(change, content, contextLines, cancellationToken);
             content = null;
@@ -38,9 +38,12 @@ public sealed partial class Repository
         if (file is not { } entry) return [];
         if (entry.Mode == GitFileMode.GitLink) return HeaderEncoding.GetBytes($"Subproject commit {entry.Id}\n");
         using var stream = OpenBlob(entry.Id, token);
-        // OpenBlob already verified the full payload. A binary patch needs
-        // only its classification, even when the object spilled to disk.
-        if (binaryPrefixOnly && stream.Length > TextLines.BinaryProbe)
+        return binaryPrefixOnly ? PatchBytes(stream, token) : TextBytes(stream, token);
+    }
+
+    private static byte[] PatchBytes(Stream stream, CancellationToken token)
+    {
+        if (stream.Length > TextLines.BinaryProbe)
         {
             Span<byte> prefix = stackalloc byte[TextLines.BinaryProbe];
             stream.ReadExactly(prefix);

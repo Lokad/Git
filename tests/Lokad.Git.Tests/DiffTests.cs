@@ -139,4 +139,20 @@ public sealed class DiffTests : IDisposable
             Assert.Contains(body, diff);
         }
     }
+
+    [Fact]
+    public void LargeUnstagedBinaryUsesTheSameProbeAsStagedContent()
+    {
+        var repo = Repository.Init(Root);
+        repo.HardReset(Commit(repo, [], ("x", "text")), Actor);
+        string file = Path.Combine(Root, "x");
+        using (var stream = File.Create(file)) stream.SetLength(TextLines.Limit + 1);
+        var patch = Assert.Single(repo.DiffUnstaged());
+        Assert.True(patch.IsBinary);
+        Assert.Throws<GitObjectNotFoundException>(() => repo.ReadObject(patch.Change.After!.Value.Id));
+        repo.StageAll();
+        Assert.True(Assert.Single(repo.DiffStaged()).IsBinary);
+        using (var stream = File.OpenWrite(file)) stream.Write(Enumerable.Repeat((byte)'x', TextLines.BinaryProbe).ToArray());
+        Assert.Throws<NotSupportedException>(() => repo.DiffUnstaged().ToArray());
+    }
 }
