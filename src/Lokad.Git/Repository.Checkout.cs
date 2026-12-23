@@ -93,7 +93,7 @@ public sealed partial class Repository
         return updates;
     }
 
-    private Dictionary<string, GitTreeEntry>? _validatedIndex;
+    private WorktreeChanges.IndexSnapshot? _validatedIndex;
 
     internal ObjectId ChangeWorktree(string? revision, ObjectId? commit, GitIdentity committer, string? expectedOrigin,
         CancellationToken token, Action<string>? beforeWrite = null, bool hardReset = false)
@@ -154,7 +154,7 @@ public sealed partial class Repository
         {
             plan.Apply(changed, beforeWrite);
             transaction.Publish(token);
-            _validatedIndex = plan.ValidatedIndex;
+            if (!_layout.FullVerification) _validatedIndex = plan.ValidatedIndex;
             return target;
         }
         catch (Exception error) when (changed.Count > 0) { throw new GitWorktreeException(changed, error); }

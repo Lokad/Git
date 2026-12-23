@@ -21,22 +21,27 @@ internal sealed class WorktreeChanges(Repository repo, WorktreePaths paths, Canc
     private readonly List<(string Name, string? Source)> _put = [];
     private bool _created;
 
-    internal Dictionary<string, GitTreeEntry>? ValidatedIndex { get; private set; }
+    internal sealed record IndexSnapshot(Dictionary<string, GitTreeEntry> Files, ObjectId? Tree);
+    internal IndexSnapshot? ValidatedIndex { get; private set; }
 
     internal IReadOnlyList<GitIndexEntry> Prepare(ObjectId? current, ObjectId target, GitIndexEntry[] index, bool hard,
-        Dictionary<string, GitTreeEntry>? cached)
+        IndexSnapshot? cached)
     {
         bool conflicted = index.Any(e => e.Stage != GitIndexStage.Resolved);
         if (conflicted && !hard)
             throw new InvalidOperationException("Resolve index conflicts before switching branches.");
         var files = conflicted ? index.DistinctBy(e => e.Path) : index;
-        List<GitChange>? changed = hard ? null : [];
-        var result = changed == null ? ResetIndex(target, index) : CheckoutIndex(current, target, index, changed);
         // Git may refresh stat fields between operations. Reuse names only
         // when the entire ordered file list and filesystem rules still match.
-        var staged = !conflicted && cached != null && cached.Comparer == paths.Comparer &&
-            cached.Count == index.Length && cached.Values.SequenceEqual(index.Select(e => e.File))
-            ? cached : paths.Validate(files.Select(e => e.File), token);
+        if (cached != null && (conflicted || cached.Files.Comparer != paths.Comparer ||
+            cached.Files.Count != index.Length || !cached.Files.Values.SequenceEqual(index.Select(e => e.File))))
+            cached = null;
+        var targetTree = repo.ReadCommit(target, token).TreeId;
+        List<GitChange>? changed = hard ? null : [];
+        IReadOnlyList<GitIndexEntry> result = index;
+        if (changed != null) result = CheckoutIndex(current, target, index, changed);
+        else if (cached?.Tree != targetTree) result = ResetIndex(target, index);
+        var staged = cached?.Files ?? paths.Validate(files.Select(e => e.File), token);
         var next = staged;
         List<string>? only = null;
         if (changed != null && changed.All(c => c.Kind is GitChangeKind.Modified or GitChangeKind.ModeChanged))
@@ -53,7 +58,11 @@ internal sealed class WorktreeChanges(Repository repo, WorktreePaths paths, Canc
             }
         }
         else if (result != index) next = paths.Validate(result.Select(e => e.File), token);
-        ValidatedIndex = Cacheable(next) ? next : null;
+        // A checkout can carry staged edits. Only propagate a known match
+        // when the input index was exactly the tree we applied the diff to.
+        bool matches = hard || cached?.Tree is { } tree && current is { } head &&
+            repo.ReadCommit(head, token).TreeId == tree;
+        ValidatedIndex = Cacheable(next) ? new(next, matches ? targetTree : null) : null;
 
         // A change of attributes can change the bytes of an unchanged blob.
         if (stats != null && staged != next && (only ?? staged.Keys.Concat(next.Keys)).Any(name =>
@@ -119,25 +128,30 @@ internal sealed class WorktreeChanges(Repository repo, WorktreePaths paths, Canc
     internal void PrepareFiles(Dictionary<string, GitTreeEntry> staged,
         Dictionary<string, GitTreeEntry> next, bool hard, IReadOnlyList<string>? only = null)
     {
-        IEnumerable<KeyValuePair<string, GitTreeEntry>> Entries(Dictionary<string, GitTreeEntry> files) =>
-            only == null ? files : only.Select(name => new KeyValuePair<string, GitTreeEntry>(name, files[name]));
+        static IEnumerable<KeyValuePair<string, GitTreeEntry>> Entries(
+            Dictionary<string, GitTreeEntry> files, IReadOnlyList<string>? names) =>
+            names == null ? files : names.Select(name => new KeyValuePair<string, GitTreeEntry>(name, files[name]));
 
         using var cursor = repo.OpenCursor();
         var oldAttributes = hard ? null : new WorktreeAttributes(repo, paths, staged, token);
         var old = oldAttributes == null ? null : new WorktreeWriter(repo, paths, oldAttributes, cursor);
         var writer = new WorktreeWriter(repo, paths, new WorktreeAttributes(repo, paths, next, token), cursor);
+        // When the index already matches the target, the second pass
+        // only needs paths that failed the metadata check.
+        List<string>? recheck = hard && staged == next && stats != null ? [] : null;
         var keep = new HashSet<string>(paths.Comparer);
-        foreach (var (name, entry) in Entries(staged))
+        foreach (var (name, entry) in Entries(staged, only))
         {
             token.ThrowIfCancellationRequested();
-            var incoming = next.GetValueOrDefault(name);
+            var incoming = staged == next ? entry : next.GetValueOrDefault(name);
             if (!hard && incoming == entry) continue;
             if (hard && entry == incoming && stats != null && stats.TryGetValue(entry, out var cached) &&
                 paths.MatchesIndex(name, entry, cached))
             {
-                keep.Add(name);
+                if (recheck == null) keep.Add(name);
                 continue;
             }
+            recheck?.Add(name);
             var kind = Inspect(name);
             if (kind == DiskKind.Missing) continue;
             if (kind == DiskKind.Directory)
@@ -157,7 +171,7 @@ internal sealed class WorktreeChanges(Repository repo, WorktreePaths paths, Canc
             for (int i = name.LastIndexOf('/'); i > 0; i = name.LastIndexOf('/', i - 1))
                 if (!_prune.Add(name[..i])) break;
         }
-        foreach (var (name, entry) in Entries(next))
+        foreach (var (name, entry) in Entries(next, recheck ?? only))
         {
             token.ThrowIfCancellationRequested();
             if (hard ? keep.Contains(name) : entry == staged.GetValueOrDefault(name)) continue;

@@ -332,6 +332,25 @@ public sealed class CheckoutTests : IDisposable
     }
 
     [Fact]
+    public void HardResetDiscardsStagingCarriedFromADifferentHead()
+    {
+        var repo = Repository.Init(Target);
+        var first = Commit(repo, [], ("a", "old"), ("b", "base"));
+        var second = Commit(repo, [first], ("a", "new"), ("b", "base"));
+        var third = Commit(repo, [second], ("a", "new"), ("b", "changed"));
+        repo.HardReset(first, Ada);
+        repo.SoftReset(second, Ada);
+        repo.CheckoutDetached(third, Ada);
+        Assert.Equal("old", File.ReadAllText(At("a")));
+        Assert.Equal("changed", File.ReadAllText(At("b")));
+        Assert.Equal(new GitPath("a"), Assert.Single(repo.CompareStaged()).Path);
+
+        repo.HardReset(third, Ada);
+        Assert.Equal("new", File.ReadAllText(At("a")));
+        Assert.Empty(repo.Status());
+    }
+
+    [Fact]
     public void HardResetPreservesMatchingFilesAndChecksContentModeAndIncomingAttributes()
     {
         var repo = Repository.Init(Target);
