@@ -18,6 +18,9 @@ internal sealed class GitLockFile : IDisposable
 
     internal GitLockFile(string destination, bool preservePermissions = false, string? temporary = null)
     {
+        // The winner can release the lock before the exception filter runs.
+        // CreateNew reports EEXIST on Unix and ERROR_FILE_EXISTS on Windows.
+        int fileExists = OperatingSystem.IsWindows() ? unchecked((int)0x80070050) : 17;
         _destination = destination;
         _path = (temporary ?? destination) + ".lock";
         try
@@ -35,7 +38,7 @@ internal sealed class GitLockFile : IDisposable
             else _stream = new FileStream(_path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
             _owned = true;
         }
-        catch (IOException) when (File.Exists(_path) || Directory.Exists(_path))
+        catch (IOException e) when (e.HResult == fileExists || File.Exists(_path) || Directory.Exists(_path))
         {
             throw new GitLockException();
         }
