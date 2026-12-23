@@ -32,6 +32,10 @@ generates 36,000 mainline commits, 20,003 files, three merges, over
 2,000 branches and 40 old tags. The two clients use independent stores.
 Protocol v2 runs a local Git upload-pack without network latency.
 The managed client stays alive. Git timings include process startup.
+Both clients and their subprocesses share one logical CPU. The runner
+selects the first allowed CPU or accepts `--cpu N`, and records it in the
+verification row. It limits .NET and Git workers to one and disables
+Git's parallel index preload.
 
 ```sh
 export DOTNET_TieredCompilation=0 DOTNET_gcServer=0
@@ -170,9 +174,9 @@ Build the [libgit2 adapter](../libgit2/README.md) and put
 `LD_LIBRARY_PATH`. Use the same CPU isolation and runtime settings.
 
 ```sh
-dotnet "$app" --compare-replay --git --smoke
-dotnet "$app" --compare-replay > tmp/scenarios/replay.csv
-dotnet "$app" --compare-replay --reverse > tmp/scenarios/repeat.csv
+taskset -c "${CPU:-2}" dotnet "$app" --compare-replay --git --smoke
+taskset -c "${CPU:-2}" dotnet "$app" --compare-replay > tmp/scenarios/replay.csv
+taskset -c "${CPU:-2}" dotnet "$app" --compare-replay --reverse > tmp/scenarios/repeat.csv
 python3 benchmarks/libgit2/replay.py tmp/scenarios/replay.csv tmp/scenarios/repeat.csv
 ```
 

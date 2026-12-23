@@ -518,7 +518,7 @@ def measure(args, seed, series, layout):
                     cycle(pair, args)
             process.stdin.close()
             assert process.wait() == 0
-    print(json.dumps(dict(verified=label, series=series)), flush=True)
+    print(json.dumps(dict(verified=label, series=series, cpu=args.cpu)), flush=True)
 
 
 if __name__ == "__main__":
@@ -526,6 +526,7 @@ if __name__ == "__main__":
         raise SystemExit("Validation requires Python assertions")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("client")
+    parser.add_argument("--cpu", type=int, help="Logical CPU for both clients (default: first allowed CPU)")
     parser.add_argument("--layout", choices=["initial", "copies", "git", "managed", "full", "reads-git",
                                              "reads-managed", "mixed-git", "mixed-managed"], default="initial")
     parser.add_argument("--verify-connectivity", action="store_true")
@@ -541,6 +542,20 @@ if __name__ == "__main__":
         parser.error("--default-unpack and --commit-graph apply to incremental cycles")
     if args.samples < 0 or args.series < 1:
         parser.error("Use nonnegative samples and at least one series")
+    # Pin before launching either client. Local upload-pack, index-pack and
+    # the .NET runtime inherit the same CPU, even across a protocol exchange.
+    if not hasattr(os, "sched_getaffinity"):
+        parser.error("The paired Git benchmark requires Linux CPU affinity")
+    allowed = os.sched_getaffinity(0)
+    if args.cpu is None:
+        args.cpu = min(allowed)
+    if args.cpu not in allowed:
+        parser.error(f"CPU {args.cpu} is outside this process's affinity mask")
+    os.sched_setaffinity(0, {args.cpu})
+    os.environ.update(DOTNET_PROCESSOR_COUNT="1", GIT_CONFIG_COUNT="3",
+                      GIT_CONFIG_KEY_0="pack.threads", GIT_CONFIG_VALUE_0="1",
+                      GIT_CONFIG_KEY_1="index.threads", GIT_CONFIG_VALUE_1="1",
+                      GIT_CONFIG_KEY_2="core.preloadindex", GIT_CONFIG_VALUE_2="false")
     args.count, args.files, branches = (160, 80, 10) if args.small else (36000, 20000, 2000)
     with tempfile.TemporaryDirectory() as tmp:
         seed = Path(tmp) / "seed"
