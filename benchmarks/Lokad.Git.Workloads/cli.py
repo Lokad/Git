@@ -17,7 +17,7 @@ os.environ.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_ATT
 
 
 def git(path, *args, data=None):
-    command = ["git", "-C", str(path), "-c", "protocol.version=2", "-c", "fetch.unpackLimit=1",
+    command = ["git", "-C", str(path), "-c", "protocol.version=2",
                "-c", "gc.auto=0", "-c", "maintenance.auto=false", *args]
     return subprocess.check_output(command, input=data).decode().strip()
 
@@ -100,8 +100,9 @@ def check_store(path):
 
 
 class Pair:
-    def __init__(self, process, root, layout, series):
+    def __init__(self, process, root, layout, series, default_unpack=False):
         self.process, self.root, self.layout, self.series = process, root, layout, series
+        self.unpack = [] if default_unpack else ["-c", "fetch.unpackLimit=1"]
 
     def request(self, op, name, source, mode, commit=""):
         print(op, name, source, mode, commit, file=self.process.stdin, flush=True)
@@ -121,7 +122,7 @@ class Pair:
                 if op == "snapshot":
                     git(self.root, "init", "-q", "-b", "main", native.name)
                     git(native, "remote", "add", "origin", url)
-                git(native, "fetch", "-q", "--depth=1", "origin", commit)
+                git(native, *self.unpack, "fetch", "-q", "--depth=1", "origin", commit)
                 git(native, "checkout", "--detach", "-q", commit)
             elif op == "refs":
                 return len(git(native, "for-each-ref", "--format=%(refname) %(objectname)").splitlines())
@@ -138,7 +139,7 @@ class Pair:
                 return 0
             else:
                 flags = ["--force", "--tags"] if name == "mirror" else []
-                git(native, "fetch", "-q", "--prune", *flags, "origin")
+                git(native, *self.unpack, "fetch", "-q", "--prune", *flags, "origin")
 
         git_first = (self.sample + self.series) % 2 == 0
         for use_git in (git_first, not git_first):
@@ -228,7 +229,7 @@ def copies(pair, verify):
         fanout.rmdir()
     for i in range(1 if verify else 8):
         advance(upstream, f"packed {pair.sample} {i}", edit=True)
-        git(mirror, "fetch", "-q", "origin")
+        git(mirror, *pair.unpack, "fetch", "-q", "origin")
         assert storage(mirror)[0] == i + 2
         if not i:
             if not verify:
@@ -251,18 +252,20 @@ def copies(pair, verify):
     shutil.rmtree(mirror)
 
 
-def setup(pair):
+def setup(pair, args):
     for name, mode, source in (("mirror", "v2", "source"), ("local", "file", "mirrorg"), ("network", "v2", "source")):
         flags = ["--mirror"] if name == "mirror" else []
         for suffix in "gm":
             path = pair.root / (name + suffix)
             remote = source if suffix == "g" or source == "source" else "mirrorm"
-            if suffix == "m" and pair.layout == "managed":
+            if suffix == "m" and args.layout == "managed":
                 pair.request("bare" if flags else "clone", path.name, remote, mode)
             else:
                 git(pair.root, "clone", "-q", *flags, (pair.root / remote).as_uri(), path.name)
                 if suffix == "m" and mode == "v2":
                     git(path, "remote", "set-url", "origin", "ssh://git@example.invalid/source")
+            if args.commit_graph:
+                git(path, "commit-graph", "write", "--reachable")
         pair.run("first", name, source, mode, received=0)
 
 
@@ -300,7 +303,9 @@ def cycle(pair, args):
         return result
 
     if pair.sample == -1:
-        setup(pair)
+        if args.commit_graph:
+            git(source, "commit-graph", "write", "--reachable")
+        setup(pair, args)
     poll("warm", 0)
     pair.run("refs", *clients[0], op="refs")
     label = str(pair.sample + 1)
@@ -319,7 +324,7 @@ def cycle(pair, args):
     work("dirty-reset", "reset")
     work("diff-reset", "diff")
     work("clean-reset", "reset")
-    if pair.layout != "full":
+    if args.layout != "full":
         work("detach-same", "checkout")
         work("clean-after-checkout", "reset")
         for path in paths:
@@ -331,7 +336,7 @@ def cycle(pair, args):
         assert not git(path, "status", "--porcelain", "--ignored")
         assert (path / tracked(0)).read_bytes() == git(source, "show", "HEAD:" + tracked(0)).encode() + b"\n"
     assert timestamps() == before
-    if pair.layout != "full":
+    if args.layout != "full":
         for case, target in [("tip", "HEAD"), ("parent", "HEAD~1"), ("distant", f"HEAD~{args.count//2}"),
                              ("simultaneous", "HEAD~4")]:
             if case == "simultaneous":
@@ -347,13 +352,17 @@ def cycle(pair, args):
             for suffix in "mg":
                 path = pair.root / (name + suffix)
                 git(path, "repack", "-adq")
+                if args.commit_graph:
+                    git(path, "commit-graph", "write", "--reachable")
         poll("repacked", 0)
-        work("tags", "tags")
-        for path in paths:
-            git(path, "commit-graph", "write", "--reachable")
+        if not args.commit_graph:
+            work("tags", "tags")
+            for path in paths:
+                git(path, "commit-graph", "write", "--reachable")
         work("tags-graph", "tags")
-        for path in paths:
-            (path / ".git/objects/info/commit-graph").unlink()
+        if not args.commit_graph:
+            for path in paths:
+                (path / ".git/objects/info/commit-graph").unlink()
     if pair.sample in (-1, args.samples - 1):
         for name, _, _ in clients:
             for suffix in "mg":
@@ -372,7 +381,11 @@ def measure(args, seed, series, layout):
                               env=dict(os.environ, TMPDIR=str(scratch))) as process:
             assert process.stdout.readline().strip() == "ready"
             label = layout + "-verified" if args.verify_connectivity else layout
-            pair = Pair(process, root, label, series)
+            if args.default_unpack:
+                label += "-default-unpack"
+            if args.commit_graph:
+                label += "-graph"
+            pair = Pair(process, root, label, series, args.default_unpack)
             for pair.sample in range(-1, args.samples):
                 if layout == "initial":
                     initial(pair)
@@ -392,12 +405,16 @@ if __name__ == "__main__":
     parser.add_argument("client")
     parser.add_argument("--layout", choices=["initial", "copies", "git", "managed", "full"], default="initial")
     parser.add_argument("--verify-connectivity", action="store_true")
+    parser.add_argument("--default-unpack", action="store_true")
+    parser.add_argument("--commit-graph", action="store_true")
     parser.add_argument("--small", action="store_true")
     parser.add_argument("--samples", type=int, default=3)
     parser.add_argument("--series", type=int, default=2)
     args = parser.parse_args()
     if args.verify_connectivity and args.layout != "copies":
         parser.error("--verify-connectivity applies to copies")
+    if (args.commit_graph or args.default_unpack) and args.layout not in ("git", "managed", "full"):
+        parser.error("--default-unpack and --commit-graph apply to incremental cycles")
     if args.samples < 0 or args.series < 1:
         parser.error("Use nonnegative samples and at least one series")
     args.count, args.files, branches = (160, 80, 10) if args.small else (36000, 20000, 2000)

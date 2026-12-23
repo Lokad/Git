@@ -54,6 +54,11 @@ python3 "$runner" "$app" --layout copies --verify-connectivity > tmp/scenarios/c
 - `full` runs the core polling, edit and worktree steps with
   `FullVerification` on Git clones. Allow extra time for full history walks.
 
+Incremental cycles force each Git fetch into a pack. Use `--default-unpack`
+to let Git store small updates loose. Add `--commit-graph` independently
+to write commit graphs at setup and after repacks. The storage totals
+exclude loose objects.
+
 Use `--small --series 1 --samples 0` for validation only. Keep series with
 a final `verified` record. Exclude sample −1, then divide median `ms` by
 median `git_ms` per series, client and case. The default runs two series
