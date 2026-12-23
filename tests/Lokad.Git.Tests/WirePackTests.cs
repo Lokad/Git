@@ -67,6 +67,46 @@ public sealed class WirePackTests
         }
     }
 
+    [Theory]
+    [InlineData(1)]
+    [InlineData(65536)]
+    public void AppliesResolvedDeltasAndChargesInstructionsAndResults(int length)
+    {
+        using var remote = new ReaderFixture(false, false, empty: true);
+        using var local = new ReaderFixture(false, false, empty: true);
+        var repo = Repository.Open(local.DirectoryPath);
+        var a = PackFixture.Blob("abc"u8.ToArray());
+        var b = PackFixture.Blob("abcd"u8.ToArray());
+        var c = PackFixture.Blob(new byte[length]);
+        byte[] first = [3, 4, 0x90, 3, 1, (byte)'d'];
+        using var program = new MemoryStream();
+        program.Write(length == 1 ? [4, 1] : [4, 0x80, 0x80, 4]);
+        for (int i = 0; i < length; i += 127)
+        {
+            int n = Math.Min(127, length - i);
+            program.WriteByte((byte)n);
+            program.Write(c.Data, i, n);
+        }
+        string file = PackFixture.Write(Path.Combine(remote.DirectoryPath, "objects/pack"), false,
+            [a, b, c], (stream, i) =>
+            {
+                if (i == 0) PackFixture.WriteEntry(stream, 3, a.Data);
+                if (i == 1) PackFixture.WriteEntry(stream, 6, first, [(byte)(stream.Position - 12)]);
+                if (i == 2) PackFixture.WriteEntry(stream, 7, program.ToArray(), Convert.FromHexString(b.Id));
+            });
+        using var input = File.OpenRead(file);
+        using var pack = new IncomingPack(repo);
+        long budget = a.Data.Length + b.Data.Length + length + first.Length + program.Length;
+        using var limited = new WirePack(repo, pack, default, budget - 1);
+        Assert.Throws<NotSupportedException>(() => limited.Ingest(input));
+        Assert.Equal(0, pack.Count);
+        using var wire = new WirePack(repo, pack, default, budget);
+        wire.Ingest(input);
+        using var result = wire.Find(ObjectId.Parse(c.Id));
+        Assert.NotNull(result);
+        Assert.Equal(length, result.Length);
+    }
+
     [Fact]
     public void RejectsChecksumFailureMissingBaseAndExpansionBeyondBudget()
     {

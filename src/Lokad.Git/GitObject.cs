@@ -235,7 +235,7 @@ public sealed class GitObject : IDisposable
     }
 
     internal static void CopyAndHash(Stream source, Stream destination, long remaining,
-        IncrementalHash hash, CancellationToken cancellationToken)
+        IncrementalHash? hash, CancellationToken cancellationToken)
     {
         byte[] buffer = ArrayPool<byte>.Shared.Rent((int)Math.Min(remaining, 65536));
         try
@@ -245,7 +245,7 @@ public sealed class GitObject : IDisposable
                 cancellationToken.ThrowIfCancellationRequested();
                 int read = source.Read(buffer.AsSpan(0, (int)Math.Min(buffer.Length, remaining)));
                 if (read == 0) throw new InvalidDataException("Git object shorter than declared.");
-                hash.AppendData(buffer.AsSpan(0, read));
+                hash?.AppendData(buffer.AsSpan(0, read));
                 destination.Write(buffer.AsSpan(0, read));
                 remaining -= read;
             }
