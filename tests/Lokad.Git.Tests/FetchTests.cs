@@ -28,6 +28,17 @@ public sealed class FetchTests : IDisposable
         else File.WriteAllText(path, id + "\n");
     }
 
+    [GitTheory]
+    [MemberData(nameof(BranchPruning.Cases), MemberType = typeof(BranchPruning))]
+    public async Task PrunesTrackingRefsAcrossBranchHierarchyChanges(bool expand, bool initial, bool separate, bool reftable)
+    {
+        foreach (bool protocol in new[] { false, true })
+        {
+            string root = _root.CreateSubdirectory(protocol ? "v2" : "local").FullName;
+            await BranchPruning.Compare(root, false, protocol, expand, initial, separate, reftable);
+        }
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]

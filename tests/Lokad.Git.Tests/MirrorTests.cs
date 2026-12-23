@@ -9,6 +9,11 @@ public sealed class MirrorTests : IDisposable
     private string Mirror => Path.Combine(_root.FullName, "mirror");
     public void Dispose() => _root.DeleteFixture();
 
+    [GitTheory]
+    [MemberData(nameof(BranchPruning.Cases), MemberType = typeof(BranchPruning))]
+    public Task PrunesMirrorAcrossBranchHierarchyChanges(bool expand, bool initial, bool separate, bool reftable) =>
+        BranchPruning.Compare(_root.FullName, true, true, expand, initial, separate, reftable);
+
     [Theory]
     [InlineData(true, false, GitReferenceStorage.Files)]
     [InlineData(false, false, GitReferenceStorage.Files)]
