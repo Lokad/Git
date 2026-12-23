@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Text;
 
 namespace Lokad.Git;
@@ -18,6 +19,7 @@ public sealed class GitCommitOptions
 public sealed partial class Repository
 {
     private static readonly UTF8Encoding HeaderEncoding = new(false, true);
+    private const int MaxWriteTreeDepth = 512;
 
     /// <summary>Writes a tree from a flat set of files with full repository paths. Preserves raw names and gitlinks.</summary>
     public ObjectId WriteTree(IReadOnlyList<GitTreeEntry> files, CancellationToken cancellationToken = default)
@@ -34,7 +36,30 @@ public sealed partial class Repository
         return root;
     }
 
-    private ObjectId BuildTree(GitTreeEntry[] files, CancellationToken cancellationToken)
+    // A checkout can carry staged edits. Reconstruct the tree ID from the
+    // validated index without publishing anything, including staged trees.
+    internal bool IndexMatchesTree(GitTreeEntry[] files, ObjectId tree, CancellationToken token)
+    {
+        if (files.Any(f => f.Path.Bytes.Count((byte)'/') > MaxWriteTreeDepth)) return false;
+        using var cursor = new PackStore.Cursor(_packs);
+        using var hash = IncrementalHash.CreateHash(Format.HashAlgorithm());
+        bool present = true;
+        return BuildTree(files, token, HashTree) == tree && present;
+
+        ObjectId HashTree(ReadOnlySpan<byte> body)
+        {
+            Span<byte> header = stackalloc byte[32];
+            hash.AppendData(header[..GitObject.WriteHeader(header, GitObjectKind.Tree, body.Length)]);
+            hash.AppendData(body);
+            Span<byte> digest = stackalloc byte[32];
+            var id = new ObjectId(digest[..hash.GetHashAndReset(digest)]);
+            present = present && cursor.Contains(id, token, _loose);
+            return id;
+        }
+    }
+
+    private ObjectId BuildTree(GitTreeEntry[] files, CancellationToken cancellationToken,
+        Func<ReadOnlySpan<byte>, ObjectId>? hashTree = null)
     {
         int i = 0;
         return DirectoryTree(default, 0);
@@ -43,7 +68,7 @@ public sealed partial class Repository
         // sort position, including the implied '/' after its basename.
         ObjectId DirectoryTree(ReadOnlySpan<byte> prefix, int depth)
         {
-            if (depth > 512) throw new NotSupportedException("Tree exceeds 512 levels.");
+            if (depth > MaxWriteTreeDepth) throw new NotSupportedException($"Tree exceeds {MaxWriteTreeDepth} levels.");
             using var body = new MemoryStream();
             Span<byte> id = stackalloc byte[Format.ByteLength()];
             var names = new HashSet<GitPath>();
@@ -86,8 +111,9 @@ public sealed partial class Repository
                 body.Write(id);
                 if (body.Length > 64 << 20) throw new NotSupportedException("Tree exceeds 64 MiB.");
             }
-            return WriteObject(GitObjectKind.Tree, body.GetBuffer().AsSpan(0, (int)body.Length),
-                cancellationToken: cancellationToken);
+            var bytes = body.GetBuffer().AsSpan(0, (int)body.Length);
+            return hashTree != null ? hashTree(bytes)
+                : WriteObject(GitObjectKind.Tree, bytes, cancellationToken: cancellationToken);
         }
     }
 

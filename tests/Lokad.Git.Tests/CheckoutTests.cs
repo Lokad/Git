@@ -201,6 +201,31 @@ public sealed class CheckoutTests : IDisposable
         Assert.Equal(["b", "z"], repo.CompareStaged().Select(c => c.Path.ToString()));
         Assert.Equal("local edit", File.ReadAllText(At("d")));
         Assert.Equal("new", File.ReadAllText(At("c")));
+
+        repo.HardReset(next, Ada);
+        Assert.Empty(repo.CompareStaged());
+        Assert.Equal("base", File.ReadAllText(At("b")));
+        Assert.Equal("new", File.ReadAllText(At("d")));
+        Assert.Equal("base", File.ReadAllText(At("z")));
+    }
+
+    [Theory]
+    [InlineData(GitObjectFormat.Sha1)]
+    [InlineData(GitObjectFormat.Sha256)]
+    public void ResetAfterCheckoutStillRequiresTheUnchangedSubtree(GitObjectFormat format)
+    {
+        var repo = Repository.Init(Target, new() { Format = format });
+        var first = Commit(repo, [], ("dir/f", "content"), ("x", "old"));
+        var next = Commit(repo, [first], ("dir/f", "content"), ("x", "new"));
+        repo.HardReset(first, Ada);
+        var subtree = repo.ReadTree(repo.ReadCommit(first).TreeId).Single(e => e.Mode == GitFileMode.Directory).Id;
+        repo = Repository.Open(Target);
+        repo.CheckoutDetached(next, Ada);
+        var id = subtree.ToString();
+        File.Delete(At($".git/objects/{id[..2]}/{id[2..]}"));
+        File.WriteAllText(At("x"), "dirty");
+        Assert.Throws<GitObjectNotFoundException>(() => repo.HardReset(next, Ada));
+        Assert.Equal("dirty", File.ReadAllText(At("x")));
     }
 
     [Fact]

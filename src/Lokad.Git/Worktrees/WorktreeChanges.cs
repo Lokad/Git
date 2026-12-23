@@ -53,7 +53,12 @@ internal sealed class WorktreeChanges(Repository repo, WorktreePaths paths, Canc
         List<GitChange>? changed = hard ? null : [];
         IReadOnlyList<GitIndexEntry> result = index;
         if (changed != null) result = CheckoutIndex(current, target, index, changed);
-        else if (cached?.Tree != targetTree) result = ResetIndex(target, index);
+        else if (cached?.Tree != targetTree)
+        {
+            bool matchesHead = current == target && cached is { Tree: null } &&
+                repo.IndexMatchesTree(cached.Files.Values.ToArray(), targetTree, token);
+            if (!matchesHead) result = ResetIndex(target, index);
+        }
         var staged = cached?.Files ?? paths.Validate(files.Select(e => e.File), token);
         var next = staged;
         List<string>? only = null;
