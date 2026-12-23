@@ -464,6 +464,16 @@ public sealed class CheckoutTests : IDisposable
         File.SetLastWriteTimeUtc(path, stamp);
         Assert.Equal(file.Path, Assert.Single(repo.CompareUnstaged()).Path);
         Assert.Equal(new GitPath("a"), Assert.Single(repo.Clean()));
+
+        // An unresolved path is protected from cleanup but omitted from
+        // unstaged comparison. Neither scan may reuse the other's view.
+        using (var stream = File.Create(path))
+            WorktreeIndex.Write(stream, repo.Format, [new(file, GitIndexStage.Ours)], default, 2);
+        File.SetLastWriteTimeUtc(path, stamp);
+        Assert.Equal(new GitPath("a"), Assert.Single(repo.Clean()));
+        Assert.Empty(repo.CompareUnstaged());
+        File.WriteAllText(At("b"), "conflict");
+        Assert.Equal(new GitPath("a"), Assert.Single(repo.Clean()));
     }
 
     [Fact]

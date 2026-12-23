@@ -24,6 +24,32 @@ public readonly record struct GitIndexEntry(GitTreeEntry File, GitIndexStage Sta
     public GitPath Path => File.Path;
 }
 
+internal sealed record IndexSnapshot(Dictionary<string, GitTreeEntry> Files, ObjectId? Tree)
+{
+    internal ObjectId? Checksum { get; init; }
+    internal Dictionary<GitTreeEntry, IndexStat>? Stats { get; init; }
+
+    // Git may refresh stat fields between operations. The validated names
+    // are reusable only for the same ordered entries and filesystem rules.
+    internal IndexSnapshot? Match(WorktreePaths paths, GitIndexEntry[] index)
+    {
+        if (Files.Comparer != paths.Comparer || Files.Count != index.Length) return null;
+        int i = 0;
+        foreach (var file in Files.Values)
+            if (index[i++] != new GitIndexEntry(file)) return null;
+        return this;
+    }
+
+    internal IndexSnapshot? Retain(ObjectId checksum, Dictionary<GitTreeEntry, IndexStat>? stats)
+    {
+        // Estimate the dictionary slots, UTF-8 paths and UTF-16 names.
+        int budget = 16 << 20;
+        foreach (var file in Files.Values)
+            if ((budget -= 192 + 3 * file.Path.Bytes.Length) < 0) return null;
+        return this with { Checksum = checksum, Stats = stats?.Count <= 32768 ? stats : null };
+    }
+}
+
 // Git stores modification times in seconds and nanoseconds. Compare at
 // FileInfo precision and never reuse a timestamp that races the index.
 internal readonly record struct IndexStat(DateTime Modified, uint Size)
@@ -98,26 +124,7 @@ internal static class WorktreeIndex
         return data == null ? ([], null, null) : Decode(data, format, token, protectedObjects, stats, retainEncoding, time);
     }
 
-    // Reading the bytes and verifying their checksum is still required even
-    // when an external Git writer leaves the length and timestamp unchanged.
-    internal static (Dictionary<string, GitTreeEntry> Files, Dictionary<GitTreeEntry, IndexStat>? Stats) ReadForScan(
-        string path, GitObjectFormat format, WorktreePaths paths, WorktreeChanges.IndexSnapshot? cached,
-        bool resolvedOnly, bool useStats, CancellationToken token)
-    {
-        var (data, time) = ReadVerified(path, format, token);
-        if (data == null) return (new(paths.Comparer), null);
-        if (cached?.Checksum is { } digest && cached.Files.Comparer == paths.Comparer &&
-            digest == new ObjectId(data.AsSpan(^format.ByteLength())) &&
-            (!useStats || cached.Stats != null && cached.Stats.Values.All(s => s.Modified < time)))
-            return (cached.Files, useStats ? cached.Stats : null);
-
-        Dictionary<GitTreeEntry, IndexStat>? stats = useStats ? new() : null;
-        var entries = Decode(data, format, token, null, stats, false, time).Entries;
-        var files = resolvedOnly ? entries.Where(e => e.Stage == GitIndexStage.Resolved) : entries.DistinctBy(e => e.Path);
-        return (cached?.Match(paths, entries)?.Files ?? paths.Validate(files.Select(e => e.File), token), stats);
-    }
-
-    private static (byte[]? Data, DateTime Time) ReadVerified(string path, GitObjectFormat format, CancellationToken token)
+    internal static (byte[]? Data, DateTime Time) ReadVerified(string path, GitObjectFormat format, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         var info = new FileInfo(path);
@@ -143,7 +150,7 @@ internal static class WorktreeIndex
         }
     }
 
-    private static (GitIndexEntry[] Entries, int Version, StatRefresh? Refresh) Decode(Memory<byte> buffer,
+    internal static (GitIndexEntry[] Entries, int Version, StatRefresh? Refresh) Decode(Memory<byte> buffer,
         GitObjectFormat format, CancellationToken token, HashSet<ObjectId>? protectedObjects,
         Dictionary<GitTreeEntry, IndexStat>? stats, bool retainEncoding, DateTime indexTime)
     {

@@ -80,9 +80,34 @@ public sealed partial class Repository
         token.ThrowIfCancellationRequested();
         var repo = WorkingCopy(false, null);
         var paths = new WorktreePaths(repo);
-        var (index, stats) = WorktreeIndex.ReadForScan(IndexPath, Format, paths, _validatedIndex,
+        var (index, stats) = ReadForScan(paths,
             resolvedOnly: true, useStats: !repo._layout.VerifyWorktreeContent, token);
         return new WorktreeReader(repo, paths, index, token, stats);
+    }
+
+    // Verify every index read, even when Git rewrites a file without
+    // changing its length or timestamp. Cache only a fully resolved index.
+    private (Dictionary<string, GitTreeEntry> Files, Dictionary<GitTreeEntry, IndexStat>? Stats) ReadForScan(
+        WorktreePaths paths, bool resolvedOnly, bool useStats, CancellationToken token)
+    {
+        var (data, time) = WorktreeIndex.ReadVerified(IndexPath, Format, token);
+        if (data == null) return (new(paths.Comparer), null);
+        var checksum = new ObjectId(data.AsSpan(^Format.ByteLength()));
+        var cached = _validatedIndex;
+        if (cached?.Checksum == checksum && cached.Files.Comparer == paths.Comparer &&
+            (!useStats || cached.Stats != null && cached.Stats.Values.All(s => s.Modified < time)))
+            return (cached.Files, useStats ? cached.Stats : null);
+
+        Dictionary<GitTreeEntry, IndexStat>? stats = useStats ? new() : null;
+        var entries = WorktreeIndex.Decode(data, Format, token, null, stats, false, time).Entries;
+        bool conflicts = entries.Any(e => e.Stage != GitIndexStage.Resolved);
+        var selected = !conflicts ? entries : resolvedOnly
+            ? entries.Where(e => e.Stage == GitIndexStage.Resolved) : entries.DistinctBy(e => e.Path);
+        var snapshot = cached?.Match(paths, entries) ?? new IndexSnapshot(
+            paths.Validate(selected.Select(e => e.File), token), null);
+        if (!_layout.FullVerification && !conflicts)
+            _validatedIndex = snapshot.Retain(checksum, stats);
+        return (snapshot.Files, stats);
     }
 
     private IEnumerable<GitChange> StagedChanges(IReadOnlyList<GitIndexEntry> index, GitReference head,

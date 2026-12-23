@@ -22,23 +22,6 @@ internal sealed class WorktreeChanges(Repository repo, WorktreePaths paths, Canc
     private readonly List<Installation> _put = [];
     private bool _created;
 
-    internal sealed record IndexSnapshot(Dictionary<string, GitTreeEntry> Files, ObjectId? Tree)
-    {
-        internal ObjectId? Checksum { get; init; }
-        internal Dictionary<GitTreeEntry, IndexStat>? Stats { get; init; }
-
-        // Git may refresh stat fields between operations. The validated names
-        // are reusable only for the same ordered entries and filesystem rules.
-        internal IndexSnapshot? Match(WorktreePaths paths, GitIndexEntry[] index)
-        {
-            if (Files.Comparer != paths.Comparer || Files.Count != index.Length) return null;
-            int i = 0;
-            foreach (var file in Files.Values)
-                if (index[i++] != new GitIndexEntry(file)) return null;
-            return this;
-        }
-    }
-
     internal IndexSnapshot? ValidatedIndex { get; private set; }
 
     internal IReadOnlyList<GitIndexEntry> Prepare(ObjectId? current, ObjectId target, GitIndexEntry[] index, bool hard,
@@ -80,19 +63,10 @@ internal sealed class WorktreeChanges(Repository repo, WorktreePaths paths, Canc
         // when the input index was exactly the tree we applied the diff to.
         bool matches = hard || cached?.Tree is { } tree && current is { } head &&
             repo.ReadCommit(head, token).TreeId == tree;
-        ValidatedIndex = Cacheable(next) ? new(next, matches ? targetTree : null) : null;
+        ValidatedIndex = new(next, matches ? targetTree : null);
 
         PrepareFiles(staged, next, hard, only);
         return result;
-    }
-
-    private static bool Cacheable(Dictionary<string, GitTreeEntry> files)
-    {
-        // Estimate the dictionary slots, UTF-8 paths and UTF-16 names.
-        int budget = 16 << 20;
-        foreach (var file in files.Values)
-            if ((budget -= 192 + 3 * file.Path.Bytes.Length) < 0) return false;
-        return true;
     }
 
     private IReadOnlyList<GitIndexEntry> ResetIndex(ObjectId target, GitIndexEntry[] index)

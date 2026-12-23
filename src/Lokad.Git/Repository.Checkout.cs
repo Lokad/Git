@@ -93,7 +93,7 @@ public sealed partial class Repository
         return updates;
     }
 
-    private WorktreeChanges.IndexSnapshot? _validatedIndex;
+    private volatile IndexSnapshot? _validatedIndex;
 
     internal ObjectId ChangeWorktree(string? revision, ObjectId? commit, GitIdentity committer, string? expectedOrigin,
         CancellationToken token, Action<string>? beforeWrite = null, bool hardReset = false)
@@ -163,9 +163,7 @@ public sealed partial class Repository
             transaction.Publish(token);
             // The dictionaries are read-only after publication. Bound retained
             // stat storage even when the new tree deleted most of the index.
-            _validatedIndex = !_layout.FullVerification && plan.ValidatedIndex is { } snapshot
-                ? snapshot with { Checksum = checksum, Stats = stats?.Count <= 32768 ? stats : null }
-                : null;
+            _validatedIndex = _layout.FullVerification ? null : plan.ValidatedIndex?.Retain(checksum, stats);
             return target;
         }
         catch (Exception error) when (changed.Count > 0) { throw new GitWorktreeException(changed, error); }
