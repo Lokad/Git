@@ -69,10 +69,11 @@ internal sealed class GitLockFile : IDisposable
         ObjectDisposedException.ThrowIf(!_owned, this);
         Prepare();
         // Windows can deny replacement while a reader still holds the old
-        // file, even with delete sharing. Keep the lock and retry the rename
-        // briefly, without exposing a gap by deleting the destination.
+        // file, even with delete sharing. Readers can reopen tables.list
+        // continuously. Sample more of the gaps between reads within the
+        // same nominal 128 ms retry budget. Never unlink the destination.
         const int sharingViolation = unchecked((int)0x80070020);
-        for (int delay = 1; ; delay *= 2)
+        for (int attempt = 0; ; attempt++)
         {
             try
             {
@@ -80,10 +81,10 @@ internal sealed class GitLockFile : IDisposable
                 _owned = false;
                 return;
             }
-            catch (Exception e) when (OperatingSystem.IsWindows() && overwrite && delay <= 64 &&
+            catch (Exception e) when (OperatingSystem.IsWindows() && overwrite && attempt < 32 &&
                 e is UnauthorizedAccessException or IOException { HResult: sharingViolation })
             {
-                Thread.Sleep(delay);
+                Thread.Sleep(4);
             }
         }
     }
