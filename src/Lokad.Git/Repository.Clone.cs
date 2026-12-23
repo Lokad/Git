@@ -3,10 +3,20 @@ namespace Lokad.Git;
 public sealed partial class Repository
 {
     /// <summary>Clones a local path or file URL into an absent or empty destination.
-    /// A branch selects symbolic HEAD. A tag or full commit ID detaches HEAD.
-    /// Set bare to keep branches directly under refs/heads/ and skip checkout.</summary>
+    /// A short name selects a branch before a tag, then falls back to a full object ID.
+    /// Use the ObjectId overload for an exact commit. Bare clones skip checkout.</summary>
     public static Repository Clone(string source, string destination, string? revision = null,
-        bool bare = false, CancellationToken cancellationToken = default)
+        bool bare = false, CancellationToken cancellationToken = default) =>
+        CloneLocal(source, destination, revision, null, bare, cancellationToken);
+
+    /// <summary>Clones a local repository with HEAD detached at the exact commit.
+    /// Branch and tag names cannot override the ID. Bare clones skip checkout.</summary>
+    public static Repository Clone(string source, string destination, ObjectId commit,
+        bool bare = false, CancellationToken cancellationToken = default) =>
+        CloneLocal(source, destination, null, commit, bare, cancellationToken);
+
+    private static Repository CloneLocal(string source, string destination, string? revision,
+        ObjectId? commit, bool bare, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var (repo, url) = OpenLocal(source);
@@ -17,7 +27,7 @@ public sealed partial class Repository
             if (CloneSelection.Include(reference.Name))
                 refs.Add(reference.Name, reference.Id ?? throw new InvalidDataException("Dangling source ref."));
         }
-        var input = CloneSelection.Select(url, new(repo.Format, refs, head.Id, head.SymbolicTarget, []), revision);
+        var input = CloneSelection.Select(url, new(repo.Format, refs, head.Id, head.SymbolicTarget, []), revision, commit);
         using var stage = new CloneDirectory(repo, destination);
         var clone = input.Initialize(stage, bare);
         input.CopyObjects(repo, clone, cancellationToken);
@@ -25,22 +35,33 @@ public sealed partial class Repository
     }
 
     /// <summary>Clones a local, HTTPS or SSH repository. Network clones require Git protocol v2.
-    /// The destination, revision and bare options have the same meaning as in <see cref="Clone"/>.</summary>
+    /// A short name selects a branch before a tag, then falls back to a full object ID.
+    /// Use the ObjectId overload for an exact commit. Bare clones skip checkout.</summary>
     /// <remarks>Enable <see cref="GitTransferOptions.VerifyCloneConnectivity"/> to check the
     /// complete selected history of a network clone before publication.</remarks>
-    public static async Task<Repository> CloneAsync(string source, string destination, string? revision = null,
-        bool bare = false, GitTransferOptions? transfer = null, CancellationToken cancellationToken = default)
+    public static Task<Repository> CloneAsync(string source, string destination, string? revision = null,
+        bool bare = false, GitTransferOptions? transfer = null, CancellationToken cancellationToken = default) =>
+        CloneAsync(source, destination, revision, null, bare, transfer, cancellationToken);
+
+    /// <summary>Clones a local, HTTPS or SSH repository with HEAD detached at the exact commit.
+    /// Branch and tag names cannot override the ID. Network clones require Git protocol v2.</summary>
+    public static Task<Repository> CloneAsync(string source, string destination, ObjectId commit,
+        bool bare = false, GitTransferOptions? transfer = null, CancellationToken cancellationToken = default) =>
+        CloneAsync(source, destination, null, commit, bare, transfer, cancellationToken);
+
+    private static async Task<Repository> CloneAsync(string source, string destination, string? revision,
+        ObjectId? commit, bool bare, GitTransferOptions? transfer, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrEmpty(source);
         cancellationToken.ThrowIfCancellationRequested();
         var connection = await IGitConnection.OpenAsync(source, transfer, cancellationToken).ConfigureAwait(false);
-        if (connection == null) return Clone(source, destination, revision, bare, cancellationToken);
+        if (connection == null) return CloneLocal(source, destination, revision, commit, bare, cancellationToken);
         await using var lifetime = connection.ConfigureAwait(false);
         try
         {
             var protocol = new UploadPack(connection);
             var remote = await protocol.DiscoverAsync(cancellationToken).ConfigureAwait(false);
-            var input = CloneSelection.Select(source, remote, revision);
+            var input = CloneSelection.Select(source, remote, revision, commit);
             using var stage = new CloneDirectory(null, destination);
             var clone = input.Initialize(stage, bare);
             var options = new GitFetchOptions { Tags = GitFetchTags.None, WriteFetchHead = false };
@@ -62,6 +83,8 @@ public sealed partial class Repository
     {
         bool bare = clone.IsBare;
         var selected = input.Branch == null ? clone.Peel(input.Tip!.Value, GitObjectKind.Commit, cancellationToken) : input.Tip;
+        if (input.ExactCommit && selected != input.Tip)
+            throw new InvalidDataException("An exact clone requires a commit ID.");
         var changes = new List<GitReferenceUpdate>();
         if (bare) clone.SetConfigValues("remote", "origin", "url", [input.Url]);
         else
@@ -130,7 +153,7 @@ public sealed partial class Repository
     }
 
     private sealed record CloneSelection(string Url, GitObjectFormat Format, Dictionary<string, ObjectId> Refs,
-        string? Branch, string? DefaultBranch, ObjectId? Tip)
+        string? Branch, string? DefaultBranch, ObjectId? Tip, bool ExactCommit = false)
     {
         internal Repository Initialize(CloneDirectory stage, bool bare) => Init(stage.StagingPath, new RepositoryInitOptions
         {
@@ -142,12 +165,17 @@ public sealed partial class Repository
         internal static bool Include(string name) => name.StartsWith("refs/heads/", StringComparison.Ordinal) ||
             name.StartsWith("refs/tags/", StringComparison.Ordinal);
 
-        internal static CloneSelection Select(string url, RemoteRefs source, string? revision)
+        internal static CloneSelection Select(string url, RemoteRefs source, string? revision, ObjectId? commit)
         {
             var refs = source.Refs.Where(r => Include(r.Key)).ToDictionary(StringComparer.Ordinal);
             const string heads = "refs/heads/";
             string? initial = source.HeadTarget is { } target && target.StartsWith(heads, StringComparison.Ordinal)
                 ? target[heads.Length..] : null;
+            if (commit is { } id)
+            {
+                if (id.Format != source.Format) throw new ArgumentException("Commit object format mismatch.", nameof(commit));
+                return new(url, source.Format, refs, null, initial, id, ExactCommit: true);
+            }
             if (revision == null || revision == "HEAD")
             {
                 if (initial != null)

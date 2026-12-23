@@ -129,8 +129,13 @@ selected history before publication, pass
 `transfer: new GitTransferOptions { VerifyCloneConnectivity = true }`.
 Local and shallow clones always check connectivity to their boundaries.
 
-- Pass `revision: "main"` to select a branch. A tag or full commit ID
-  detaches HEAD.
+- For an exact build, pass an `ObjectId` to `Clone` or `CloneAsync`, for
+  example `Repository.Clone(source, destination, ObjectId.Parse(fullId))`.
+  HEAD detaches at that commit even if a branch or tag has the same name.
+  An annotated tag ID is rejected.
+- String revisions try a branch, then a tag, then a full object ID.
+  Use `revision: "refs/heads/main"` or `revision: "refs/tags/v1"` to
+  select a name explicitly. A branch attaches HEAD. A tag detaches it.
 - Use `Repository.Clone(source, destination, bare: true)` to skip checkout.
   A bare clone records the origin URL and keeps branches under `refs/heads/`
   without a fetch refspec. A working clone sets up origin tracking.

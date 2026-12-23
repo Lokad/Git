@@ -46,6 +46,37 @@ public sealed class TransferTests
         finally { root.Delete(recursive: true); }
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task ExactCloneIgnoresBranchesAndTagsNamedAfterTheCommit(bool sha256, bool branch)
+    {
+        using var source = new ReaderFixture(sha256, true);
+        var id = ObjectId.Parse(source.TaggedCommitId);
+        string name = (branch ? "refs/heads/" : "refs/tags/") + id;
+        var root = Directory.CreateTempSubdirectory("lokad-exact-");
+        try
+        {
+            File.WriteAllText(Path.Combine(source.DirectoryPath, name), source.TipId + "\n");
+            var byName = Repository.Clone(source.DirectoryPath, Path.Combine(root.FullName, "named"), id.ToString());
+            Assert.Equal(new GitReference("HEAD", ObjectId.Parse(source.TipId), branch ? name : null),
+                byName.FindReference("HEAD"));
+
+            var local = Repository.Clone(source.DirectoryPath, Path.Combine(root.FullName, "local"), id);
+            var script = new Script(source, extraRef: name);
+            var remote = await Repository.CloneAsync(SshUrl, Path.Combine(root.FullName, "network"), id,
+                transfer: new() { SshTransport = new Provider(new Session(new MemoryStream(script.All))) });
+            foreach (var repo in new[] { local, remote })
+            {
+                Assert.Equal(new GitReference("HEAD", id, null), repo.FindReference("HEAD"));
+                Assert.Empty(repo.Status());
+            }
+        }
+        finally { root.DeleteFixture(); }
+    }
+
     [Fact]
     public async Task NetworkCloneCanRequireCompleteHistoryBeforePublication()
     {
@@ -450,7 +481,7 @@ public sealed class TransferTests
     {
         internal byte[][] Replies { get; }
         internal byte[] All => Replies.SelectMany(x => x).ToArray();
-        internal Script(ReaderFixture source, string? tag = null)
+        internal Script(ReaderFixture source, string? tag = null, string? extraRef = null)
         {
             var capabilities = new PacketRequest();
             capabilities.Line("version 2");
@@ -460,6 +491,7 @@ public sealed class TransferTests
             var refs = new PacketRequest();
             refs.Line(source.TipId + " HEAD symref-target:refs/heads/main");
             refs.Line(source.TipId + " refs/heads/main");
+            if (extraRef != null) refs.Line(source.TipId + " " + extraRef);
             if (tag != null) refs.Line($"{tag} refs/tags/release peeled:{source.TipId}");
             byte[] pack = File.ReadAllBytes(Assert.Single(Directory.GetFiles(Path.Combine(source.DirectoryPath, "objects/pack"), "*.pack")));
             using var response = new MemoryStream();

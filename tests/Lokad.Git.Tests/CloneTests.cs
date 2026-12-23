@@ -187,6 +187,16 @@ public sealed class CloneTests : IDisposable
     }
 
     [Fact]
+    public void ExactCloneRejectsTagObjectsAndWrongFormatsBeforePublication()
+    {
+        using var source = new ReaderFixture(false, true);
+        Assert.Throws<InvalidDataException>(() =>
+            Repository.Clone(source.DirectoryPath, Target, ObjectId.Parse(source.TagId), bare: true));
+        Assert.Throws<ArgumentException>(() => Repository.Clone(source.DirectoryPath, Target, new ObjectId(new byte[32])));
+        Assert.Empty(_root.GetFileSystemInfos());
+    }
+
+    [Fact]
     public void ClonesUnbornBranchFromWorkingRepository()
     {
         var path = Path.Combine(_root.FullName, "working tree #1");
