@@ -208,7 +208,9 @@ public sealed partial class Repository
 
     private IEnumerable<GitChange> WalkTrees(ObjectId? before, ObjectId after, CancellationToken token)
     {
-        using var cursor = new PackStore.Cursor(_packs);
+        // A recursive listing consumes trees once. Keep intermediate
+        // versions only when comparing two snapshots.
+        using var cursor = new PackStore.Cursor(_packs, treeBases: before.HasValue && !_layout.FullVerification ? _trees : null);
         var stack = new Stack<DirectoryPair>();
         byte[] prefix = [];
         long activeBytes = 0;

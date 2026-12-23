@@ -180,7 +180,8 @@ internal sealed partial class PackStore(string objectsDirectory, GitObjectFormat
 
     // One operation owns the enumerator, and thus the open pack, until it
     // switches packs or finishes. Never share stream positions across readers.
-    internal sealed class Cursor(PackStore store, bool probeIndex = false) : IDisposable
+    internal sealed class Cursor(PackStore store, bool probeIndex = false,
+        MetadataCache<ObjectId, TreeData>? treeBases = null) : IDisposable
     {
         private Probe? _probe;
         private IEnumerator<(PackIndex Index, PackReader Pack, long Offset)>? _active;
@@ -211,7 +212,15 @@ internal sealed partial class PackStore(string objectsDirectory, GitObjectFormat
                 _bases.Clear();
                 _baseCost = 0;
             }
-            _bases.Add(basis.Id, (basis.Kind, bytes.ToArray(), depth));
+            var data = bytes.ToArray();
+            _bases.Add(basis.Id, (basis.Kind, data, depth));
+            // Adjacent comparisons often request the trees just reconstructed
+            // as intermediate bases. Share the verified copy across cursors.
+            if (treeBases != null && basis.Kind == GitObjectKind.Tree)
+            {
+                var tree = new TreeData(data);
+                treeBases.Remember(basis.Id, tree, tree.CacheCost);
+            }
             _baseCost += cost;
         }
 
@@ -339,7 +348,7 @@ internal sealed partial class PackStore(string objectsDirectory, GitObjectFormat
         {
             try
             {
-                return store.Read(index, pack, offset, token, traversal: reuseBases ? this : null);
+                return store.Read(index, pack, offset, token, traversal: reuseBases || treeBases != null ? this : null);
             }
             catch (EndOfStreamException error)
             {

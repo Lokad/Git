@@ -22,7 +22,7 @@ public sealed partial class Repository
     private Repository(RepositoryLayout layout, TimeProvider? clock, Repository? reuse)
     {
         _layout = layout;
-        _trees = reuse?._trees ?? new(4 * 1024 * 1024, ObjectId.DigestComparer.Instance);
+        _trees = reuse?._trees ?? new(16 * 1024 * 1024, ObjectId.DigestComparer.Instance);
         _refs = new RefStore(layout, clock);
         _refs.CheckHistoryOverrides();
         string objects = Path.Combine(layout.CommonDirectory, "objects");
