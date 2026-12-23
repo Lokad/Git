@@ -212,7 +212,7 @@ public sealed partial class Repository
             ? DetectRenames(changes, options, cancellationToken) : changes;
     }
 
-    private readonly MetadataCache<(ObjectId Before, ObjectId After), GitChange[]> _comparisons = new(1 << 20);
+    private readonly TreeComparisonCache _comparisons = new();
 
     // Overlapping history reports compare many of the same tree pairs.
     // Keep only completed small comparisons, before applying rename options.

@@ -5,6 +5,23 @@ namespace Lokad.Git.Tests;
 public sealed class MetadataCacheTests
 {
     [Fact]
+    public void ReusedComparisonsSurviveUnrelatedReportsWithinTheByteBudget()
+    {
+        var cache = new TreeComparisonCache();
+        var trees = Enumerable.Range(1, 66).Select(i => ObjectId.Parse(i.ToString("x40"))).ToArray();
+        foreach (var tree in trees.Skip(1).Take(64))
+            cache.Remember((trees[0], tree), [], 16 * 1024);
+
+        Assert.NotNull(cache.Find((trees[0], trees[1])));
+        cache.Remember((trees[0], trees[^1]), [], 16 * 1024);
+        Assert.Null(cache.Find((trees[0], trees[2])));
+        Assert.NotNull(cache.Find((trees[0], trees[1])));
+        Assert.Null(cache.Find((trees[1], trees[0])));
+        cache.Clear();
+        Assert.Null(cache.Find((trees[0], trees[1])));
+    }
+
+    [Fact]
     public void ChargesBySizeAndBoundsCountWithoutChargingDuplicates()
     {
         var cache = new MetadataCache<ObjectId, string>(4096);
