@@ -4,7 +4,8 @@ namespace Lokad.Git;
 public sealed class RepositoryOptions
 {
     /// <summary>
-    /// Check the entire excluded ancestry on a fresh two-dot range,
+    /// Use commit objects for ancestry checks, walk the entire excluded
+    /// history on a fresh two-dot range,
     /// validate whole pack indexes, hash every version in a delta chain
     /// and compare every packed reference byte before reusing a parsed table.
     /// By default a short range can probe only the required index entries
@@ -25,7 +26,7 @@ public sealed class RepositoryOptions
     /// With full verification, fetch walks selected history to shallow
     /// boundaries even on an unchanged poll. Local push checks shared
     /// history on the sender and receiver.
-    /// Status, unstaged diff and hard reset check file contents even when
+    /// Status, unstaged diff, checkout and hard reset check file contents even when
     /// size, modification time and mode match the index. By default an
     /// edit that preserves this metadata can go unnoticed.
     /// Network pushes with full verification read shared trees and blobs
@@ -33,7 +34,7 @@ public sealed class RepositoryOptions
     /// </summary>
     public bool FullVerification { get; init; }
 
-    /// <summary>Read tracked file contents for status, unstaged comparisons and hard reset
+    /// <summary>Read tracked file contents for status, unstaged comparisons, checkout and hard reset
     /// even when the index metadata matches. Does not require walking repository history.
     /// <see cref="FullVerification"/> also enables this check.</summary>
     public bool VerifyWorktreeContent { get; init; }

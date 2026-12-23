@@ -144,14 +144,18 @@ internal sealed class WorktreeChanges(Repository repo, WorktreePaths paths, Canc
             token.ThrowIfCancellationRequested();
             var incoming = staged == next ? entry : next.GetValueOrDefault(name);
             if (!hard && incoming == entry) continue;
-            if (hard && recheck == null && entry == incoming && stats != null && stats.TryGetValue(entry, out var cached) &&
-                cached.Size > 0 && paths.MatchesIndex(name, entry, cached, ref checkedParent))
+            // Checkout checks the old file for edits. Reset can keep a clean
+            // file only if it also matches the target. Apply rechecks paths.
+            bool clean = recheck == null && (!hard || entry == incoming) &&
+                stats != null && stats.TryGetValue(entry, out var cached) && cached.Size > 0 &&
+                paths.MatchesIndex(name, entry, cached, ref checkedParent);
+            if (hard && clean)
             {
                 keep.Add(name);
                 continue;
             }
             recheck?.Add(name);
-            var kind = Inspect(name, out _);
+            var kind = clean ? DiskKind.File : Inspect(name, out _);
             if (kind == DiskKind.Missing) continue;
             if (kind == DiskKind.Directory)
             {
@@ -164,7 +168,7 @@ internal sealed class WorktreeChanges(Repository repo, WorktreePaths paths, Canc
                 keep.Add(name);
                 continue;
             }
-            if (old != null && !old.Matches(name, entry, kind, token))
+            if (!clean && old != null && !old.Matches(name, entry, kind, token))
                 throw new GitWorktreeConflictException(name);
             _remove.Add(name, kind);
             for (int i = name.LastIndexOf('/'); i > 0; i = name.LastIndexOf('/', i - 1))

@@ -411,10 +411,7 @@ public sealed class CheckoutTests : IDisposable
         Assert.Equal(new GitPath("b"), Assert.Single(repo.CompareUnstaged()).Path);
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void TrustsMatchingFileMetadataOnlyWhenOlderThanTheIndex(bool racy)
+    private (Repository Repo, ObjectId Tip) EditWithRestoredTimestamp(bool racy)
     {
         var repo = Repository.Init(Target);
         var tip = Commit(repo, [], ("file", "good"));
@@ -425,7 +422,38 @@ public sealed class CheckoutTests : IDisposable
         File.WriteAllText(At("file"), "oops");
         File.SetLastWriteTimeUtc(At("file"), stamp);
         if (racy) File.SetLastWriteTimeUtc(At(".git/index"), stamp);
+        return (repo, tip);
+    }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void CheckoutRechecksRacyOrStrictFilesBeforeReplacingThem(bool racy)
+    {
+        var (repo, tip) = EditWithRestoredTimestamp(racy);
+        var next = Commit(repo, [tip], ("file", "next"));
+        RepositoryOptions[] strict = [new() { VerifyWorktreeContent = true }, new() { FullVerification = true }];
+        foreach (var options in strict)
+        {
+            var reader = Repository.Open(Target, options);
+            Assert.Throws<GitWorktreeConflictException>(() => reader.CheckoutDetached(next, Ada));
+        }
+        Assert.Equal("oops", File.ReadAllText(At("file")));
+        Assert.Equal(tip, repo.Resolve("HEAD"));
+
+        if (racy)
+            Assert.Throws<GitWorktreeConflictException>(() => repo.CheckoutDetached(next, Ada));
+        else
+            Assert.Equal(next, repo.CheckoutDetached(next, Ada));
+        Assert.Equal(racy ? "oops" : "next", File.ReadAllText(At("file")));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void TrustsMatchingFileMetadataOnlyWhenOlderThanTheIndex(bool racy)
+    {
+        var (repo, tip) = EditWithRestoredTimestamp(racy);
         Assert.Equal(racy, repo.CompareUnstaged().Count != 0);
         repo = Repository.Open(Target);
         Assert.Equal(racy, repo.Status().Count != 0);

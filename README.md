@@ -95,10 +95,10 @@ a packed object it can skip hashing intermediate versions. Corruption
 overwritten by a later delta can go unnoticed. `FullVerification` checks
 every version in the chain.
 
-By default, short ranges may skip excluded history, and lookups may
-inspect only relevant pack index entries
-and packed refs. A fetch can check membership using pack names and offsets
-without checking the whole index checksum or building the reverse index.
+By default, short ranges may skip excluded history. Lookups may inspect
+only relevant pack index entries and packed refs. A fetch can check
+membership using object IDs and offsets without checking the whole
+index checksum or building the reverse index.
 An ordinary object read loads the complete index when needed. Damage
 outside those reads can go unnoticed. On Linux,
 packed ref lookups and known pack misses can reuse unchanged metadata
@@ -210,10 +210,11 @@ compatible edits and raises `GitWorktreeConflictException` on conflicts.
 Checkout and hard reset refuse to overwrite untracked files. Hard reset
 leaves matching files in place.
 
-By default, status, unstaged diff and hard reset can trust the index when
+By default, status, unstaged diff, checkout and hard reset trust the index when
 a regular file's size, modification time and applicable executable mode
-match. Files as new as the index are read again. An edit that preserves
-size and restores an older timestamp can be missed, even by hard reset.
+match. Files as new as the index are read again. If a tool restores an
+older timestamp after a same-size edit, checkout can overwrite the edit
+and hard reset can leave it in place.
 Set `RepositoryOptions.VerifyWorktreeContent` to compare file contents
 regardless of timestamps while keeping ordinary history checks.
 `FullVerification` includes this check.
