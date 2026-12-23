@@ -42,7 +42,9 @@ internal sealed class UntrackedScan(Repository repo, WorktreePaths paths,
             string component = slash < 0 ? exact[prefix.Length..] : exact[prefix.Length..slash];
             entries = entries.Where(entry => paths.Comparer.Equals(Path.GetFileName(entry), component));
         }
-        foreach (var entry in entries.Order(StringComparer.Ordinal))
+        // Preserve deletion order without sorting every tracked file.
+        var candidates = new List<string>();
+        foreach (var entry in entries)
         {
             token.ThrowIfCancellationRequested();
             string component = Path.GetFileName(entry);
@@ -59,6 +61,12 @@ internal sealed class UntrackedScan(Repository repo, WorktreePaths paths,
                 empty = false;
                 continue;
             }
+            candidates.Add(name);
+        }
+        candidates.Sort(StringComparer.Ordinal);
+        foreach (var name in candidates)
+        {
+            token.ThrowIfCancellationRequested();
             var kind = paths.Kind(name);
             if (kind == DiskKind.Missing) throw new IOException("An untracked path disappeared during the scan.");
             bool directory = kind == DiskKind.Directory;
