@@ -42,13 +42,21 @@ public sealed class TreeTests
         Assert.Equal(GitObjectKind.Commit, files[3].Kind);
         Assert.Equal(GitFileMode.Executable, files[4].Mode);
 
+        // Stopping early must never publish an incomplete comparison.
+        var firstChange = repository.Compare(release.Id, tip.Id).First();
         var changes = repository.Compare(release.Id, tip.Id).ToArray();
+        Assert.Equal(firstChange, changes[0]);
         Assert.Equal(["data.bin", ReaderFixture.FilePath, "old.txt", "run.sh"], changes.Select(c => c.Path.ToString()));
         Assert.Equal([GitChangeKind.Added, GitChangeKind.Modified, GitChangeKind.Deleted, GitChangeKind.ModeChanged],
             changes.Select(c => c.Kind));
         Assert.Equal(old, changes[1].Before);
         Assert.Equal(file, changes[1].After);
         Assert.Equal(changes[3].Before!.Value.Id, changes[3].After!.Value.Id);
+        using var cancel = new CancellationTokenSource();
+        using var replay = repository.Compare(release.Id, tip.Id, cancellationToken: cancel.Token).GetEnumerator();
+        Assert.True(replay.MoveNext());
+        cancel.Cancel();
+        Assert.Throws<OperationCanceledException>(() => replay.MoveNext());
         Assert.Empty(repository.Compare(tip.Id, tip.Id));
         using var walker = repository.EnumerateFiles(tip.Id, new CancellationToken(true)).GetEnumerator();
         Assert.Throws<OperationCanceledException>(() => walker.MoveNext());

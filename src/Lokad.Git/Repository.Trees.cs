@@ -205,9 +205,43 @@ public sealed partial class Repository
         // An unchanged root needs no traversal state, even for two
         // different commits. Both commit IDs have already been checked.
         if (before == after) return [];
-        var changes = WalkTrees(before, after, cancellationToken);
+        var changes = before.HasValue && !_layout.FullVerification
+            ? CompareTrees(before.Value, after, cancellationToken)
+            : WalkTrees(before, after, cancellationToken);
         return before.HasValue && options is { Renames: not GitRenameDetection.None }
             ? DetectRenames(changes, options, cancellationToken) : changes;
+    }
+
+    private readonly MetadataCache<(ObjectId Before, ObjectId After), GitChange[]> _comparisons = new(1 << 20);
+
+    // Overlapping history reports compare many of the same tree pairs.
+    // Keep only completed small comparisons, before applying rename options.
+    private IEnumerable<GitChange> CompareTrees(ObjectId before, ObjectId after, CancellationToken token)
+    {
+        var key = (before, after);
+        if (_comparisons.Find(key) is { } cached)
+        {
+            foreach (var change in cached)
+            {
+                token.ThrowIfCancellationRequested();
+                yield return change;
+            }
+            yield break;
+        }
+
+        List<GitChange>? result = [];
+        int cost = 256;
+        foreach (var change in WalkTrees(before, after, token))
+        {
+            if (result != null)
+            {
+                cost += 256 + change.Path.Bytes.Length;
+                if (cost <= 16 * 1024) result.Add(change);
+                else result = null;
+            }
+            yield return change;
+        }
+        if (result != null) _comparisons.Remember(key, result.ToArray(), cost);
     }
 
     private IEnumerable<GitChange> WalkTrees(ObjectId? before, ObjectId after, CancellationToken token)

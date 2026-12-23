@@ -119,6 +119,7 @@ public sealed partial class Repository
         if (prune)
         {
             _trees.Clear();
+            _comparisons.Clear();
             _treeBases.Clear();
             _commits.Clear();
             _blobs.Clear();
