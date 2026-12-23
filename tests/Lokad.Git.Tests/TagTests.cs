@@ -81,11 +81,19 @@ public sealed class TagTests
         Assert.Single(repo.EnumerateTags(["release"], tip));
         Assert.Single(repo.EnumerateTags(["release"], next));
         Assert.Empty(repo.EnumerateTags(["release"], ObjectId.Parse(fixture.FirstCommitId)));
-        Tag(fixture, "release", Commit(fixture, 500));
+        var other = Commit(fixture, 500);
+        Tag(fixture, "release", other);
+        Assert.Empty(repo.EnumerateTags(["release"], next));
+        Assert.Empty(repo.EnumerateTags(["release"], next));
+        var merge = ObjectId.Parse(Commit(fixture, 600, next.ToString(), other));
+        Assert.Single(repo.EnumerateTags(["release"], merge));
         Assert.Empty(repo.EnumerateTags(["release"], next));
         Tag(fixture, "release", fixture.TaggedCommitId);
+        Assert.Single(repo.EnumerateTags(["release"], next));
+        Tag(fixture, "unmerged", other);
+        Assert.Single(repo.EnumerateTags(["release", "unmerged"], next));
         File.WriteAllText(Path.Combine(fixture.DirectoryPath, "shallow"), fixture.TipId + "\n");
-        Assert.Throws<ShallowHistoryException>(() => repo.EnumerateTags(["release"], next).ToArray());
+        Assert.Throws<ShallowHistoryException>(() => repo.EnumerateTags(["release", "unmerged"], next).ToArray());
     }
 
     [Fact]

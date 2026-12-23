@@ -5,7 +5,7 @@ namespace Lokad.Git;
 public sealed partial class Repository
 {
     private const string TagPrefix = "refs/tags/";
-    private sealed record MergedTargets(ObjectId Tip, HashSet<ObjectId> Commits);
+    private sealed record MergedTargets(ObjectId Tip, HashSet<ObjectId> Reachable, HashSet<ObjectId> Unreachable);
     private volatile MergedTargets? _mergedTargets;
 
     /// <summary>
@@ -62,16 +62,23 @@ public sealed partial class Repository
         {
             var shallow = _refs.ReadShallow(cancellationToken);
             if (shallow.Contains(tip.Id)) throw new ShallowHistoryException(tip.Id);
-            // Only reuse proven ancestry. Names and peeled targets can change
-            // between calls, and a new shallow boundary can cut off any path.
+            // A child inherits reachable ancestors. Only the same tip can
+            // reuse exclusions from a completed walk. Always peel tags anew.
             bool cacheable = shallow.Count == 0 && !_layout.FullVerification && candidates.Count <= 4096;
             var known = cacheable ? _mergedTargets : null;
             if (known != null && (known.Tip == tip.Id || tip.Parents.Contains(known.Tip)))
-                missing.ExceptWith(known.Commits);
-            if (missing.Count > 0)
-                FindAncestors(new Stack<ObjectId>(tip.Parents), missing, cancellationToken, shallow);
-            if (cacheable && missing.Count == 0)
-                _mergedTargets = new(tip.Id, candidates.Select(c => c.Commit).ToHashSet());
+                missing.ExceptWith(known.Reachable);
+            if (known?.Tip != tip.Id || !missing.IsSubsetOf(known.Unreachable))
+            {
+                if (missing.Count > 0)
+                    FindAncestors(new Stack<ObjectId>(tip.Parents), missing, cancellationToken, shallow);
+                if (cacheable)
+                {
+                    var reachable = candidates.Select(c => c.Commit).ToHashSet();
+                    reachable.ExceptWith(missing);
+                    _mergedTargets = new(tip.Id, reachable, missing);
+                }
+            }
         }
         foreach (var candidate in candidates)
         {
