@@ -14,7 +14,7 @@ public sealed class WirePackTests
         using var local = new ReaderFixture(false, false, empty: true);
         byte[] first = [98, 98, 98], second = [99, 96, 99];
         Assert.Equal(SmallInflater.Adler32(first), SmallInflater.Adler32(second));
-        byte[] large = new byte[(2 << 20) + 1];
+        byte[] large = new byte[(4 << 20) + 1];
         new Random(1729).NextBytes(large);
         var rows = new[] { first, second, large, first[..1] }.Select(x => PackFixture.Blob(x)).ToArray();
         string file = PackFixture.Write(Path.Combine(remote.DirectoryPath, "objects/pack"), false, rows);
@@ -25,7 +25,42 @@ public sealed class WirePackTests
         wire.Ingest(input);
         incoming.Prepare(default);
         incoming.Publish(default);
-        foreach (var row in rows) repo.ReadObject(ObjectId.Parse(row.Id)).Dispose();
+        foreach (var row in rows)
+        {
+            var id = ObjectId.Parse(row.Id);
+            using var received = wire.Find(id);
+            Assert.NotNull(received);
+            byte[] bytes = new byte[received.Length];
+            received.Content.ReadExactly(bytes);
+            Assert.Equal(row.Data, bytes);
+            repo.ReadObject(id).Dispose();
+        }
+    }
+
+    [Fact]
+    public void AppendingADeltaCanSpillItsOpenBase()
+    {
+        using var remote = new ReaderFixture(false, false, empty: true);
+        using var local = new ReaderFixture(false, false, empty: true);
+        var repo = Repository.Open(local.DirectoryPath);
+        var basis = PackFixture.Blob("abc"u8.ToArray());
+        var filler = PackFixture.Blob(new byte[(4 << 20) - basis.Data.Length]);
+        var result = PackFixture.Blob("abcd"u8.ToArray());
+        string file = PackFixture.Write(Path.Combine(remote.DirectoryPath, "objects/pack"), false,
+            [basis, filler, result], (stream, i) =>
+            {
+                if (i == 0) PackFixture.WriteEntry(stream, 3, basis.Data);
+                if (i == 1) PackFixture.WriteEntry(stream, 3, filler.Data);
+                if (i == 2) PackFixture.WriteEntry(stream, 7, [3, 4, 0x90, 3, 1, (byte)'d'], Convert.FromHexString(basis.Id));
+            });
+        using var input = File.OpenRead(file);
+        using var incoming = new IncomingPack(repo);
+        using var wire = new WirePack(repo, incoming, default);
+        wire.Ingest(input);
+        using var delta = wire.Find(ObjectId.Parse(result.Id));
+        Assert.NotNull(delta);
+        using var reader = new StreamReader(delta.Content);
+        Assert.Equal("abcd", reader.ReadToEnd());
     }
 
     [Theory]

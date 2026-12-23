@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Buffers.Binary;
 using System.IO.Compression;
 using System.Security.Cryptography;
@@ -5,12 +6,15 @@ using System.Security.Cryptography;
 namespace Lokad.Git;
 
 // A wire pack has no index. Validate its trailer before inflation, then
-// index objects as their bases become available. Keep expanded objects
-// and deferred programs in one private file until publication.
+// index objects as their bases become available. Keep recent payloads
+// in memory and spill older ones to a private file.
 internal sealed class WirePack(Repository repo, IncomingPack output, CancellationToken token,
     long budget = 16L << 30) : IDisposable
 {
-    private readonly FileStream _scratch = Scratch.CreateFile();
+    private const int WindowSize = 4 << 20;
+    private MemoryStream? _window;
+    private FileStream? _scratch;
+    private long _spilled;
     private readonly IncrementalHash _hash = IncrementalHash.CreateHash(repo.Format.HashAlgorithm());
     private readonly Dictionary<long, Payload> _resolved = [];
     private long _remaining = budget;
@@ -24,7 +28,13 @@ internal sealed class WirePack(Repository repo, IncomingPack output, Cancellatio
     public void Dispose()
     {
         _hash.Dispose();
-        _scratch.Dispose();
+        if (_window != null)
+        {
+            ArrayPool<byte>.Shared.Return(_window.GetBuffer());
+            _window.Dispose();
+            _window = null;
+        }
+        _scratch?.Dispose();
     }
 
     // The bytes in each slice were hashed as they were expanded. Keep them
@@ -243,7 +253,17 @@ internal sealed class WirePack(Repository repo, IncomingPack output, Cancellatio
         Charge(length);
         if (kind is GitObjectKind.Commit or GitObjectKind.Tree or GitObjectKind.Tag && length > 64L << 20)
             throw new NotSupportedException("Transfer metadata exceeds 64 MiB.");
-        long start = _scratch.Position = _scratch.Length;
+        _window ??= new MemoryStream(ArrayPool<byte>.Shared.Rent(WindowSize), 0, WindowSize,
+            writable: true, publiclyVisible: true);
+        long start = _spilled + _window.Position;
+        // Spill only between payloads so each slice has a single backing store.
+        if (length > WindowSize - _window.Position)
+        {
+            _scratch ??= Scratch.CreateFile(bufferSize: 1);
+            _scratch.Write(_window.GetBuffer().AsSpan(0, (int)_window.Position));
+            _window.Position = 0;
+            _spilled = start;
+        }
         // A delta program has no object ID. Hash only its reconstructed object.
         bool whole = kind != default;
         if (whole)
@@ -251,7 +271,12 @@ internal sealed class WirePack(Repository repo, IncomingPack output, Cancellatio
             Span<byte> header = stackalloc byte[32];
             _hash.AppendData(header[..GitObject.WriteHeader(header, kind, length)]);
         }
-        GitObject.CopyAndHash(stream, _scratch, length, whole ? _hash : null, token);
+        if (length > WindowSize)
+        {
+            GitObject.CopyAndHash(stream, _scratch!, length, whole ? _hash : null, token);
+            _spilled += length;
+        }
+        else GitObject.CopyAndHash(stream, _window, length, whole ? _hash : null, token);
         Span<byte> digest = stackalloc byte[32];
         var id = whole ? new ObjectId(digest[.._hash.GetHashAndReset(digest)]) : default;
         return (id, new(start, length, kind, depth));
@@ -289,13 +314,9 @@ internal sealed class WirePack(Repository repo, IncomingPack output, Cancellatio
         return Append(delta, delta.Length, basis.Kind, basis.Depth + 1);
     }
 
-    private Slice Open(Payload data)
-    {
-        _scratch.Flush();
-        return new Slice(_scratch, data.Start, data.Length);
-    }
+    private Slice Open(Payload data) => new(this, data.Start, data.Length);
 
-    private sealed class Slice(FileStream file, long start, long length) : ReadOnlyStream
+    private sealed class Slice(WirePack pack, long start, long length) : ReadOnlyStream
     {
         public override long Length => length;
         public override long Position { get; set; }
@@ -304,7 +325,12 @@ internal sealed class WirePack(Repository repo, IncomingPack output, Cancellatio
             if (Position < 0 || Position > length) throw new InvalidDataException("Invalid transfer object offset.");
             int count = (int)Math.Min(buffer.Length, length - Position);
             if (count == 0) return 0;
-            int n = RandomAccess.Read(file.SafeFileHandle, buffer[..count], start + Position);
+            // Appending a delta may have spilled its basis since Open.
+            int n = count;
+            if (start < pack._spilled)
+                n = RandomAccess.Read(pack._scratch!.SafeFileHandle, buffer[..count], start + Position);
+            else
+                pack._window!.GetBuffer().AsSpan((int)(start - pack._spilled + Position), count).CopyTo(buffer);
             Position += n;
             return n;
         }

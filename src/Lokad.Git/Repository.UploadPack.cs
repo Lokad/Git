@@ -70,7 +70,8 @@ public sealed partial class Repository
         }
         if (requested.Count > 0)
         {
-            using var stream = Scratch.CreateFile();
+            // Zlib reads past each member. Keep nearby rewinds in the same buffer.
+            using var stream = Scratch.CreateFile(bufferSize: 128 * 1024);
             // The previous tips of changed branches are the most useful
             // common bases. Give them priority in the single negotiation round.
             var prior = selection.Destinations
