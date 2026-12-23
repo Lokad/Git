@@ -138,10 +138,23 @@ internal sealed partial class PackStore
 
         // OFS_DELTA stores a distance instead of a name. Verify the
         // base against the ID at the corresponding offset table slot.
+        // Cap cumulative scans per cursor at 64 MiB. Delta-heavy walks
+        // then switch to the general reader's reverse index.
+        private int _remainingOffsets = (64 << 20) / sizeof(int);
+        private byte[]? _offsets;
+
         private int BaseOrdinal(int offset)
         {
-            if (_columns is null || count > 65536) return -1;
-            return MemoryMarshal.Cast<byte, int>(_columns.AsSpan(_nameBytes + 4 * count, 4 * count)).IndexOf(
+            if (count > _remainingOffsets) return -1;
+            _remainingOffsets -= count;
+            if (_columns is null && _offsets is null)
+            {
+                _offsets = ArrayPool<byte>.Shared.Rent(4 * count);
+                index.ReadExactly(_offsets.AsSpan(0, 4 * count), PackIndex.NamesStart + count * (width + 4));
+            }
+            var offsets = _columns is null ? _offsets.AsSpan(0, 4 * count)
+                : _columns.AsSpan(_nameBytes + 4 * count, 4 * count);
+            return MemoryMarshal.Cast<byte, int>(offsets).IndexOf(
                 BitConverter.IsLittleEndian ? BinaryPrimitives.ReverseEndianness(offset) : offset);
         }
 
@@ -180,14 +193,16 @@ internal sealed partial class PackStore
             uint offset = ReadNumber(crc + 4 * count);
             long available = pack.Length - width - offset;
             if (offset is < 12 or > int.MaxValue || available < 10) return null;
-            // Allow up to 20 header bytes for the size and base distance.
-            pack.SeekCommit(offset, offset + Math.Min(available, 1024 + 20));
+            // Allow for the size header and either form of delta base.
+            pack.SeekCommit(offset, offset + Math.Min(available, 1024 + 10 + width));
             int first = ReadByte(pack);
             int kind = (first >> 4) & 7;
-            if (kind is not (1 or 6)) return null;
+            if (kind is not (1 or 6 or 7)) return null;
             long length = ReadLength(pack, first);
             if (length > GitObject.BufferedLimit) return null;
             long distance = kind == 6 ? ReadDistance(pack) : 0;
+            Span<byte> name = stackalloc byte[width];
+            if (kind == 7) pack.ReadExactly(name);
             int bytes = (int)(pack.Position - offset);
             if (available <= bytes) return null;
             pack.Position = offset;
@@ -199,12 +214,20 @@ internal sealed partial class PackStore
             if (Crc32.Append(0, entry[..(bytes + used)]) != ReadNumber(crc)) return null;
             if (kind == 1) return GitObject.VerifyBuffer(id, GitObjectKind.Commit, payload);
 
-            if (distance <= 0 || distance > offset - 12) return null;
-            int basisOrdinal = BaseOrdinal((int)(offset - distance));
-            if (basisOrdinal < 0) return null;
-            Span<byte> name = stackalloc byte[width];
-            if (_nameBytes == 0) index.ReadExactly(name, PackIndex.NamesStart + width * basisOrdinal);
-            else _columns.AsSpan(width * basisOrdinal, width).CopyTo(name);
+            int basisOrdinal;
+            if (kind == 6)
+            {
+                if (distance <= 0 || distance > offset - 12) return null;
+                basisOrdinal = BaseOrdinal((int)(offset - distance));
+                if (basisOrdinal < 0) return null;
+                if (_nameBytes == 0) index.ReadExactly(name, PackIndex.NamesStart + width * basisOrdinal);
+                else _columns.AsSpan(width * basisOrdinal, width).CopyTo(name);
+            }
+            else
+            {
+                basisOrdinal = Find(index, header, width, new ObjectId(name), _nameBytes == 0 ? null : _columns);
+                if (basisOrdinal < 0) return null;
+            }
             using var basis = Read(new ObjectId(name), basisOrdinal, cursor, token, pending + 1, out depth);
             if (basis is null) return null;
             cursor.RememberBase(basis, depth++);
@@ -218,6 +241,7 @@ internal sealed partial class PackStore
         public void Dispose()
         {
             if (_columns is not null) ArrayPool<byte>.Shared.Return(_columns);
+            if (_offsets is not null) ArrayPool<byte>.Shared.Return(_offsets);
             pack.Dispose();
             file.Dispose();
             index.Dispose();

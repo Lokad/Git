@@ -148,7 +148,7 @@ public sealed class RangeIndexTests
     [InlineData(true, 2, true)]
     [InlineData(false, 32, false)]
     [InlineData(true, 33, false)]
-    public void OffsetDeltasVerifyEveryBaseAndFallBackAtTheDepthLimit(bool sha256, int depth, bool corrupt)
+    public void DeltasVerifyEveryBaseAndFallBackAtTheDepthLimit(bool sha256, int depth, bool corrupt)
     {
         using var fixture = new ReaderFixture(sha256, false, empty: true);
         var rows = Enumerable.Range(0, depth + 1).Select(i =>
@@ -166,7 +166,9 @@ public sealed class RangeIndexTests
                 // Copy three bytes. Even when the next delta overwrites
                 // the damaged fourth byte, the bad version must fail.
                 byte value = corrupt && i == 1 ? (byte)99 : (byte)i;
-                PackFixture.WriteEntry(file, 6, [4, 4, 0x90, 3, 1, value], [checked((byte)(start - previous))]);
+                byte[] edit = [4, 4, 0x90, 3, 1, value];
+                if (i % 2 == 0) PackFixture.WriteEntry(file, 7, edit, Convert.FromHexString(rows[i - 1].Id));
+                else PackFixture.WriteEntry(file, 6, edit, [checked((byte)(start - previous))]);
             }
             previous = start;
         });
