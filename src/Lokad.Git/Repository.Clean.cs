@@ -66,9 +66,9 @@ public sealed partial class Repository
     {
         if (IsBare) throw new InvalidOperationException("A working tree is required.");
         var layout = _layout.PreviewConfig(Path.Combine(CommonDirectory, "config"));
-        // PreviewConfig checks the store and format. Verified tree bytes are
-        // independent of worktree settings. Strict operations reread storage.
-        var current = new Repository(layout, trees: layout.FullVerification ? null : _trees);
+        // PreviewConfig checks the store and format. Share verified trees
+        // and pack indexes, but reopen packs and recheck index metadata.
+        var current = new Repository(layout, clock: null, reuse: layout.FullVerification ? null : this);
         if (destructive)
         {
             var remote = current.FindRemote("origin");

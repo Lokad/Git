@@ -109,7 +109,7 @@ internal sealed class WorktreePaths
     }
 
     internal Dictionary<string, GitTreeEntry> Validate(IEnumerable<GitTreeEntry> files, CancellationToken token,
-        HashSet<GitPath>? changed = null)
+        Dictionary<GitPath, GitChange>? changed = null)
     {
         var entries = new Dictionary<string, GitTreeEntry>(Comparer);
         var directories = new Dictionary<string, string>(Comparer);
@@ -130,7 +130,7 @@ internal sealed class WorktreePaths
                 if (directories[parent] != parent) throw new InvalidDataException("Colliding checkout directories.");
                 break;
             }
-            if (changed != null && (changed.Contains(file.Path) || Comparer.Equals(Path.GetFileName(path), ".gitattributes")))
+            if (changed != null && (changed.ContainsKey(file.Path) || Comparer.Equals(Path.GetFileName(path), ".gitattributes")))
                 entries.Add(path, file);
             if (file.Mode == GitFileMode.SymbolicLink && Path.GetFileName(path).ToLowerInvariant() is
                 ".gitmodules" or ".gitattributes" or ".gitignore")

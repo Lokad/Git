@@ -29,10 +29,24 @@ internal sealed class WorktreeChanges(Repository repo, WorktreePaths paths, Canc
         var files = conflicted ? index.DistinctBy(e => e.Path) : index;
         // Validate every name, but checkout only needs changed entries and
         // the attribute files governing their conversion.
-        HashSet<GitPath>? changed = hard ? null : [];
+        Dictionary<GitPath, GitChange>? changed = hard ? null : [];
         var result = changed == null ? ResetIndex(target, index) : CheckoutIndex(current, target, index, changed);
         var staged = paths.Validate(files.Select(e => e.File), token, changed);
-        var next = result == index ? staged : paths.Validate(result.Select(e => e.File), token, changed);
+        var next = staged;
+        if (result != index)
+        {
+            // Content edits cannot introduce a path collision or a new symlink.
+            if (changed != null && changed.Values.All(c => c.Kind == GitChangeKind.Modified))
+            {
+                next = new(staged.Count, paths.Comparer);
+                foreach (var (name, entry) in staged)
+                {
+                    token.ThrowIfCancellationRequested();
+                    next.Add(name, changed.TryGetValue(entry.Path, out var change) ? change.After!.Value : entry);
+                }
+            }
+            else next = paths.Validate(result.Select(e => e.File), token, changed);
+        }
 
         // A change of attributes can change the bytes of an unchanged blob.
         if (stats != null && staged != next && staged.Keys.Concat(next.Keys).Any(name =>
@@ -63,7 +77,7 @@ internal sealed class WorktreeChanges(Repository repo, WorktreePaths paths, Canc
     }
 
     private IReadOnlyList<GitIndexEntry> CheckoutIndex(ObjectId? current, ObjectId target, GitIndexEntry[] index,
-        HashSet<GitPath> changed)
+        Dictionary<GitPath, GitChange> changed)
     {
         // Both inputs are in Git byte order. Carry staged edits outside
         // the diff, including edits in subtrees with identical tree IDs.
@@ -71,7 +85,7 @@ internal sealed class WorktreeChanges(Repository repo, WorktreePaths paths, Canc
         int i = 0;
         foreach (var change in repo.Compare(current, target, cancellationToken: token))
         {
-            changed.Add(change.Path);
+            changed.Add(change.Path, change);
             result ??= new(index.Length);
             int start = i;
             while (i < index.Length && index[i].Path.CompareTo(change.Path) < 0) i++;

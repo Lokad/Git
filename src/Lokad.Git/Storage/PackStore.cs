@@ -14,6 +14,7 @@ internal sealed partial class PackStore(string objectsDirectory, GitObjectFormat
     private const int MaxSpillToCache = 8 * Scratch.MemoryLimit;
     private readonly string _directory = Path.Combine(objectsDirectory, "pack");
     private readonly PackIndexCache _indexes = cache ?? new(CacheLimit);
+    internal PackIndexCache Indexes => _indexes;
     private readonly Lock _loadIndex = new();
     private sealed record Snapshot(PackIndex Index, byte[] Contents);
     private volatile Snapshot? _snapshot;

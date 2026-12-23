@@ -17,18 +17,19 @@ public sealed partial class Repository
     private sealed record CommitBytes(ObjectId Id, byte[] Data, ObjectId Source);
     private CommitBytes? _peeled;
 
-    internal Repository(RepositoryLayout layout, TimeProvider? clock = null,
-        MetadataCache<ObjectId, TreeData>? trees = null)
+    internal Repository(RepositoryLayout layout, TimeProvider? clock = null) : this(layout, clock, null) { }
+
+    private Repository(RepositoryLayout layout, TimeProvider? clock, Repository? reuse)
     {
         _layout = layout;
-        _trees = trees ?? new(4 * 1024 * 1024, ObjectId.DigestComparer.Instance);
+        _trees = reuse?._trees ?? new(4 * 1024 * 1024, ObjectId.DigestComparer.Instance);
         _refs = new RefStore(layout, clock);
         _refs.CheckHistoryOverrides();
         string objects = Path.Combine(layout.CommonDirectory, "objects");
         if (File.Exists(Path.Combine(objects, "info", "alternates")))
             throw new NotSupportedException("Alternate object directories are unsupported.");
         _loose = new LooseStore(objects, Format);
-        _packs = new PackStore(objects, Format, fullVerification: layout.FullVerification);
+        _packs = new PackStore(objects, Format, reuse?._packs.Indexes, fullVerification: layout.FullVerification);
     }
 
     /// <summary>Discovers a repository from a directory or gitfile.</summary>

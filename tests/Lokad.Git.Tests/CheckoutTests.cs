@@ -177,6 +177,24 @@ public sealed class CheckoutTests : IDisposable
     }
 
     [Fact]
+    public void CheckoutReusesNamesButChecksChangedAttributesAndLinkTypes()
+    {
+        var repo = Repository.Init(Target);
+        var first = Commit(repo, [], (".gitattributes", "*.txt text eol=lf\n"), ("a.txt", "old\n"));
+        var next = Commit(repo, [first], (".gitattributes", "*.txt text eol=crlf\n"), ("a.txt", "new\n"));
+        repo.HardReset(first, Ada);
+        repo.CheckoutDetached(next, Ada);
+        Assert.Equal("new\r\n", File.ReadAllText(At("a.txt")));
+
+        var link = repo.WriteObject(GitObjectKind.Blob, "a.txt"u8);
+        var tree = repo.WriteTree(repo.EnumerateFiles(next).Select(file =>
+            file.Path == new GitPath(".gitattributes") ? file with { Mode = GitFileMode.SymbolicLink, Id = link } : file).ToArray());
+        var unsafeTip = repo.WriteCommit(tree, [next], Author, Actor, "control link\n"u8);
+        Assert.Throws<InvalidDataException>(() => repo.CheckoutDetached(unsafeTip, Ada));
+        Assert.Equal(next, repo.Resolve("HEAD"));
+    }
+
+    [Fact]
     public void CheckoutChecksNewNamesAgainstUnchangedFiles()
     {
         var repo = Repository.Init(Target);
