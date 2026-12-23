@@ -123,31 +123,49 @@ public sealed partial class Repository
                 yield return commit;
     }
 
-    // If every path ends at left, every visited commit is a descendant
-    // of left. None can also be its ancestor. Seeing any other root
-    // invalidates that proof, even with perfectly ordered timestamps.
-    // Buffer the result until we know, bounding both size and work on
-    // divergent or long histories before falling back to the full walk.
+    // If all paths end on the same linear segment of left's history,
+    // none of the remaining commits can be ancestors of left. A merge on
+    // that segment would invalidate the proof, regardless of timestamps.
     private List<GitCommit>? TryShortRange(ObjectId left, ObjectId right, CancellationToken token)
     {
         using var cursor = new PackStore.Cursor(_packs, probeIndex: true);
-        var cutoff = ReadCommit(left, token, cursor).Committer.When;
-        int older = 0;
+        var boundary = ReadCommit(left, token, cursor);
+        HashSet<ObjectId> seen = [left];
         var range = new List<GitCommit>();
         int remaining = 12 << 20;
-        foreach (var commit in WalkByTime(right, null, [left], token, shared: cursor))
+        if (Collect(seen)) return range;
+        if (range.Count == 1024) return null;
+
+        // A side branch can fork just before left. Retry once if the
+        // linear history reaches a commit discovered by the first walk.
+        var excluded = new HashSet<ObjectId> { left };
+        while (remaining > 0 && boundary.Parents.Count == 1 && excluded.Count <= range.Count)
         {
-            if (commit.Parents.Count == 0 || range.Count == 1024 || commit.CacheCost > remaining)
-                return null;
-            // Older dates often mean a side branch forked before left.
-            // Allow some clock skew. Dates only trigger the full walk,
-            // never a decision to include or exclude a commit.
-            if (commit.Committer.When < cutoff && ++older == 5)
-                return null;
-            remaining -= commit.CacheCost;
-            range.Add(commit);
+            var parent = boundary.Parents[0];
+            if (!excluded.Add(parent)) break;
+            boundary = ReadCommit(parent, token, cursor);
+            remaining -= boundary.CacheCost;
+            if (seen.Contains(parent))
+            {
+                range.Clear();
+                return Collect(excluded) ? range : null;
+            }
         }
-        return range;
+        return null;
+
+        bool Collect(HashSet<ObjectId> visited)
+        {
+            int older = 0;
+            foreach (var commit in WalkByTime(right, null, visited, token, shared: cursor))
+            {
+                remaining -= commit.CacheCost;
+                if (remaining < 0 || commit.Parents.Count == 0 || range.Count == 1024) return false;
+                // Clock skew may trigger a fallback but never determines membership.
+                if (commit.Committer.When < boundary.Committer.When && ++older == 5) return false;
+                range.Add(commit);
+            }
+            return true;
+        }
     }
 
     // For left..right, every commit on the left is excluded regardless of
