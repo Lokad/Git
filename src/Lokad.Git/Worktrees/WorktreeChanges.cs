@@ -67,7 +67,7 @@ internal sealed class WorktreeChanges(Repository repo, WorktreePaths paths, Canc
         // A change of attributes can change the bytes of an unchanged blob.
         if (stats != null && staged != next && (only ?? staged.Keys.Concat(next.Keys)).Any(name =>
             paths.Comparer.Equals(Path.GetFileName(name), ".gitattributes") &&
-            staged.GetValueOrDefault(name) != next.GetValueOrDefault(name)))
+            !WorktreeAttributes.SameRules(repo, name, staged.GetValueOrDefault(name), next.GetValueOrDefault(name), token)))
             stats.Clear();
         PrepareFiles(staged, next, hard, only);
         return result;

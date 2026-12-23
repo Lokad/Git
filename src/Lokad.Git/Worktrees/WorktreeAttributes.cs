@@ -16,7 +16,8 @@ internal sealed class WorktreeAttributes
     private readonly WorktreePaths _paths;
     private readonly Dictionary<string, GitTreeEntry> _index;
     private readonly bool _preferWorking;
-    private int _budget = 4 << 20;
+    private const int Limit = 4 << 20;
+    private int _budget = Limit;
 
     internal WorktreeAttributes(Repository repo, WorktreePaths paths, Dictionary<string, GitTreeEntry> entries,
         CancellationToken token, bool preferWorking = false)
@@ -71,19 +72,39 @@ internal sealed class WorktreeAttributes
         return rules;
     }
 
-    private List<Rule> Load(Stream stream, string file, CancellationToken token)
+    // Comments and blank lines cannot affect the checkout of unchanged blobs.
+    internal static bool SameRules(Repository repo, string name, GitTreeEntry before, GitTreeEntry after,
+        CancellationToken token)
     {
-        var rules = new List<Rule>();
-        if (stream.Length > _budget) throw new NotSupportedException("Attributes exceed 4 MiB.");
+        if (before == after) return true;
+        if (before.Mode is not (GitFileMode.Regular or GitFileMode.Executable) || before.Mode != after.Mode)
+            return false;
+        using var left = repo.OpenBlob(before.Id, token);
+        using var right = repo.OpenBlob(after.Id, token);
+        return left.Length <= Limit && right.Length <= Limit &&
+            Lines(left, name, token).SequenceEqual(Lines(right, name, token));
+    }
+
+    private static IEnumerable<string> Lines(Stream stream, string file, CancellationToken token)
+    {
         var data = new byte[stream.Length];
-        _budget -= data.Length;
         stream.ReadExactly(data);
         using var lines = new StringReader(WorktreePaths.DecodeRules(data, file));
         while (lines.ReadLine() is { } line)
         {
             token.ThrowIfCancellationRequested();
             line = line.TrimStart(' ', '\t');
-            if (line.Length == 0 || line[0] == '#') continue;
+            if (line.Length > 0 && line[0] != '#') yield return line;
+        }
+    }
+
+    private List<Rule> Load(Stream stream, string file, CancellationToken token)
+    {
+        var rules = new List<Rule>();
+        if (stream.Length > _budget) throw new NotSupportedException("Attributes exceed 4 MiB.");
+        _budget -= (int)stream.Length;
+        foreach (var line in Lines(stream, file, token))
+        {
             if (line[0] is '"' or '!' || line.StartsWith("[attr]", StringComparison.Ordinal) || line.Contains('\0'))
                 throw new NotSupportedException("Unsupported attributes pattern or macro.");
             string[] fields = line.Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries);
