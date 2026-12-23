@@ -206,7 +206,7 @@ internal sealed partial class PackStore(string objectsDirectory, GitObjectFormat
             _bases ??= new(ObjectId.DigestComparer.Instance);
             if (_bases.ContainsKey(basis.Id)) return;
             int cost = (int)basis.Length + 256;
-            if (_baseCost + cost > 1024 * 1024)
+            if (_baseCost + cost > 32 * 1024 * 1024)
             {
                 _bases.Clear();
                 _baseCost = 0;
@@ -656,7 +656,8 @@ internal sealed partial class PackStore(string objectsDirectory, GitObjectFormat
         // Only use a batch when at least three quarters of its lanes
         // could be filled. Larger versions resume on the streaming path.
         int pending = deltas.Count;
-        if (pending >= 12 && current.Kind == GitObjectKind.Blob &&
+        // A traversal can reuse intermediate bases across many related files.
+        if (traversal == null && pending >= 12 && current.Kind == GitObjectKind.Blob &&
             current.Length <= Sha1Batch.BlobLimit && format == GitObjectFormat.Sha1 &&
             Avx2.IsSupported && Ssse3.IsSupported && current.Content is MemoryStream content &&
             ReadSmallBlobs(pack, deltas, content, token) is { } blob)
