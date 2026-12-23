@@ -149,15 +149,17 @@ internal sealed class WorktreeChanges(Repository repo, WorktreePaths paths, Canc
         // only needs paths that failed the metadata check.
         List<string>? recheck = hard && staged == next && stats != null ? [] : null;
         var keep = new HashSet<string>(paths.Comparer);
-        foreach (var (name, entry) in Entries(staged, only))
+        string? checkedParent = null;
+        var candidates = recheck == null ? Entries(staged, only) : paths.Unmatched(staged, stats, reading: false, token);
+        foreach (var (name, entry) in candidates)
         {
             token.ThrowIfCancellationRequested();
             var incoming = staged == next ? entry : next.GetValueOrDefault(name);
             if (!hard && incoming == entry) continue;
-            if (hard && entry == incoming && stats != null && stats.TryGetValue(entry, out var cached) &&
-                cached.Size > 0 && paths.MatchesIndex(name, entry, cached))
+            if (hard && recheck == null && entry == incoming && stats != null && stats.TryGetValue(entry, out var cached) &&
+                cached.Size > 0 && paths.MatchesIndex(name, entry, cached, ref checkedParent))
             {
-                if (recheck == null) keep.Add(name);
+                keep.Add(name);
                 continue;
             }
             recheck?.Add(name);

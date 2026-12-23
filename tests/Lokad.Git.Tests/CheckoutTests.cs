@@ -228,6 +228,23 @@ public sealed class CheckoutTests : IDisposable
     }
 
     [Fact]
+    public void LargeIndexProbesPreservePathOrderAndSurfaceNestedRepositories()
+    {
+        var repo = Repository.Init(Target);
+        var blob = repo.WriteObject(GitObjectKind.Blob, "data"u8);
+        var entries = Enumerable.Range(0, 2048).Select(i => new GitIndexEntry(
+            new(new GitPath($"dir/file{i:D4}"), GitFileMode.Regular, blob))).ToArray();
+        var stats = entries.ToDictionary(e => e.File, _ => new IndexStat(DateTime.UnixEpoch.AddDays(10000), 4));
+        using (var stream = File.Create(At(".git/index")))
+            WorktreeIndex.Write(stream, repo.Format, entries, default, 2, stats);
+
+        Assert.Equal(entries.Select(e => e.Path), repo.CompareUnstaged().Select(c => c.Path));
+        Repository.Init(At("dir"));
+        var error = Assert.Throws<GitWorktreeConflictException>(() => repo.CompareUnstaged());
+        Assert.Equal(new GitPath("dir"), error.Path);
+    }
+
+    [Fact]
     public void CheckoutRechecksCaseCollisionsWhenIgnoreCaseChanges()
     {
         var repo = Repository.Init(Target);

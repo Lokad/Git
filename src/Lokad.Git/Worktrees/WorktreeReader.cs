@@ -12,7 +12,7 @@ internal sealed class WorktreeReader(Repository repo, WorktreePaths paths,
     internal IEnumerable<GitChange> Changes(HashSet<GitPath>? conflicts = null,
         Func<Stream, byte[]>? inspect = null)
     {
-        foreach (var (name, entry) in index)
+        foreach (var (name, entry) in paths.Unmatched(index, stats, reading: true, token))
         {
             if (conflicts?.Contains(entry.Path) == true) continue;
             var disk = Read(name, entry, false, inspect);
@@ -24,9 +24,6 @@ internal sealed class WorktreeReader(Repository repo, WorktreePaths paths,
         Func<Stream, byte[]>? inspect = null)
     {
         token.ThrowIfCancellationRequested();
-        if (previous is { } tracked && stats != null && stats.TryGetValue(tracked, out var cached) &&
-            paths.MatchesIndex(name, tracked, cached, index))
-            return tracked;
         var kind = paths.Inspect(name, !write && previous.HasValue ? index : null);
         if (kind == DiskKind.Missing) return null;
         if (kind == DiskKind.Directory)

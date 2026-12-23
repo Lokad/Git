@@ -31,8 +31,9 @@ else
 }
 ```
 
-Each local operation runs on one thread. To use multiple cores, run
-[independent reads in parallel](docs/libgit2-performance.md#scaling-reads-across-cores)
+Status, unstaged comparisons and hard reset can check file metadata in
+parallel on large indexes. Other local operations run on one thread.
+You can run [independent reads in parallel](docs/libgit2-performance.md#scaling-reads-across-cores)
 on the same `Repository`. Network transfers use asynchronous I/O.
 
 ## Inspect a release without a checkout

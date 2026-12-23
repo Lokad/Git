@@ -54,17 +54,54 @@ internal sealed class WorktreePaths
         Kind(directory + "/HEAD") == DiskKind.File && Kind(directory + "/objects") == DiskKind.Directory &&
         Kind(directory + "/refs") == DiskKind.Directory && readIndex?.ContainsKey(directory + "/HEAD") != true;
 
+    // Like Git's index preload, probe disjoint ranges of a large index.
+    // Keep path order and all content reads and writes on the caller's thread.
+    internal IEnumerable<KeyValuePair<string, GitTreeEntry>> Unmatched(Dictionary<string, GitTreeEntry> files,
+        Dictionary<GitTreeEntry, IndexStat>? stats, bool reading, CancellationToken token)
+    {
+        if (stats == null || stats.Count == 0) return files;
+        int workers = Math.Min(Math.Min(Environment.ProcessorCount, 16), files.Count / 1000);
+        if (workers < 2)
+        {
+            string? parent = null;
+            return files.Where(file => !Matches(file, ref parent));
+        }
+
+        var entries = files.ToArray();
+        try
+        {
+            Parallel.For(0, workers, part =>
+            {
+                string? parent = null;
+                int end = entries.Length * (part + 1) / workers;
+                for (int i = entries.Length * part / workers; i < end; i++)
+                    if (Matches(entries[i], ref parent)) entries[i] = default;
+            });
+        }
+        catch (AggregateException error)
+        {
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(error.InnerExceptions[0]);
+        }
+        return entries.Where(file => file.Key != null);
+
+        bool Matches(KeyValuePair<string, GitTreeEntry> file, ref string? parent)
+        {
+            token.ThrowIfCancellationRequested();
+            return stats.TryGetValue(file.Value, out var cached) && cached.Size > 0 &&
+                MatchesIndex(file.Key, file.Value, cached, ref parent, reading ? files : null);
+        }
+    }
+
     // Only reuse a checked parent for consecutive metadata probes. Content
     // reads and mutations still inspect the entire path independently.
-    private string? _checkedParent;
-    internal bool MatchesIndex(string name, GitTreeEntry entry, IndexStat cached,
+    internal bool MatchesIndex(string name, GitTreeEntry entry, IndexStat cached, ref string? checkedParent,
         Dictionary<string, GitTreeEntry>? readIndex = null)
     {
         int slash = name.LastIndexOf('/');
-        if (slash >= 0 && !name.AsSpan(0, slash).SequenceEqual(_checkedParent))
+        if (slash >= 0 && !name.AsSpan(0, slash).SequenceEqual(checkedParent))
         {
             if (!ParentsPresent(name, readIndex)) return false;
-            _checkedParent = name[..slash];
+            checkedParent = name[..slash];
         }
         var file = new FileInfo(Full(name));
         return file.Exists && (file.Attributes & FileAttributes.ReparsePoint) == 0 &&
