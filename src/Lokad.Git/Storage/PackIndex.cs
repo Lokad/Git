@@ -76,7 +76,8 @@ internal sealed class PackIndex
 
         // Above the 16-bit ordinal limit, rank the entry starts in
         // physical pack order without sorting every offset.
-        if (count > ushort.MaxValue && largeBytes == 0 && TryBuildBlocks(token, out _last) is { } blocks)
+        bool rankOffsets = count > ushort.MaxValue && largeBytes == 0;
+        if (rankOffsets && TryBuildBlocks(token, out _last) is { } blocks)
         {
             _blocks = blocks;
             _ordinals = GC.AllocateUninitializedArray<int>(_count);
@@ -97,17 +98,62 @@ internal sealed class PackIndex
 
         _offsets = new long[count];
         _ordinals = new int[count];
-        for (int i = 0; i < count; i++)
+        if (rankOffsets)
         {
-            _offsets[i] = Offset(i);
-            _ordinals[i] = i;
+            // TryBuildBlocks checked all offsets and found the maximum.
+            SortByBlock(_last, token);
         }
-        Array.Sort(_offsets, _ordinals);
+        else
+        {
+            for (int i = 0; i < count; i++)
+            {
+                _offsets[i] = Offset(i);
+                _ordinals[i] = i;
+            }
+            Array.Sort(_offsets, _ordinals);
+        }
         token.ThrowIfCancellationRequested();
         for (int i = 0; i < count; i++)
-            if (i == 0 ? _offsets[i] != 12 : _offsets[i] == _offsets[i - 1])
+            if (i == 0 ? _offsets[i] != 12 : _offsets[i] <= _offsets[i - 1])
                 throw new InvalidDataException("Invalid object offsets in pack index.");
         _last = count == 0 ? 0 : _offsets[^1];
+    }
+
+    // Sparse packs cannot fit the bitmap. Reuse the checked CRC table
+    // as a histogram to sort only the entries sharing a physical block.
+    private void SortByBlock(long last, CancellationToken token)
+    {
+        int shift = 8;
+        while ((last >> shift) >= _count) shift++;
+        var blocks = StartsByRank[..((int)(last >> shift) + 1)];
+        blocks.Clear();
+        var positions = _positions.AsSpan(_count * 4, _count * 4);
+        for (int i = 0; i < _count; i++)
+        {
+            if ((i & 4095) == 0) token.ThrowIfCancellationRequested();
+            int offset = BinaryPrimitives.ReadInt32BigEndian(positions[(4 * i)..]);
+            blocks[offset >> shift]++;
+        }
+        for (int i = 1; i < blocks.Length; i++)
+            blocks[i] += blocks[i - 1];
+
+        for (int i = 0; i < _count; i++)
+        {
+            if ((i & 4095) == 0) token.ThrowIfCancellationRequested();
+            int offset = BinaryPrimitives.ReadInt32BigEndian(positions[(4 * i)..]);
+            int rank = --blocks[offset >> shift];
+            _ordinals[rank] = i;
+            _offsets[rank] = offset;
+        }
+        int end = _count;
+        for (int i = blocks.Length - 1; i >= 0; i--)
+        {
+            if ((i & 4095) == 0) token.ThrowIfCancellationRequested();
+            int start = blocks[i];
+            if (end - start > 1)
+                _offsets.AsSpan(start, end - start).Sort(_ordinals.AsSpan(start, end - start));
+            end = start;
+        }
     }
 
     private ushort[]? TryBuildSlots(out long last)

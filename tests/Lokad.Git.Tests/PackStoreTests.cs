@@ -280,7 +280,16 @@ public sealed class PackStoreTests : IDisposable
         Write(offsets, int.MaxValue);
         Assert.Throws<InvalidDataException>(Load);
         Write(offsets + 4 * (count - 1), 12);
-        Assert.Equal(int.MaxValue, Load().GetEntry(Start(count - 2), (long)int.MaxValue + width + 16).End);
+        var sparse = Load();
+        long sparseLength = (long)int.MaxValue + width + 16;
+        Assert.True(sparse.Size <= data.Length + count * 12);
+        for (int i = 0; i < count - 1; i++)
+        {
+            var (id, end) = sparse.GetEntry(Start(i), sparseLength);
+            Assert.Equal(new ObjectId(data.AsSpan(names + (count - 1 - i) * width, width)), id);
+            Assert.Equal(i == count - 2 ? int.MaxValue : Start(i + 1), end);
+        }
+        Assert.Equal(sparseLength - width, sparse.GetEntry(int.MaxValue, sparseLength).End);
         Write(offsets, Start(count - 1));
 
         // Two starts in the same eight-byte bucket require an exact sort.
