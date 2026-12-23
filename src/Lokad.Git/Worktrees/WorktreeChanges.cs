@@ -21,52 +21,69 @@ internal sealed class WorktreeChanges(Repository repo, WorktreePaths paths, Canc
     private readonly List<(string Name, string? Source)> _put = [];
     private bool _created;
 
-    internal GitIndexEntry[] Prepare(ObjectId? current, ObjectId target, GitIndexEntry[] index, bool hard)
+    internal IReadOnlyList<GitIndexEntry> Prepare(ObjectId? current, ObjectId target, GitIndexEntry[] index, bool hard)
     {
         bool conflicted = index.Any(e => e.Stage != GitIndexStage.Resolved);
         if (conflicted && !hard)
             throw new InvalidOperationException("Resolve index conflicts before switching branches.");
         var files = conflicted ? index.DistinctBy(e => e.Path) : index;
-        var staged = paths.Validate(files.Select(e => e.File), token);
-        var head = current.HasValue && (!hard || current == target)
-            ? repo.EnumerateFiles(current.Value, token).ToArray() : [];
-        bool matches = !conflicted && staged.Values.SequenceEqual(head);
-        // Resetting to HEAD usually leaves every index entry unchanged.
-        // Still check the working files and refresh stats on replacements.
-        if (current == target && matches)
-        {
-            PrepareFiles(staged, staged, hard);
-            return index;
-        }
-        var next = paths.Validate(current == target ? head : repo.EnumerateFiles(target, token), token);
-        if (!hard && !matches) CarryStaged(paths.Validate(head, token));
+        // Validate every name, but checkout only needs changed entries and
+        // the attribute files governing their conversion.
+        HashSet<GitPath>? changed = hard ? null : [];
+        var result = changed == null ? ResetIndex(target, index) : CheckoutIndex(current, target, index, changed);
+        var staged = paths.Validate(files.Select(e => e.File), token, changed);
+        var next = result == index ? staged : paths.Validate(result.Select(e => e.File), token, changed);
 
-        void CarryStaged(Dictionary<string, GitTreeEntry> head)
-        {
-            // Carry staged changes only when the two commits agree at this
-            // path, or the index already contains the incoming version.
-            foreach (string name in staged.Keys.Union(head.Keys, paths.Comparer))
-            {
-                token.ThrowIfCancellationRequested();
-                var existing = staged.GetValueOrDefault(name);
-                var original = head.GetValueOrDefault(name);
-                var incoming = next.GetValueOrDefault(name);
-                if (existing == original || existing == incoming) continue;
-                if (original != incoming) throw new GitWorktreeConflictException(name);
-                if (existing == default) next.Remove(name);
-                else next[name] = existing;
-            }
-            next = paths.Validate(next.Values, token);
-        }
-
-        // An unchanged blob can require different checkout bytes after
-        // a change of attributes, even when the file metadata still matches.
-        if (stats != null && staged.Keys.Concat(next.Keys).Any(name =>
+        // A change of attributes can change the bytes of an unchanged blob.
+        if (stats != null && staged != next && staged.Keys.Concat(next.Keys).Any(name =>
             paths.Comparer.Equals(Path.GetFileName(name), ".gitattributes") &&
             staged.GetValueOrDefault(name) != next.GetValueOrDefault(name)))
             stats.Clear();
         PrepareFiles(staged, next, hard);
-        return next.Values.OrderBy(e => e.Path).Select(e => new GitIndexEntry(e)).ToArray();
+        return result;
+    }
+
+    private IReadOnlyList<GitIndexEntry> ResetIndex(ObjectId target, GitIndexEntry[] index)
+    {
+        // Keep the index until the first mismatch, including a conflict stage.
+        using var tree = repo.EnumerateFiles(target, token).GetEnumerator();
+        int i = 0;
+        while (tree.MoveNext())
+        {
+            if (i == index.Length || index[i] != new GitIndexEntry(tree.Current))
+            {
+                var result = new List<GitIndexEntry>(index.Length);
+                result.AddRange(index.AsSpan(0, i));
+                do result.Add(new(tree.Current)); while (tree.MoveNext());
+                return result;
+            }
+            i++;
+        }
+        return i == index.Length ? index : index[..i];
+    }
+
+    private IReadOnlyList<GitIndexEntry> CheckoutIndex(ObjectId? current, ObjectId target, GitIndexEntry[] index,
+        HashSet<GitPath> changed)
+    {
+        // Both inputs are in Git byte order. Carry staged edits outside
+        // the diff, including edits in subtrees with identical tree IDs.
+        List<GitIndexEntry>? result = null;
+        int i = 0;
+        foreach (var change in repo.Compare(current, target, cancellationToken: token))
+        {
+            changed.Add(change.Path);
+            result ??= new(index.Length);
+            int start = i;
+            while (i < index.Length && index[i].Path.CompareTo(change.Path) < 0) i++;
+            result.AddRange(index.AsSpan(start, i - start));
+            GitTreeEntry? existing = i < index.Length && index[i].Path == change.Path ? index[i++].File : null;
+            if (existing != change.Before && existing != change.After)
+                throw new GitWorktreeConflictException(WorktreePaths.Name(change.Path));
+            if (change.After is { } incoming) result.Add(new(incoming));
+        }
+        if (result == null) return index;
+        result.AddRange(index.AsSpan(i));
+        return result;
     }
 
     internal void PrepareFiles(Dictionary<string, GitTreeEntry> staged,

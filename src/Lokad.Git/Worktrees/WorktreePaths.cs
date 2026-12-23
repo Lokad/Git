@@ -108,24 +108,30 @@ internal sealed class WorktreePaths
         else File.Delete(path);
     }
 
-    internal Dictionary<string, GitTreeEntry> Validate(IEnumerable<GitTreeEntry> files, CancellationToken token)
+    internal Dictionary<string, GitTreeEntry> Validate(IEnumerable<GitTreeEntry> files, CancellationToken token,
+        HashSet<GitPath>? changed = null)
     {
         var entries = new Dictionary<string, GitTreeEntry>(Comparer);
         var directories = new Dictionary<string, string>(Comparer);
+        var names = changed == null ? null : new HashSet<string>(Comparer);
         foreach (var file in files)
         {
             token.ThrowIfCancellationRequested();
             string path = Name(file.Path);
-            if (directories.ContainsKey(path) || !entries.TryAdd(path, file))
+            bool added = names?.Add(path) ?? entries.TryAdd(path, file);
+            if (!added || directories.ContainsKey(path))
                 throw new InvalidDataException("Colliding checkout paths.");
             for (int end = path.LastIndexOf('/'); end > 0; end = path.LastIndexOf('/', end - 1))
             {
                 string parent = path[..end];
-                if (entries.ContainsKey(parent)) throw new InvalidDataException("A file blocks a checkout directory.");
+                if (names?.Contains(parent) ?? entries.ContainsKey(parent))
+                    throw new InvalidDataException("A file blocks a checkout directory.");
                 if (directories.TryAdd(parent, parent)) continue;
                 if (directories[parent] != parent) throw new InvalidDataException("Colliding checkout directories.");
                 break;
             }
+            if (changed != null && (changed.Contains(file.Path) || Comparer.Equals(Path.GetFileName(path), ".gitattributes")))
+                entries.Add(path, file);
             if (file.Mode == GitFileMode.SymbolicLink && Path.GetFileName(path).ToLowerInvariant() is
                 ".gitmodules" or ".gitattributes" or ".gitignore")
                 throw new InvalidDataException("A Git control file cannot be a symbolic link.");

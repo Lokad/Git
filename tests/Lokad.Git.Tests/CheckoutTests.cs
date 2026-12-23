@@ -153,6 +153,42 @@ public sealed class CheckoutTests : IDisposable
         Assert.Equal("mine", File.ReadAllText(At("untracked")));
     }
 
+    [Fact]
+    public void CheckoutMergesStagedChangesWithOrderedAdditionsAndDeletions()
+    {
+        var repo = Repository.Init(Target);
+        var first = Commit(repo, [], ("a", "base"), ("b", "base"), ("d", "old"), ("z", "base"));
+        var next = Commit(repo, [first], ("b", "base"), ("c", "new"), ("d", "new"), ("z", "base"));
+        repo.HardReset(first, Ada);
+        File.Delete(At("a"));
+        File.WriteAllText(At("b"), "staged");
+        File.WriteAllText(At("d"), "conflict");
+        File.WriteAllText(At("z"), "staged");
+        repo.StageAll();
+        Assert.Throws<GitWorktreeConflictException>(() => repo.CheckoutDetached(next, Ada));
+        Assert.False(File.Exists(At("c")));
+        File.WriteAllText(At("d"), "new");
+        repo.Stage(new GitPath("d"));
+        File.WriteAllText(At("d"), "local edit");
+        repo.CheckoutDetached(next, Ada);
+        Assert.Equal(["b", "z"], repo.CompareStaged().Select(c => c.Path.ToString()));
+        Assert.Equal("local edit", File.ReadAllText(At("d")));
+        Assert.Equal("new", File.ReadAllText(At("c")));
+    }
+
+    [Fact]
+    public void CheckoutChecksNewNamesAgainstUnchangedFiles()
+    {
+        var repo = Repository.Init(Target);
+        repo.SetConfigValues("core", null, "ignorecase", ["true"]);
+        var first = Commit(repo, [], ("a", "base"));
+        var next = Commit(repo, [first], ("A", "other"), ("a", "base"));
+        repo.HardReset(first, Ada);
+        Assert.Throws<InvalidDataException>(() => repo.CheckoutDetached(next, Ada));
+        Assert.Equal("base", File.ReadAllText(At("a")));
+        Assert.Equal(first, repo.Resolve("HEAD"));
+    }
+
     [GitTheory]
     [InlineData(false)]
     [InlineData(true)]
