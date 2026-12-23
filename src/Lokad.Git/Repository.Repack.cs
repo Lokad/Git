@@ -124,6 +124,7 @@ public sealed partial class Repository
             _tags.Clear();
             _paths.Clear();
             _peeled = null;
+            _mergedTargets = null;
             _ranges.Clear();
         }
         return new(ids.Count, count - ids.Count, removed, result.Bytes);

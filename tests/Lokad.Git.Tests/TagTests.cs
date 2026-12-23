@@ -71,6 +71,24 @@ public sealed class TagTests
     }
 
     [Fact]
+    public void MergedFilterRechecksMovedTagsRewindsAndShallowBoundaries()
+    {
+        using var fixture = new ReaderFixture(false, false);
+        var repo = Repository.Open(fixture.DirectoryPath);
+        var tip = ObjectId.Parse(fixture.TipId);
+        var next = ObjectId.Parse(Commit(fixture, 400, fixture.TipId));
+        Tag(fixture, "release", fixture.TaggedCommitId);
+        Assert.Single(repo.EnumerateTags(["release"], tip));
+        Assert.Single(repo.EnumerateTags(["release"], next));
+        Assert.Empty(repo.EnumerateTags(["release"], ObjectId.Parse(fixture.FirstCommitId)));
+        Tag(fixture, "release", Commit(fixture, 500));
+        Assert.Empty(repo.EnumerateTags(["release"], next));
+        Tag(fixture, "release", fixture.TaggedCommitId);
+        File.WriteAllText(Path.Combine(fixture.DirectoryPath, "shallow"), fixture.TipId + "\n");
+        Assert.Throws<ShallowHistoryException>(() => repo.EnumerateTags(["release"], next).ToArray());
+    }
+
+    [Fact]
     public void MergedFilterRejectsANonCommitParent()
     {
         using var source = new ReaderFixture(false, false);
