@@ -79,18 +79,20 @@ internal sealed class FetchSelection
         }
     }
 
-    internal IEnumerable<ObjectId> FollowTags(Dictionary<ObjectId, GitObjectKind> reachable)
+    // Git follows tags on locally present objects even after a branch
+    // rewind. Shallow fetches stay within their selected history.
+    internal IEnumerable<ObjectId> FollowTags(Dictionary<ObjectId, GitObjectKind> reachable, Func<ObjectId, bool>? present)
     {
         foreach (var tag in PendingTags)
         {
-            if (!reachable.ContainsKey(tag.Target) && !Wants.ContainsValue(tag.Target)) continue;
+            if (!reachable.ContainsKey(tag.Target) && present?.Invoke(tag.Target) != true &&
+                !Wants.ContainsValue(tag.Target)) continue;
             AddTag(tag.Name, tag.Id);
             yield return tag.Id;
         }
     }
 
     internal bool ChangesDepth => _options.Depth != null || _options.Deepen != null || _options.Unshallow;
-    internal HashSet<ObjectId>? OlderTargets { get; set; }
 
     internal bool Excluded(string name) => _specs.Any(s => s.Negative && s.Matches(name));
 

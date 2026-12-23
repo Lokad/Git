@@ -60,7 +60,7 @@ public sealed partial class Repository
         {
             var shallow = _refs.ReadShallow(cancellationToken);
             if (shallow.Contains(tip.Id)) throw new ShallowHistoryException(tip.Id);
-            FindAncestors(new Stack<ObjectId>(tip.Parents), missing, cancellationToken, shallow: shallow);
+            FindAncestors(new Stack<ObjectId>(tip.Parents), missing, cancellationToken, shallow);
         }
         foreach (var candidate in candidates)
         {
@@ -70,14 +70,10 @@ public sealed partial class Repository
         }
     }
 
-    // A selected tag may lead to a commit, tree or blob. Only commits
-    // have parents. No dates, messages or snapshots are needed for this walk.
     private void FindAncestors(Stack<ObjectId> pending, HashSet<ObjectId> missing,
-        CancellationToken token, PackStore? quarantine = null, IReadOnlySet<ObjectId>? shallow = null,
-        IReadOnlySet<ObjectId>? selectedRoots = null)
+        CancellationToken token, IReadOnlySet<ObjectId> shallow)
     {
         using var cursor = new PackStore.Cursor(_packs);
-        using var incoming = quarantine == null ? null : new PackStore.Cursor(quarantine);
         var seen = new HashSet<ObjectId>(ObjectId.DigestComparer.Instance);
         Span<byte> scratch = stackalloc byte[GitObject.BufferedLimit];
         using var batch = new CommitBatch();
@@ -87,7 +83,7 @@ public sealed partial class Repository
             token.ThrowIfCancellationRequested();
             if (!seen.Add(id)) continue;
             if (missing.Remove(id) && missing.Count == 0) break;
-            if (shallow?.Contains(id) == true)
+            if (shallow.Contains(id))
             {
                 boundary ??= id;
                 continue;
@@ -99,17 +95,9 @@ public sealed partial class Repository
                 continue;
             }
             batch.Flush();
-            using var obj = incoming?.TryReadActiveOrCached(id, token) ?? incoming?.TryRead(id, token) ??
-                ReadForConnectivity(id, cursor, token) ?? throw new GitObjectNotFoundException(id);
-            if (obj.Kind == GitObjectKind.Commit)
-                GitCommit.ReadAncestry(Metadata(obj, obj.Kind, token), Format, pending);
-            else if (selectedRoots?.Contains(id) != true)
-                throw new InvalidDataException("A commit parent must be a commit.");
-            else
-            {
-                var peeled = PeelWithInfo(id, null, token, cursor, incoming);
-                if (peeled.Kind == GitObjectKind.Commit) pending.Push(peeled.Id);
-            }
+            using var obj = ReadForConnectivity(id, cursor, token) ?? throw new GitObjectNotFoundException(id);
+            if (obj.Kind != GitObjectKind.Commit) throw new InvalidDataException("A commit parent must be a commit.");
+            GitCommit.ReadAncestry(Metadata(obj, obj.Kind, token), Format, pending);
         }
         batch.Flush();
         if (missing.Count != 0 && boundary.HasValue) throw new ShallowHistoryException(boundary.Value);

@@ -56,8 +56,8 @@ public sealed partial class Repository
         selection.FindTags(local, (_, id) => source.Peel(id, null, cancellationToken), cancellationToken);
         using var stored = new PackStore.Cursor(_packs);
         bool Present(ObjectId id) => stored.Contains(id, cancellationToken, _loose);
-        bool incremental = !_layout.FullVerification && previous.Count == 0 && boundaries.Count == 0 &&
-            options.ExactCommit == null && !selection.ChangesDepth && PrepareAutoTags(selection, Present, cancellationToken);
+        bool complete = previous.Count == 0 && boundaries.Count == 0 && !selection.ChangesDepth;
+        bool incremental = complete && !_layout.FullVerification && options.ExactCommit == null;
         if (incremental && selection.PendingTags.Count == 0 && selection.Wants.Values.All(Present))
         {
             var updates = PlanFetch(source, selection, local, cancellationToken);
@@ -70,10 +70,8 @@ public sealed partial class Repository
         Func<ObjectId, bool>? present = incremental ? Present : null;
         var kinds = CopyMissing(source, selection.Wants.Values, boundaries, pack, cancellationToken, present: present);
         if (selection.PendingTags.Count != 0)
-        {
-            if (incremental) FindOlderTargets(source, selection, head, kinds, cancellationToken);
-            CopyMissing(source, selection.FollowTags(kinds), boundaries, pack, cancellationToken, kinds, present);
-        }
+            CopyMissing(source, selection.FollowTags(kinds, complete ? Present : null), boundaries, pack,
+                cancellationToken, kinds, present);
 
         var changes = PlanFetch(source, selection, local, cancellationToken);
         pack.Prepare(cancellationToken);
@@ -85,47 +83,6 @@ public sealed partial class Repository
         next.UnionWith(boundaries.Where(kinds.ContainsKey));
         return PublishFetch(transaction, selection, changes, options, committer, head, previous, next,
             pack.Count, pack.Bytes, cancellationToken);
-    }
-
-    // Reachability depends on the selected IDs, not the current ref names.
-    // Keep at most one negative result, only for complete history.
-    private sealed record UnreachableTags(HashSet<ObjectId> Roots, HashSet<ObjectId> Targets);
-    private volatile UnreachableTags? _unreachableTags;
-
-    private bool PrepareAutoTags(FetchSelection selection, Func<ObjectId, bool> present, CancellationToken token)
-    {
-        if (selection.PendingTags.Count == 0) return true;
-        var roots = selection.Wants.Values.ToHashSet(ObjectId.DigestComparer.Instance);
-        if (_unreachableTags is { } known && known.Roots.SetEquals(roots))
-            selection.PendingTags.RemoveAll(tag => known.Targets.Contains(tag.Target));
-
-        foreach (var tag in selection.PendingTags)
-        {
-            if (roots.Contains(tag.Target) || !present(tag.Target)) continue;
-            // A tree or blob can be reached through any historical snapshot.
-            // Only commit targets permit a parent-only search.
-            using var obj = ReadObject(tag.Target, token);
-            if (obj.Kind != GitObjectKind.Commit) return false;
-            (selection.OlderTargets ??= []).Add(tag.Target);
-        }
-        return true;
-    }
-
-    private void FindOlderTargets(Repository source, FetchSelection selection, ObjectId? head,
-        Dictionary<ObjectId, GitObjectKind> kinds, CancellationToken token, PackStore? quarantine = null)
-    {
-        if (selection.OlderTargets is not { } missing) return;
-        missing.ExceptWith(kinds.Keys);
-        if (missing.Count == 0) return;
-        var roots = selection.Wants.Values.ToHashSet(ObjectId.DigestComparer.Instance);
-        var pending = new Stack<ObjectId>(roots);
-        if (head is { } tip && roots.Contains(tip)) pending.Push(tip);
-        var candidates = missing.ToArray();
-        source.FindAncestors(pending, missing, token, quarantine, selectedRoots: roots);
-        foreach (var id in candidates)
-            if (!missing.Contains(id)) kinds.Add(id, GitObjectKind.Commit);
-        if (missing.Count is > 0 and <= 4096 && roots.Count <= 16384)
-            _unreachableTags = new(roots, missing);
     }
 
     private Dictionary<ObjectId, GitObjectKind> CopyMissing(Repository source, IEnumerable<ObjectId> roots,

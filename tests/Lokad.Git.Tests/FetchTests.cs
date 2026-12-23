@@ -366,7 +366,7 @@ public sealed class FetchTests : IDisposable
     }
 
     [Fact]
-    public void AutomaticTagsFollowSelectedHistoryAcrossRewritesAndExclusions()
+    public void AutomaticTagsRespectNegativeRefspecsAndLeaveExistingTagsAlone()
     {
         using var source = new ReaderFixture(false, true);
         var repo = Mirror(source);
@@ -383,19 +383,18 @@ public sealed class FetchTests : IDisposable
         };
         GitFetchResult Poll() => repo.Fetch("origin", Ada, options);
 
-        // All the commits are present, including the abandoned branch tip.
         Poll();
         Assert.Empty(Poll().Updates);
-        Assert.Null(repo.FindReference("refs/tags/v1"));
-        Assert.Null(repo.FindReference("refs/tags/future"));
+        Assert.Equal(ObjectId.Parse(source.TaggedCommitId), repo.PeelTag("v1"));
+        Assert.Equal(ObjectId.Parse(source.TipId), repo.Resolve("future"));
+        Assert.Null(repo.FindReference("refs/remotes/origin/private"));
         Assert.Null(repo.FindReference("refs/tags/excluded"));
 
         Put(source, "tags/future", source.FirstCommitId);
-        Assert.Single(Poll().Updates);
-        Assert.Equal(ObjectId.Parse(source.FirstCommitId), repo.Resolve("future"));
+        Assert.Empty(Poll().Updates);
+        Assert.Equal(ObjectId.Parse(source.TipId), repo.Resolve("future"));
         Put(source, "heads/main", source.TipId);
-        Assert.Equal(2, Poll().Updates.Count);
-        Assert.Equal(ObjectId.Parse(source.TaggedCommitId), repo.PeelTag("v1"));
+        Assert.Single(Poll().Updates);
         Assert.Null(repo.FindReference("refs/tags/excluded"));
         Assert.Empty(Poll().Updates);
     }

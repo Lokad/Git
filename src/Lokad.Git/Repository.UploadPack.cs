@@ -49,8 +49,8 @@ public sealed partial class Repository
         bool Present(ObjectId id) => storage.Contains(id, token, _loose);
         bool requestAll = options.ExactCommit.HasValue || selection.ChangesDepth;
         var requested = selection.Wants.Values.Distinct().Where(id => requestAll || !Present(id)).ToList();
-        bool incremental = committer != null && !_layout.FullVerification && previous.Count == 0 &&
-            !requestAll && PrepareAutoTags(selection, Present, token);
+        bool complete = previous.Count == 0 && !requestAll;
+        bool incremental = committer != null && !_layout.FullVerification && complete;
         if (incremental && requested.Count == 0 && selection.PendingTags.Count == 0)
         {
             await connection.CompleteAsync(token).ConfigureAwait(false);
@@ -111,10 +111,10 @@ public sealed partial class Repository
                 throw new InvalidDataException("Remote removed an unrelated shallow boundary.");
         if (selection.PendingTags.Count != 0)
         {
-            if (present != null) FindOlderTargets(this, selection, refs.Head, kinds, token, pack.VerifiedStore);
-            VisitObjects(selection.FollowTags(kinds), ObjectWalk.Reachable, null, token, next, kinds, wire.Find, present);
+            var tags = selection.FollowTags(kinds, complete && next.Count == 0 ? Present : null);
+            VisitObjects(tags, ObjectWalk.Reachable, null, token, next, kinds, wire.Find, present);
             // The advertisement is only a hint. Check the actual chain
-            // against the selected history before publishing either pack or refs.
+            // against the advertised target before publishing either pack or refs.
             using var incoming = pack.VerifiedStore == null ? null : new PackStore.Cursor(pack.VerifiedStore);
             using var stored = new PackStore.Cursor(_packs);
             foreach (var (name, id, expected) in selection.PendingTags)

@@ -3,7 +3,7 @@ namespace Lokad.Git;
 /// <summary>Tag selection in addition to the explicit fetch refspecs.</summary>
 public enum GitFetchTags
 {
-    /// <summary>Follow missing tags pointing into the transferred history.</summary>
+    /// <summary>Follow missing tags on fetched objects or, for complete histories, objects already present.</summary>
     Auto,
     /// <summary>Fetch every advertised tag.</summary>
     All,

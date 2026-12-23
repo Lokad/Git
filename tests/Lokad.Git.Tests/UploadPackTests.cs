@@ -176,30 +176,43 @@ public sealed class UploadPackTests
     }
 
     [GitTheory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task AbandonedParentIsFollowedOnlyWhenTheSelectedTipReachesItAgain(bool sha256)
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    public async Task FollowsTagsOnLocallyPresentObjectsAfterARewindLikeGit(bool sha256, bool protocol)
     {
         using var source = new ReaderFixture(sha256, false);
         using var target = new ReaderFixture(sha256, false, empty: true);
+        using var native = new ReaderFixture(sha256, false, empty: true);
         var repo = Repository.Open(target.DirectoryPath);
         repo.AddRemote("origin", source.DirectoryPath);
-        Task<GitFetchResult> Fetch() => repo.FetchOverProtocolAsync(new GitCliConnection(source.DirectoryPath, "upload-pack"),
-            repo.FindRemote("origin")!, Ada, new() { Prune = true }, null, default);
-        await Fetch();
+        await GitCli.RunAsync(native.DirectoryPath, "remote", "add", "origin", new Uri(source.DirectoryPath).AbsoluteUri);
 
+        async Task<GitFetchResult> Fetch()
+        {
+            await GitCli.RunAsync(native.DirectoryPath, "fetch", "-p", "origin");
+            var result = protocol
+                ? await repo.FetchOverProtocolAsync(new GitCliConnection(source.DirectoryPath, "upload-pack"),
+                    repo.FindRemote("origin")!, Ada, new() { Prune = true }, null, default)
+                : repo.Fetch("origin", Ada, new() { Prune = true });
+            string[] refs = ["for-each-ref", "--format=%(refname) %(objectname) %(*objectname)",
+                "refs/tags", "refs/remotes/origin/main"];
+            Assert.Equal(await GitCli.RunAsync(native.DirectoryPath, refs), await GitCli.RunAsync(target.DirectoryPath, refs));
+            return result;
+        }
+
+        await Fetch();
+        var upstream = Repository.Open(source.DirectoryPath);
         string branch = Path.Combine(source.DirectoryPath, "refs/heads/main");
         File.WriteAllText(branch, source.FirstCommitId + "\n");
         var parent = ObjectId.Parse(source.TaggedCommitId);
-        Repository.Open(source.DirectoryPath).CreateAnnotatedTag("pending", parent, Ada, "pending\n"u8);
-        await Fetch();
-        Assert.Null(repo.FindReference("refs/tags/pending"));
-        Assert.Equal(0, (await Fetch()).ReceivedBytes);
-        Assert.Null(repo.FindReference("refs/tags/pending"));
-
-        File.WriteAllText(branch, source.TipId + "\n");
+        upstream.CreateAnnotatedTag("pending", parent, Ada, "pending\n"u8);
+        upstream.CreateAnnotatedTag("tree", ObjectId.Parse(source.TipTreeId), Ada, "tree\n"u8);
+        upstream.CreateAnnotatedTag("blob", ObjectId.Parse(source.BlobId), Ada, "blob\n"u8);
         await Fetch();
         Assert.Equal(parent, repo.PeelTag("pending"));
+        Assert.Equal(0, (await Fetch()).ReceivedBytes);
         await GitCli.RunAsync(target.DirectoryPath, "fsck", "--strict");
     }
 

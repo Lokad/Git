@@ -241,9 +241,10 @@ is cancelled, `GitWorktreeException.ChangedPaths` identifies completed changes.
 
 `repo.Fetch("origin", actor)` uses the configured local path or `file://` URL
 and fetch mappings. It leaves the index and working files alone. The
-default `GitFetchTags.Auto` follows missing tags reachable from the selected
-history, including new annotations on older commits. Use `All` to include
-unrelated tags or `None` to fetch only the explicitly mapped refs.
+default `GitFetchTags.Auto` follows missing tags on fetched objects.
+With full history it also follows tags on objects already present locally,
+even after a branch rewind. Explicit exclusions still apply. Use `All` for
+unrelated tags or `None` for only the explicitly mapped refs.
 The result reports ref changes, new objects and compressed pack bytes.
 A verified pack may remain after interruption.
 
