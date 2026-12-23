@@ -93,6 +93,33 @@ public sealed class CheckoutTests : IDisposable
     }
 
     [Fact]
+    public void NewDirectoriesArePublishedOnlyIfStillAbsentAndReportedOnFailure()
+    {
+        var repo = Repository.Init(Target);
+        var tip = Commit(repo, [], ("a/b/first", "one"), ("a/second", "two"), ("z", "last"));
+        var error = Assert.Throws<GitWorktreeConflictException>(() => repo.ChangeWorktree(null, tip, Ada, null, default,
+            _ =>
+            {
+                Directory.CreateDirectory(At("a"));
+                File.WriteAllText(At("a/keep"), "mine");
+            }));
+        Assert.Equal(new GitPath("a"), error.Path);
+        Assert.Equal("mine", File.ReadAllText(At("a/keep")));
+        Assert.False(File.Exists(At("a/b/first")));
+        Directory.Move(At("a"), At("saved"));
+
+        var partial = Assert.Throws<GitWorktreeException>(() => repo.ChangeWorktree(null, tip, Ada, null, default,
+            name => { if (name == "z") throw new IOException("injected"); }));
+        Assert.Equal(["a", "a/b", "a/b/first", "a/second"], partial.ChangedPaths.Select(p => p.ToString()));
+        Assert.Equal("one", File.ReadAllText(At("a/b/first")));
+        Assert.Equal("two", File.ReadAllText(At("a/second")));
+        Assert.False(File.Exists(At("z")));
+        Assert.Empty(repo.ReadIndex());
+        Assert.Null(repo.FindReference("HEAD")?.Id);
+        Assert.Empty(Directory.GetDirectories(At(".git"), "checkout-*"));
+    }
+
+    [Fact]
     public void InterruptionsReportChangedPathsAndKeepPreviousHeadAndIndex()
     {
         using var source = new ReaderFixture(false, false);
