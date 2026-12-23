@@ -619,8 +619,9 @@ internal sealed partial class PackStore(string objectsDirectory, GitObjectFormat
         {
             token.ThrowIfCancellationRequested();
             var (id, end) = index.GetEntry(offset, pack.Length);
-            if (deltas is not null && traversal?.FindBase(id, deltas.Count, out depth) is { } saved)
+            if (traversal?.FindBase(id, deltas?.Count ?? 0, out depth) is { } saved)
             {
+                if (deltas is null) return saved;
                 current = saved;
                 break;
             }
