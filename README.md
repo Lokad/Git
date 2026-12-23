@@ -66,6 +66,7 @@ the tag object ID and `ResolveCommit("v1")` returns the commit ID.
 | Task | API |
 | --- | --- |
 | List refs in Git byte order | `EnumerateReferences()` |
+| List release tags reachable from the tip | `EnumerateTags(["v*"], mergedInto: tip.Id)` |
 | Walk all commits reachable from the tip | `WalkHistory(tip.Id)` |
 | List commits reachable from the tip but absent from the release | `WalkRange(release.Id, tip.Id)` |
 | Follow the first parent | `WalkFirstParent(tip.Id, limit)` |
@@ -84,6 +85,10 @@ read can require decoding the whole object. Objects over 1 MiB use temporary
 files until disposal. A delta may need space for both base and result.
 
 ### Verification and freshness
+
+Reuse a `Repository` for repeated reports and working-copy refreshes.
+It can reuse verified trees, short ranges and index metadata. Resolve
+moving refs again for each report.
 
 Lokad.Git verifies the objects it reads. By default, short ranges may skip
 excluded history, and lookups may inspect only relevant pack index entries
@@ -370,8 +375,7 @@ and its files.
 By default, fetch verifies incoming objects and stops at objects already
 present on the receiver. A poll can succeed despite damage or missing
 objects deeper in local history, even after reopening or repacking.
-Shallow operations, exact requests and automatic tags on older targets
-can require a longer walk.
+Shallow operations and exact requests can require a longer walk.
 
 With `FullVerification`, fetch walks selected history even on an unchanged
 poll. Ref updates check every reachable object under lock, including
