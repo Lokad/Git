@@ -83,6 +83,7 @@ public sealed partial class Repository
             using var tree = ReadObject(id, token, cursor);
             bytes = Metadata(tree, GitObjectKind.Tree, token);
         }
+        else GitObject.VerifyPayload(id, GitObjectKind.Tree, bytes);
         var data = new TreeData(bytes);
         _trees.Remember(id, data, data.CacheCost);
         return new GitTree(data, Format);

@@ -189,8 +189,8 @@ internal sealed partial class PackStore(string objectsDirectory, GitObjectFormat
         private Dictionary<ObjectId, (GitObjectKind Kind, byte[] Bytes, int Depth)>? _bases;
         private int _baseCost;
 
-        // Related objects frequently use the same delta bases. Keep only
-        // verified, small bases for the lifetime of this open pack.
+        // An intermediate base can become a requested object on a later
+        // read. Verify its ID before returning it to the caller.
         internal GitObject? FindBase(ObjectId id, int pending, out int depth)
         {
             depth = 0;
@@ -198,7 +198,8 @@ internal sealed partial class PackStore(string objectsDirectory, GitObjectFormat
             depth = saved.Depth;
             if (pending + depth >= MaxChainLength)
                 throw new NotSupportedException("Pack delta chain exceeds 4096 objects.");
-            return GitObject.CopyVerified(id, saved.Kind, saved.Bytes);
+            if (pending == 0) return GitObject.VerifyBuffer(id, saved.Kind, saved.Bytes.ToArray());
+            return GitObject.Buffered(id, saved.Kind, saved.Bytes);
         }
 
         internal void RememberBase(GitObject basis, int depth)
@@ -215,7 +216,7 @@ internal sealed partial class PackStore(string objectsDirectory, GitObjectFormat
             var data = bytes.ToArray();
             _bases.Add(basis.Id, (basis.Kind, data, depth));
             // Adjacent comparisons often request the trees just reconstructed
-            // as intermediate bases. Share the verified copy across cursors.
+            // as intermediate bases. Share the private copy across cursors.
             if (basis.Kind == GitObjectKind.Tree) treeBases?.Remember(basis.Id, data, cost);
             _baseCost += cost;
         }
@@ -617,6 +618,9 @@ internal sealed partial class PackStore(string objectsDirectory, GitObjectFormat
     private GitObject Read(PackIndex index, PackReader pack, long offset, CancellationToken token,
         bool standalone = false, Cursor? traversal = null)
     {
+        EntryRole Role(bool isBase) => !isBase ? EntryRole.Result
+            : fullVerification ? EntryRole.VerifiedBase : EntryRole.Base;
+
         long start = offset, limit = offset;
         int depth = 0;
         HashSet<long>? seen = null;
@@ -646,7 +650,7 @@ internal sealed partial class PackStore(string objectsDirectory, GitObjectFormat
                 if (standalone && deltas is null && type == (int)GitObjectKind.Blob &&
                     length <= GitObject.BufferedLimit && pack.BufferedEntry(offset, end) is { IsEmpty: false } encoded)
                     return LazyInitializer.EnsureInitialized(ref _raw).Read(pack, entry, encoded, token);
-                current = Extract(pack, entry, (GitObjectKind)type, null, token);
+                current = Extract(pack, entry, (GitObjectKind)type, null, token, Role(deltas is not null));
                 if (deltas is null) return current;
                 break;
             }
@@ -671,7 +675,7 @@ internal sealed partial class PackStore(string objectsDirectory, GitObjectFormat
         // could be filled. Larger versions resume on the streaming path.
         int pending = deltas.Count;
         // A traversal can reuse intermediate bases across many related files.
-        if (traversal == null && pending >= 12 && current.Kind == GitObjectKind.Blob &&
+        if (fullVerification && traversal == null && pending >= 12 && current.Kind == GitObjectKind.Blob &&
             current.Length <= Sha1Batch.BlobLimit && format == GitObjectFormat.Sha1 &&
             Avx2.IsSupported && Ssse3.IsSupported && current.Content is MemoryStream content &&
             ReadSmallBlobs(pack, deltas, content, token) is { } blob)
@@ -688,7 +692,7 @@ internal sealed partial class PackStore(string objectsDirectory, GitObjectFormat
             using var basis = current;
             token.ThrowIfCancellationRequested();
             traversal?.RememberBase(basis, depth++);
-            current = Extract(pack, entry, basis.Kind, basis.Content, token, verifier, intermediate: deltas.Count != 0);
+            current = Extract(pack, entry, basis.Kind, basis.Content, token, Role(deltas.Count != 0), verifier);
         }
         if (standalone && current.Length <= MaxSpillToCache && limit - start <= Scratch.MemoryLimit)
         {
@@ -740,8 +744,10 @@ internal sealed partial class PackStore(string objectsDirectory, GitObjectFormat
         }
     }
 
+    private enum EntryRole { Result, Base, VerifiedBase }
+
     private static GitObject Extract(PackReader pack, Entry entry, GitObjectKind kind, Stream? basis,
-        CancellationToken token, GitObject.DeltaVerifier? verifier = null, bool intermediate = false)
+        CancellationToken token, EntryRole role = EntryRole.Result, GitObject.DeltaVerifier? verifier = null)
     {
         long size = entry.End - entry.Start;
         if (size <= 0) throw new InvalidDataException("Missing packed object data.");
@@ -754,7 +760,8 @@ internal sealed partial class PackStore(string objectsDirectory, GitObjectFormat
                 var bytes = GC.AllocateUninitializedArray<byte>((int)entry.Length);
                 if (SmallInflater.TryDecode(compressed, bytes))
                 {
-                    if (basis is null) return GitObject.VerifyBuffer(entry.Id, kind, bytes);
+                    if (basis is null) return role == EntryRole.Base ? GitObject.Buffered(entry.Id, kind, bytes)
+                        : GitObject.VerifyBuffer(entry.Id, kind, bytes);
                     using var instructions = new MemoryStream(bytes, writable: false);
                     using var delta = new PackDeltaStream(basis, instructions, entry.Length, token);
                     return ReadDelta(delta);
@@ -765,8 +772,9 @@ internal sealed partial class PackStore(string objectsDirectory, GitObjectFormat
         using var source = new ZlibSource(pack, size);
         using var inflated = new ZLibStream(source, CompressionMode.Decompress);
         using var program = basis is null ? null : new PackDeltaStream(basis, inflated, entry.Length, token);
-        var result = program is null ? GitObject.ReadVerified(entry.Id, kind, entry.Length, inflated, token)
-            : ReadDelta(program);
+        var result = program is not null ? ReadDelta(program)
+            : role == EntryRole.Base ? GitObject.ReadDeltaBase(entry.Id, kind, entry.Length, inflated, token, null)
+            : GitObject.ReadVerified(entry.Id, kind, entry.Length, inflated, token);
         try
         {
             source.EnsureConsumed();
@@ -780,9 +788,10 @@ internal sealed partial class PackStore(string objectsDirectory, GitObjectFormat
 
         GitObject ReadDelta(PackDeltaStream delta)
         {
+            if (role == EntryRole.Base) return GitObject.ReadDeltaBase(entry.Id, kind, delta.Length, delta, token, verifier);
             if (verifier is not null && basis is MemoryStream memory && delta.Length <= Scratch.MemoryLimit)
-                return verifier.Read(entry.Id, memory, delta, intermediate);
-            return GitObject.ReadVerified(entry.Id, kind, delta.Length, delta, token, intermediate ? verifier : null);
+                return verifier.Read(entry.Id, memory, delta, role == EntryRole.VerifiedBase);
+            return GitObject.ReadVerified(entry.Id, kind, delta.Length, delta, token, role == EntryRole.VerifiedBase ? verifier : null);
         }
     }
 

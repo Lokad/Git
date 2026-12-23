@@ -383,7 +383,7 @@ public sealed class PackStoreTests : IDisposable
     [InlineData(true, false)]
     [InlineData(false, true)]
     [InlineData(true, true)]
-    public void DeltaHashChecksEveryVersionAcrossPrefixAndLengthChanges(bool sha256, bool corrupt)
+    public void FullVerificationHashesEveryVersionAcrossPrefixAndLengthChanges(bool sha256, bool corrupt)
     {
         byte[] source = new byte[4096];
         byte[][] versions = [source, [.. source[..^1], 1], [.. source[..^1], 2],
@@ -412,6 +412,22 @@ public sealed class PackStoreTests : IDisposable
             Assert.Throws<InvalidDataException>(() => store.TryRead(id, default));
         else
             Verify(store, id, versions[^1]);
+
+        // The next delta overwrites the damaged byte. The tip is valid,
+        // but asking for that intermediate itself must still check its ID.
+        var normal = new PackStore(_objects.FullName, id.Format, fullVerification: false);
+        using var cursor = new PackStore.Cursor(normal);
+        using var first = cursor.TryRead(ObjectId.Parse(rows[0].Id), default);
+        using var tip = cursor.TryReadActiveOrCached(id, default);
+        Assert.Equal(versions[^1], Assert.IsType<MemoryStream>(tip!.Content).ToArray());
+        var middle = ObjectId.Parse(rows[1].Id);
+        if (corrupt)
+            Assert.Throws<InvalidDataException>(() => cursor.TryReadActiveOrCached(middle, default));
+        else
+        {
+            using var obj = cursor.TryReadActiveOrCached(middle, default);
+            Assert.Equal(versions[1], Assert.IsType<MemoryStream>(obj!.Content).ToArray());
+        }
     }
 
     [Theory]

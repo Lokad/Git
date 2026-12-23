@@ -5,8 +5,8 @@ public sealed class RepositoryOptions
 {
     /// <summary>
     /// Check the entire excluded ancestry on a fresh two-dot range,
-    /// validate whole pack indexes and compare every packed reference
-    /// byte before reusing a parsed table.
+    /// validate whole pack indexes, hash every version in a delta chain
+    /// and compare every packed reference byte before reusing a parsed table.
     /// By default a short range can probe only the required index entries
     /// and stop at the excluded tip. Lookups can check just the packed
     /// records for the requested names and their neighbors. Tag discovery

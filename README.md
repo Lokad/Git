@@ -90,8 +90,13 @@ Reuse a `Repository` for repeated reports and working-copy refreshes.
 It can reuse verified trees, short ranges and index metadata. Resolve
 moving refs again for each report.
 
-Lokad.Git verifies the objects it reads. By default, short ranges may skip
-excluded history, and lookups may inspect only relevant pack index entries
+Lokad.Git checks the ID of each object it returns. When reconstructing
+a packed object it can skip hashing intermediate versions. Corruption
+overwritten by a later delta can go unnoticed. `FullVerification` checks
+every version in the chain.
+
+By default, short ranges may skip excluded history, and lookups may
+inspect only relevant pack index entries
 and packed refs. A fetch can check membership using pack names and offsets
 without checking the whole index checksum or building the reverse index.
 An ordinary object read loads the complete index when needed. Damage

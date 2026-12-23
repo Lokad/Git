@@ -111,7 +111,7 @@ public sealed class GitObject : IDisposable
         return Buffered(id, kind, bytes);
     }
 
-    private static GitObject Buffered(ObjectId id, GitObjectKind kind, ArraySegment<byte> bytes) =>
+    internal static GitObject Buffered(ObjectId id, GitObjectKind kind, ArraySegment<byte> bytes) =>
         new(id, kind, new MemoryStream(bytes.Array!, bytes.Offset, bytes.Count, writable: true, publiclyVisible: true));
 
     internal static GitObject CopyVerified(ObjectId id, GitObjectKind kind, ReadOnlySpan<byte> payload) =>
@@ -187,6 +187,12 @@ public sealed class GitObject : IDisposable
             _hash?.Dispose();
         }
     }
+
+    internal static GitObject ReadDeltaBase(ObjectId id, GitObjectKind kind, long length, Stream stream,
+        CancellationToken token, DeltaVerifier? scratch) =>
+        length <= Scratch.MemoryLimit
+            ? Buffered(id, kind, ReadPayload(stream, checked((int)length), token, scratch))
+            : ReadVerified(id, kind, length, stream, token);
 
     internal static GitObject ReadVerified(ObjectId id, GitObjectKind kind, long length,
         Stream uncompressedContent, CancellationToken cancellationToken, DeltaVerifier? scratch = null)
