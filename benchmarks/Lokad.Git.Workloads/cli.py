@@ -302,8 +302,28 @@ def copies(pair, verify):
     git(mirror, "pack-objects", "--quiet", "objects/pack/pack", data=(unused + "\n").encode())
     (mirror / "objects" / unused[:2] / unused[2:]).unlink()
     clone("unselected")
+    # Pruning a ref leaves unreachable objects inside the otherwise
+    # useful pack. A separate unselected pack does not exercise this.
+    git(mirror, "tag", "-a", "pruned", "-m", "temporary", "HEAD")
     git(mirror, "repack", "-adq")
     clone("repacked")
+    git(mirror, "tag", "-d", "pruned")
+    clone("pruned-tag")
+
+    # Simulate pruning a branch and replacing an annotated tag. The new
+    # pack overlaps the main pack and also contains an unreachable commit.
+    old = git(mirror, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "discarded")
+    git(mirror, "update-ref", "refs/heads/obsolete", old)
+    git(mirror, "tag", "-a", "moved", "-m", "old", old)
+    prior = git(mirror, "rev-parse", "refs/tags/moved")
+    git(mirror, "tag", "-f", "-a", "moved", "-m", "new", "HEAD")
+    current = git(mirror, "rev-parse", "refs/tags/moved")
+    ids = [old, prior, current, git(mirror, "rev-parse", "HEAD")]
+    git(mirror, "pack-objects", "--quiet", "objects/pack/pack", data=("\n".join(ids) + "\n").encode())
+    for oid in ids[:3]:
+        (mirror / "objects" / oid[:2] / oid[2:]).unlink()
+    git(mirror, "update-ref", "-d", "refs/heads/obsolete")
+    clone("overlap")
     shutil.rmtree(mirror)
 
 

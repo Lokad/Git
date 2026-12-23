@@ -46,6 +46,8 @@ python3 "$runner" "$app" --layout copies --verify-connectivity > tmp/scenarios/c
 - `initial` measures full clones and two exact depth-one checkouts.
 - `copies` clones a mirror with one pack, empty fanout directories, one
   and eight packed edits, loose objects, an unselected pack and a repack.
+  It also removes a tag from a single pack, then deletes a branch and
+  moves an annotated tag across overlapping packs.
   It also checks bare and working v2 clones after one edit. Use
   `--verify-connectivity` to repeat just those v2 cases with a graph walk.
 - `git` and `managed` start incremental cycles with Git or Lokad.Git
