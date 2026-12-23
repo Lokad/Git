@@ -108,7 +108,9 @@ public sealed partial class Repository
         transaction.Reserve(indexPath);
         repo.CheckNoIntegration();
         var stats = _layout.VerifyWorktreeContent ? null : new Dictionary<GitTreeEntry, IndexStat>();
-        var (entries, version) = repo.ReadIndexForUpdate(token, stats);
+        var (entries, existingVersion, refresh) = WorktreeIndex.Read(indexPath, Format, token, stats: stats,
+            retainEncoding: hardReset);
+        int version = existingVersion ?? repo.InitialIndexVersion();
         var head = repo.RequireHead(token);
         var updates = HeadUpdates(head, hardReset ? commit : null);
         ObjectId target;
@@ -146,7 +148,11 @@ public sealed partial class Repository
 
         using var plan = new WorktreeChanges(repo, paths, token, stats);
         var next = plan.Prepare(head.Id, target, entries, hardReset, _validatedIndex);
-        transaction.Stage(indexPath, stream => WorktreeIndex.Write(stream, Format, next, token, version, stats), token);
+        transaction.Stage(indexPath, stream =>
+        {
+            if (next == entries && refresh != null) refresh.Write(stream, token);
+            else WorktreeIndex.Write(stream, Format, next, token, version, stats);
+        }, token);
         repo._refs.StageUpdates(transaction, repo, updates, committer,
             hardReset ? $"reset: moving to {target}" : $"checkout: moving to {revision ?? target.ToString()}", token, allowRootRefs: true);
         var changed = new List<GitPath>();

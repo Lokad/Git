@@ -23,10 +23,9 @@ public sealed partial class Repository
 
     // Read the version from the same validated snapshot as the entries.
     // A Git writer can change the encoding between operations on this reader.
-    private (GitIndexEntry[] Entries, int Version) ReadIndexForUpdate(CancellationToken token,
-        Dictionary<GitTreeEntry, IndexStat>? stats = null)
+    private (GitIndexEntry[] Entries, int Version) ReadIndexForUpdate(CancellationToken token)
     {
-        var (entries, version) = WorktreeIndex.Read(IndexPath, Format, token, stats: stats);
+        var (entries, version, _) = WorktreeIndex.Read(IndexPath, Format, token);
         return (entries, version ?? InitialIndexVersion());
     }
 

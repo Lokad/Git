@@ -72,7 +72,7 @@ internal sealed class WorktreeWriter(Repository repo, WorktreePaths paths, Workt
         var conversion = entry.Mode == GitFileMode.SymbolicLink ? default : attributes.For(name, token);
         conversion.Checkout(blob.Content, compare, token);
         if (!compare.Equal || disk.ReadByte() != -1) return false;
-        if (current != default) stats![entry] = current;
+        if (current != default) IndexStat.Record(stats!, entry, current);
         return true;
     }
 

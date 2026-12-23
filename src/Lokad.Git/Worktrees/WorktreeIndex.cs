@@ -28,6 +28,13 @@ public readonly record struct GitIndexEntry(GitTreeEntry File, GitIndexStage Sta
 // FileInfo precision and never reuse a timestamp that races the index.
 internal readonly record struct IndexStat(DateTime Modified, uint Size)
 {
+    // Keep the index header location even when a racy timestamp or
+    // missing size forces a fresh comparison of the working file.
+    internal int Offset { get; init; }
+
+    internal static void Record(Dictionary<GitTreeEntry, IndexStat> stats, GitTreeEntry entry, IndexStat value) =>
+        stats[entry] = value with { Offset = stats.GetValueOrDefault(entry).Offset };
+
     internal static IndexStat FromFile(string path)
     {
         var file = new FileInfo(path);
@@ -61,16 +68,33 @@ internal static class WorktreeIndex
     private const int Limit = 128 << 20;
     private const int PathMask = 0xfff;
 
-    internal static (GitIndexEntry[] Entries, int? Version) Read(string path, GitObjectFormat format,
+    // Only the stat fields can change when reset returns the original
+    // entries. Reuse their validated encoding and omit optional extensions.
+    internal sealed class StatRefresh(Memory<byte> body, GitObjectFormat format, Dictionary<GitTreeEntry, IndexStat> stats)
+    {
+        internal void Write(Stream output, CancellationToken token)
+        {
+            foreach (var stat in stats.Values)
+            {
+                token.ThrowIfCancellationRequested();
+                if (stat.Offset < 12) throw Invalid();
+                stat.Write(body.Span.Slice(stat.Offset, 40));
+            }
+            output.Write(body.Span);
+            output.Write(CryptographicOperations.HashData(format.HashAlgorithm(), body.Span));
+        }
+    }
+
+    internal static (GitIndexEntry[] Entries, int? Version, StatRefresh? Refresh) Read(string path, GitObjectFormat format,
         CancellationToken token, HashSet<ObjectId>? protectedObjects = null,
-        Dictionary<GitTreeEntry, IndexStat>? stats = null)
+        Dictionary<GitTreeEntry, IndexStat>? stats = null, bool retainEncoding = false)
     {
         token.ThrowIfCancellationRequested();
         var info = new FileInfo(path);
         if (info.LinkTarget != null) throw new NotSupportedException("Index links are unsupported.");
         FileStream input;
         try { input = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete); }
-        catch (FileNotFoundException) { return ([], null); }
+        catch (FileNotFoundException) { return ([], null, null); }
         using (input)
         {
             if (input.Length > Limit) throw new NotSupportedException("Index exceeds 128 MiB.");
@@ -80,15 +104,16 @@ internal static class WorktreeIndex
                 token.ThrowIfCancellationRequested();
                 input.ReadExactly(data.AsSpan(i, Math.Min(data.Length - i, 65536)));
             }
-            return Decode(data, format, token, protectedObjects, stats,
+            return Decode(data, format, token, protectedObjects, stats, retainEncoding,
                 stats == null ? default : File.GetLastWriteTimeUtc(input.SafeFileHandle));
         }
     }
 
-    private static (GitIndexEntry[] Entries, int Version) Decode(ReadOnlySpan<byte> data, GitObjectFormat format,
-        CancellationToken token, HashSet<ObjectId>? protectedObjects,
-        Dictionary<GitTreeEntry, IndexStat>? stats, DateTime indexTime)
+    private static (GitIndexEntry[] Entries, int Version, StatRefresh? Refresh) Decode(Memory<byte> buffer,
+        GitObjectFormat format, CancellationToken token, HashSet<ObjectId>? protectedObjects,
+        Dictionary<GitTreeEntry, IndexStat>? stats, bool retainEncoding, DateTime indexTime)
     {
+        ReadOnlySpan<byte> data = buffer.Span;
         int size = format.ByteLength();
         if (data.Length < 12 + size || !data.StartsWith("DIRC"u8)) throw Invalid();
         var body = data[..^size];
@@ -100,6 +125,9 @@ internal static class WorktreeIndex
         body = body[12..];
         if ((uint)count > body.Length / (44 + size)) throw Invalid();
         var result = new GitIndexEntry[count];
+        // A refresh needs a slot for every regular file, even one with no usable timestamp.
+        var refreshStats = retainEncoding ? stats : null;
+        refreshStats?.EnsureCapacity(count);
         int budget = Limit;
         for (int i = 0; i < count; i++)
         {
@@ -112,6 +140,14 @@ internal static class WorktreeIndex
             if ((flags & 0xc000) != 0)
                 throw new NotSupportedException("Extended and assume-unchanged index entries are unsupported.");
             var stat = stats == null ? default : IndexStat.Read(body, indexTime);
+            if (refreshStats != null)
+            {
+                int offset = data.Length - size - body.Length;
+                // Keep the mode at bytes 24..27. Never republish stale stat fields.
+                buffer.Span.Slice(offset, 24).Clear();
+                buffer.Span.Slice(offset + 28, 12).Clear();
+                stat = stat with { Offset = offset };
+            }
             var name = body[header..];
             var previous = i == 0 ? default : result[i - 1];
             int prefix = 0;
@@ -144,12 +180,14 @@ internal static class WorktreeIndex
             }
             var entry = new GitIndexEntry(new(path, mode, id), (GitIndexStage)((flags >> 12) & 3));
             Check(previous, entry, format);
-            if (entry.Stage == GitIndexStage.Resolved && stat != default &&
+            if (stats != null && entry.Stage == GitIndexStage.Resolved && (stat.Size != 0 || retainEncoding) &&
                 mode is GitFileMode.Regular or GitFileMode.Executable)
-                stats!.Add(entry.File, stat);
+                stats.Add(entry.File, stat);
             result[i] = entry;
         }
 
+        var refresh = refreshStats == null ? null
+            : new StatRefresh(buffer[..(data.Length - size - body.Length)], format, refreshStats);
         // Uppercase extensions are optional caches. Lowercase signatures
         // change the meaning of the index (for example split or sparse).
         while (!body.IsEmpty)
@@ -164,7 +202,7 @@ internal static class WorktreeIndex
                 ProtectExtension(body.Slice(8, length), body.StartsWith("TREE"u8), size, protectedObjects, token);
             body = body[(8 + length)..];
         }
-        return (result, version);
+        return (result, version, refresh);
     }
 
     // Cached trees and resolve-undo entries can be the last references

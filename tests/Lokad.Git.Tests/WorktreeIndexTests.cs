@@ -99,6 +99,45 @@ public sealed class WorktreeIndexTests
         Assert.Throws<InvalidDataException>(() => WorktreeIndex.Write(Stream.Null, id.Format, [entries[2], entries[1]], default, version));
     }
 
+    [Theory]
+    [InlineData(2, false)]
+    [InlineData(3, false)]
+    [InlineData(4, false)]
+    [InlineData(2, true)]
+    [InlineData(3, true)]
+    [InlineData(4, true)]
+    public void StatRefreshMatchesFullEncodingAndDropsStaleMetadata(int version, bool sha256)
+    {
+        using var fixture = new ReaderFixture(sha256, false);
+        var id = ObjectId.Parse(fixture.BlobId);
+        var path = Path.Combine(fixture.DirectoryPath, "index");
+        GitIndexEntry[] entries =
+        [
+            new(new(new GitPath("dir/a"), GitFileMode.Executable, id)),
+            new(new(new GitPath("dir/b"), GitFileMode.Regular, id))
+        ];
+        var stamp = new DateTime(2010, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        var expected = new Dictionary<GitTreeEntry, IndexStat> { [entries[1].File] = new(stamp, 42) };
+
+        using var original = new MemoryStream();
+        WorktreeIndex.Write(original, id.Format, entries, default, version,
+            new() { [entries[0].File] = new(stamp, 3) });
+        byte[] body = [.. original.ToArray()[..^id.Format.ByteLength()], .. "TEST"u8, 0, 0, 0, 0];
+        body[12] = 1; // Foreign ctime.
+        body[12 + 28] = 2; // Foreign uid.
+        File.WriteAllBytes(path, [.. body, .. CryptographicOperations.HashData(id.Format.HashAlgorithm(), body)]);
+        File.SetLastWriteTimeUtc(path, stamp); // First entry is racily clean.
+
+        var stats = new Dictionary<GitTreeEntry, IndexStat>();
+        var index = WorktreeIndex.Read(path, id.Format, default, stats: stats, retainEncoding: true);
+        IndexStat.Record(stats, entries[1].File, expected[entries[1].File]);
+        using var refreshed = new MemoryStream();
+        index.Refresh!.Write(refreshed, default);
+        using var full = new MemoryStream();
+        WorktreeIndex.Write(full, id.Format, entries, default, version, expected);
+        Assert.Equal(full.ToArray(), refreshed.ToArray());
+    }
+
     [Fact]
     public void ChecksBoundsChecksumExtensionsFlagsAndPadding()
     {

@@ -146,7 +146,7 @@ internal sealed class WorktreeChanges(Repository repo, WorktreePaths paths, Canc
             var incoming = staged == next ? entry : next.GetValueOrDefault(name);
             if (!hard && incoming == entry) continue;
             if (hard && entry == incoming && stats != null && stats.TryGetValue(entry, out var cached) &&
-                paths.MatchesIndex(name, entry, cached))
+                cached.Size > 0 && paths.MatchesIndex(name, entry, cached))
             {
                 if (recheck == null) keep.Add(name);
                 continue;
@@ -199,7 +199,7 @@ internal sealed class WorktreeChanges(Repository repo, WorktreePaths paths, Canc
                 source = Path.Combine(_stage, Path.GetRandomFileName());
                 writer.Create(name, entry, source, token);
                 if (stats != null && entry.Mode is GitFileMode.Regular or GitFileMode.Executable)
-                    stats[entry] = IndexStat.FromFile(source);
+                    IndexStat.Record(stats, entry, IndexStat.FromFile(source));
             }
             _put.Add((name, source));
         }
