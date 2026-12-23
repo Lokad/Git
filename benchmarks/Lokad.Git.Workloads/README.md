@@ -20,7 +20,7 @@ dotnet "$app" --large --filter 'checkout-4096,status-*-4096' > tmp/scenarios/wor
 dotnet "$app" --parallel --samples 2000 > tmp/scenarios/workers.csv
 ```
 
-Change `net11.0` to `net10.0` to switch runtimes. `--smoke` checks smaller
+Use .NET 10 for correctness checks only. `--smoke` checks smaller
 inputs without timing them. `--git` enables extra checks and fixtures
 using an installed Git. The default format is SHA-1 and the default
 `--seed` is 1729. Keep generated reports under ignored `tmp/`.
@@ -35,15 +35,19 @@ The managed client stays alive. Git timings include process startup.
 
 ```sh
 export DOTNET_TieredCompilation=0 DOTNET_gcServer=0
-for v in 10 11; do
-  app=benchmarks/Lokad.Git.Workloads/bin/Release/net$v.0/Lokad.Git.Workloads.dll
-  for layout in initial git managed full; do
-    python3 benchmarks/Lokad.Git.Workloads/cli.py "$app" --layout "$layout" > "tmp/scenarios/$layout-$v.jsonl"
-  done
+app=benchmarks/Lokad.Git.Workloads/bin/Release/net11.0/Lokad.Git.Workloads.dll
+runner=benchmarks/Lokad.Git.Workloads/cli.py
+for layout in initial copies git managed full; do
+  python3 "$runner" "$app" --layout "$layout" > "tmp/scenarios/$layout.jsonl"
 done
+python3 "$runner" "$app" --layout copies --verify-connectivity > tmp/scenarios/copies-verified.jsonl
 ```
 
 - `initial` measures full clones and two exact depth-one checkouts.
+- `copies` clones a mirror with one pack, empty fanout directories, one
+  and eight packed edits, loose objects, an unselected pack and a repack.
+  It also checks bare and working v2 clones after one edit. Use
+  `--verify-connectivity` to repeat just those v2 cases with a graph walk.
 - `git` and `managed` start incremental cycles with Git or Lokad.Git
   clones respectively. Both compare against native Git clones. Each cycle
   includes worktree reuse, automatic tags, reopen and a Git repack.
@@ -56,6 +60,9 @@ median `git_ms` per series, client and case. The default runs two series
 of three samples in alternating order. `allocated` counts cumulative
 managed bytes per operation. `peak` is the client process high-water mark
 in bytes. Store pairs give pack count and total pack plus index bytes.
+For full clone validation, `scratch_bytes` samples the client's temporary
+files every 5 ms. It excludes staged destination files and can miss brief
+peaks. Validation also checks reachability, hard links and alternates.
 
 ## Select a workload
 

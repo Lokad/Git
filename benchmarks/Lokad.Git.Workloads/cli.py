@@ -7,6 +7,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
 
 os.environ.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_ATTR_NOSYSTEM="1",
@@ -77,6 +78,27 @@ def check_checkout(path, commit, *, detached=True):
     git(path, "diff", "--exit-code", "--quiet")
 
 
+def sample_scratch(directory, done, result):
+    # During validation only. Excludes packs staged for final installation.
+    peak = 0
+    while not done.is_set():
+        try:
+            peak = max(peak, sum(p.stat().st_size for p in directory.iterdir() if p.is_file()))
+        except FileNotFoundError:
+            pass  # DeleteOnClose raced the sample.
+        done.wait(0.005)
+    result["scratch_bytes"] = peak
+
+
+def check_store(path):
+    objects = Path(git(path, "rev-parse", "--absolute-git-dir")) / "objects"
+    assert not (objects / "info/alternates").exists()
+    assert all(f.stat().st_nlink == 1 for f in objects.rglob("*") if f.is_file())
+    selected = git(path, "rev-list", "--objects", "--no-object-names", "--all").splitlines()
+    actual = git(path, "cat-file", "--batch-all-objects", "--batch-check=%(objectname)").splitlines()
+    assert sorted(selected) == sorted(actual)
+
+
 class Pair:
     def __init__(self, process, root, layout, series):
         self.process, self.root, self.layout, self.series = process, root, layout, series
@@ -126,7 +148,18 @@ class Pair:
                 elapsed = (time.monotonic_ns() - start) / 1e6
             else:
                 remote = "mirrorm" if source == "mirrorg" else source
-                row = self.request(op, managed.name, remote, mode, commit)
+                if self.sample == -1 and op in ("bare", "clone") and (self.root / "scratch").exists():
+                    done, result = threading.Event(), {}
+                    monitor = threading.Thread(target=sample_scratch, args=(self.root / "scratch", done, result))
+                    monitor.start()
+                    try:
+                        row = self.request(op, managed.name, remote, mode, commit)
+                    finally:
+                        done.set()
+                        monitor.join()
+                    row.update(result)
+                else:
+                    row = self.request(op, managed.name, remote, mode, commit)
         if expected is not None:
             assert row["count"] == expected, (case, expected, row)
         if received is not None:
@@ -135,9 +168,11 @@ class Pair:
             assert refs(native) == refs(managed), (name, case)
         if op in ("bare", "clone"):
             packs = (managed if op == "bare" else managed / ".git") / "objects" / "pack"
-            with next(packs.glob("*.pack")).open("rb") as pack:
-                row["objects"] = int.from_bytes(pack.read(12)[8:], "big")
-                row["bytes"] = os.fstat(pack.fileno()).st_size
+            row["objects"] = row["bytes"] = 0
+            for file in packs.glob("*.pack"):
+                with file.open("rb") as pack:
+                    row["objects"] += int.from_bytes(pack.read(12)[8:], "big")
+                    row["bytes"] += os.fstat(pack.fileno()).st_size
         if op in ("clone", "bare", "snapshot", "shallow"):
             for path in (managed, native):
                 if op == "bare":
@@ -148,6 +183,8 @@ class Pair:
                     assert git(path, "rev-list", "--count", "HEAD") == "1"
                 if self.sample == -1:
                     integrity(path)
+                    if op in ("bare", "clone"):
+                        check_store(path)
         row.update(layout=self.layout, series=self.series, sample=self.sample, client=name, case=case,
                    git_first=git_first, git_ms=elapsed, managed_store=storage(managed), git_store=storage(native))
         print(json.dumps(row), flush=True)
@@ -166,6 +203,52 @@ def initial(pair):
     for name in ("local", "mirror", "file", "v2"):
         for suffix in "mg":
             shutil.rmtree(pair.root / (name + suffix))
+
+
+def copies(pair, verify):
+    # Both local readers start from byte-identical independent mirrors.
+    upstream = pair.root / "updates"
+    shutil.copytree(pair.root / "source", upstream)
+    mirror = pair.root / "mirrorg"
+    git(pair.root, "clone", "-q", "--mirror", upstream.as_uri(), mirror.name)
+    other = pair.root / "mirrorm"
+
+    def clone(case, mode="file", op="clone"):
+        tip = git(mirror, "rev-parse", "HEAD")
+        shutil.copytree(mirror, other)
+        pair.run(case, mode, mirror.name, mode, tip, op=op)
+        for directory in (other, pair.root / (mode + "m"), pair.root / (mode + "g")):
+            shutil.rmtree(directory)
+
+    if not verify:
+        clone("one-pack")
+        fanout = mirror / "objects/00"
+        fanout.mkdir()
+        clone("empty-fanout")
+        fanout.rmdir()
+    for i in range(1 if verify else 8):
+        advance(upstream, f"packed {pair.sample} {i}", edit=True)
+        git(mirror, "fetch", "-q", "origin")
+        assert storage(mirror)[0] == i + 2
+        if not i:
+            if not verify:
+                clone("one-edit")
+            clone("one-edit", "v2")
+            clone("bare", "v2", "bare")
+    shutil.rmtree(upstream)
+    if verify:
+        shutil.rmtree(mirror)
+        return
+    clone("many-edits")
+    advance(mirror, "loose", edit=True)
+    clone("loose")
+    unused = git(mirror, "hash-object", "-w", "--stdin", data=b"unselected")
+    git(mirror, "pack-objects", "--quiet", "objects/pack/pack", data=(unused + "\n").encode())
+    (mirror / "objects" / unused[:2] / unused[2:]).unlink()
+    clone("unselected")
+    git(mirror, "repack", "-adq")
+    clone("repacked")
+    shutil.rmtree(mirror)
 
 
 def setup(pair):
@@ -281,18 +364,25 @@ def measure(args, seed, series, layout):
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp).resolve()
         shutil.copytree(seed, root / "source")
-        command = ["dotnet", args.client, "--cli-client", root, "full" if layout == "full" else "default"]
-        with subprocess.Popen(command, text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as process:
+        setting = "full" if layout == "full" or args.verify_connectivity else "default"
+        command = ["dotnet", args.client, "--cli-client", root, setting]
+        scratch = root / "scratch"
+        scratch.mkdir()
+        with subprocess.Popen(command, text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              env=dict(os.environ, TMPDIR=str(scratch))) as process:
             assert process.stdout.readline().strip() == "ready"
-            pair = Pair(process, root, layout, series)
+            label = layout + "-verified" if args.verify_connectivity else layout
+            pair = Pair(process, root, label, series)
             for pair.sample in range(-1, args.samples):
                 if layout == "initial":
                     initial(pair)
+                elif layout == "copies":
+                    copies(pair, args.verify_connectivity)
                 else:
                     cycle(pair, args)
             process.stdin.close()
             assert process.wait() == 0
-    print(json.dumps(dict(verified=layout, series=series)), flush=True)
+    print(json.dumps(dict(verified=label, series=series)), flush=True)
 
 
 if __name__ == "__main__":
@@ -300,11 +390,14 @@ if __name__ == "__main__":
         raise SystemExit("Validation requires Python assertions")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("client")
-    parser.add_argument("--layout", choices=["initial", "git", "managed", "full"], default="initial")
+    parser.add_argument("--layout", choices=["initial", "copies", "git", "managed", "full"], default="initial")
+    parser.add_argument("--verify-connectivity", action="store_true")
     parser.add_argument("--small", action="store_true")
     parser.add_argument("--samples", type=int, default=3)
     parser.add_argument("--series", type=int, default=2)
     args = parser.parse_args()
+    if args.verify_connectivity and args.layout != "copies":
+        parser.error("--verify-connectivity applies to copies")
     if args.samples < 0 or args.series < 1:
         parser.error("Use nonnegative samples and at least one series")
     args.count, args.files, branches = (160, 80, 10) if args.small else (36000, 20000, 2000)
