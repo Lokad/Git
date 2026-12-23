@@ -42,6 +42,10 @@ internal sealed class IncomingPack : IDisposable
     internal void Import(Stream input, byte[] checksum, IEnumerable<(ObjectId Id, long Offset)> members, CancellationToken token)
         => _writer.Import(input, checksum, members, token);
 
+    internal void ImportSelected(Stream input, byte[] checksum, PackIndex index,
+        Func<ObjectId, bool> selected, int count, Func<ObjectId, GitObject?> read, CancellationToken token) =>
+        _writer.ImportSelected(input, checksum, index, selected, count, read, token);
+
     internal void Prepare(CancellationToken token)
     {
         token.ThrowIfCancellationRequested();

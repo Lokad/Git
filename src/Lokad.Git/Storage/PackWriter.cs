@@ -36,7 +36,9 @@ internal sealed class PackWriter : IDisposable
 
     internal int Count => _members.Count;
 
-    internal void Add(GitObject obj, CancellationToken token)
+    internal void Add(GitObject obj, CancellationToken token) => Add(obj, _stream, token);
+
+    private void Add(GitObject obj, Stream output, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         if (obj.Id.Format != _format) throw new InvalidDataException("Object format mismatch.");
@@ -46,19 +48,19 @@ internal sealed class PackWriter : IDisposable
         int b = (int)obj.Kind << 4 | (int)(length & 15);
         for (long extra = length >> 4; extra > 0; extra >>= 7)
         {
-            _stream.WriteByte((byte)(b | 128));
+            output.WriteByte((byte)(b | 128));
             b = (int)(extra & 127);
         }
-        _stream.WriteByte((byte)b);
+        output.WriteByte((byte)b);
         obj.Content.Position = 0;
         // A zero-byte write need not start a zlib stream on .NET 10.
         // Emit an empty final block with Adler-32 equal to one.
         if (length == 0)
         {
-            _stream.Write([0x78, 0x01, 0x03, 0, 0, 0, 0, 1]);
+            output.Write([0x78, 0x01, 0x03, 0, 0, 0, 0, 1]);
             return;
         }
-        using var compressor = new ZLibStream(_stream, CompressionLevel.Fastest, leaveOpen: true);
+        using var compressor = new ZLibStream(output, CompressionLevel.Fastest, leaveOpen: true);
         while (length > 0)
         {
             token.ThrowIfCancellationRequested();
@@ -67,6 +69,101 @@ internal sealed class PackWriter : IDisposable
             compressor.Write(_buffer, 0, n);
             length -= n;
         }
+    }
+
+    // Copy the compressed payloads of a subset of a verified pack. Hash
+    // both streams so replacement during the copy and damage in staging
+    // are caught without reconstructing the delta chains a second time.
+    internal void ImportSelected(Stream input, byte[] checksum, PackIndex index,
+        Func<ObjectId, bool> selected, int count, Func<ObjectId, GitObject?> read, CancellationToken token)
+    {
+        using var source = IncrementalHash.CreateHash(_format.HashAlgorithm());
+        using HashAlgorithm hash = _format == GitObjectFormat.Sha1 ? SHA1.Create() : SHA256.Create();
+        using var output = new CryptoStream(_stream, hash, CryptoStreamMode.Write, leaveOpen: true);
+        input.Position = 0;
+        Span<byte> header = stackalloc byte[12];
+        input.ReadExactly(header);
+        source.AppendData(header);
+        _version = header[7];
+        BinaryPrimitives.WriteInt32BigEndian(header[8..], count);
+        _stream.Position = _start;
+        output.Write(header);
+
+        var offsets = new Dictionary<long, long>(count);
+        using var prefix = new MemoryStream(_buffer, writable: false);
+        long length = input.Length;
+        while (input.Position < length - checksum.Length)
+        {
+            token.ThrowIfCancellationRequested();
+            long start = input.Position;
+            var (id, end) = index.GetEntry(start, length);
+            bool keep = selected(id);
+            var first = ReadChunk(end);
+            if (keep)
+            {
+                long destination = _stream.Position;
+                int type = (first[0] >> 4) & 7;
+                if (type is 6 or 7)
+                {
+                    prefix.Position = 1;
+                    PackStore.ReadLength(prefix, first[0]);
+                    int size = (int)prefix.Position;
+                    if (type == 6)
+                    {
+                        long distance = PackStore.ReadDistance(prefix);
+                        keep = offsets.TryGetValue(start - distance, out long basis);
+                        if (keep && destination - basis != distance)
+                        {
+                            output.Write(first[..size]);
+                            WriteDistance(output, destination - basis);
+                            first = first[(int)prefix.Position..];
+                        }
+                    }
+                    else keep = selected(new ObjectId(first.Slice(size, checksum.Length)));
+                }
+
+                offsets.Add(start, destination);
+                if (keep)
+                {
+                    _members.Add(new(id, destination, 0));
+                    output.Write(first);
+                }
+                else
+                {
+                    // Only the edge crossing the selection boundary needs a
+                    // whole object. Its descendants can still use their deltas.
+                    using var obj = read(id) ?? throw new GitObjectNotFoundException(id);
+                    Add(obj, output, token);
+                }
+            }
+            while (input.Position < end)
+            {
+                token.ThrowIfCancellationRequested();
+                var part = ReadChunk(end);
+                if (keep) output.Write(part);
+            }
+        }
+        if (!source.GetHashAndReset().AsSpan().SequenceEqual(checksum))
+            throw new InvalidDataException("Source pack changed during clone.");
+        output.FlushFinalBlock();
+        _expected = hash.Hash;
+
+        ReadOnlySpan<byte> ReadChunk(long end)
+        {
+            var bytes = _buffer.AsSpan(0, (int)Math.Min(end - input.Position, _buffer.Length));
+            input.ReadExactly(bytes);
+            source.AppendData(bytes);
+            return bytes;
+        }
+    }
+
+    private static void WriteDistance(Stream output, long distance)
+    {
+        Span<byte> bytes = stackalloc byte[10];
+        int i = bytes.Length;
+        bytes[--i] = (byte)(distance & 127);
+        while ((distance >>= 7) != 0) bytes[--i] = (byte)(128 | (--distance & 127));
+        output.Write(bytes[i..]);
     }
 
     internal void Import(Stream input, byte[] checksum, IEnumerable<(ObjectId Id, long Offset)> members, CancellationToken token)
@@ -193,8 +290,8 @@ internal sealed class PackWriter : IDisposable
     {
         if (_expected != null)
         {
-            // The pack is byte-identical to the one already decoded and
-            // verified. Check the index against those same object offsets.
+            // The staged bytes match the verified import. Check the new
+            // index against the offsets recorded as entries were written.
             using var file = RepositoryFile.OpenRead(path);
             var index = new PackIndex(file, _format, PackStore.CacheLimit, token);
             foreach (var member in _members)

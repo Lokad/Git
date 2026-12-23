@@ -48,8 +48,30 @@ internal sealed class WirePack(Repository repo, IncomingPack output, Cancellatio
 
     internal void Ingest(Stream input)
     {
+        if (ReadPack(input) is { } checksum)
+        {
+            Import(input, checksum);
+            return;
+        }
+
+        // A thin pack cannot stand alone. Store only received objects.
+        foreach (var (id, offset) in _offsets)
+        {
+            token.ThrowIfCancellationRequested();
+            var data = _resolved[offset];
+            using var stream = Open(data);
+            using var obj = GitObject.ReadVerified(id, data.Kind, data.Length, stream, token);
+            output.Add(obj, token);
+        }
+    }
+
+    internal void Import(Stream input, byte[] checksum) =>
+        output.Import(input, checksum, _offsets.Select(e => (e.Key, e.Value)), token);
+
+    internal byte[]? ReadPack(Stream input)
+    {
         token.ThrowIfCancellationRequested();
-        try { Decode(input); }
+        try { return Decode(input); }
         catch (EndOfStreamException e) { throw new InvalidDataException("Truncated transfer pack.", e); }
     }
 
@@ -63,7 +85,7 @@ internal sealed class WirePack(Repository repo, IncomingPack output, Cancellatio
                 throw new InvalidDataException("Local pack index disagrees with decoded objects.");
     }
 
-    private void Decode(Stream input)
+    private byte[]? Decode(Stream input)
     {
         int size = repo.Format.ByteLength();
         long end = input.Length - size;
@@ -149,22 +171,9 @@ internal sealed class WirePack(Repository repo, IncomingPack output, Cancellatio
         if (_byId.Count != 0 || _byOffset.Count != 0 || _offsets.Count != count)
             throw new InvalidDataException("Missing or cyclic wire pack delta base.");
 
-        if (!thin)
-        {
-            // Each base is in this pack. Preserve its offsets and compressed
-            // programs instead of writing a second copy as whole objects.
-            output.Import(input, checksum, _offsets.Select(e => (e.Key, e.Value)), token);
-            return;
-        }
-        // A thin pack cannot stand alone. Store only received objects.
-        foreach (var (id, offset) in _offsets)
-        {
-            token.ThrowIfCancellationRequested();
-            var data = _resolved[offset];
-            using var stream = Open(data);
-            using var obj = GitObject.ReadVerified(id, data.Kind, data.Length, stream, token);
-            output.Add(obj, token);
-        }
+        // A thin pack cannot stand alone. Only self-contained packs can
+        // be imported byte for byte.
+        return thin ? null : checksum;
     }
 
     private (ObjectId, Payload) Inflate(Stream input, long end, long length, GitObjectKind kind, byte[] buffer,

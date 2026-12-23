@@ -12,7 +12,7 @@ public sealed class CloneTests : IDisposable
     [InlineData(false, false)]
     [InlineData(true, false)]
     [InlineData(false, true)]
-    public void CopiesOnlyCompleteSelectedPacks(bool sha256, bool extra)
+    public void CopiesPacksVerbatimOnlyWhenFullySelected(bool sha256, bool extra)
     {
         using var source = new ReaderFixture(sha256, false);
         string objects = Path.Combine(source.DirectoryPath, "objects");
@@ -28,6 +28,56 @@ public sealed class CloneTests : IDisposable
         Assert.Throws<GitObjectNotFoundException>(() => repo.ReadObject(ObjectId.Parse(unused.Id)));
         File.WriteAllText(file, "overwritten");
         Assert.Equal(source.TipId, Repository.Open(Target).ReadCommit(ObjectId.Parse(source.TipId)).Id.ToString());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void FilteringKeepsForwardReferencesAndRelocatesOffsetDeltas(bool sha256)
+    {
+        using var source = new ReaderFixture(sha256, false, empty: true);
+        var first = PackFixture.Blob("a"u8.ToArray(), sha256);
+        var second = PackFixture.Blob("ab"u8.ToArray(), sha256);
+        var third = PackFixture.Blob("abc"u8.ToArray(), sha256);
+        var omitted = PackFixture.Blob(new byte[256], sha256);
+        string packs = Path.Combine(source.DirectoryPath, "objects", "pack");
+        long start = 0;
+        PackFixture.Write(packs, sha256, [third, first, omitted, second], (stream, i) =>
+        {
+            if (i == 0) PackFixture.WriteEntry(stream, 7, [2, 3, 0x90, 2, 1, (byte)'c'], Convert.FromHexString(second.Id));
+            if (i == 1)
+            {
+                start = stream.Position;
+                PackFixture.WriteEntry(stream, 3, first.Data);
+            }
+            if (i == 2) PackFixture.WriteEntry(stream, 3, omitted.Data, level: System.IO.Compression.CompressionLevel.NoCompression);
+            if (i == 3)
+            {
+                // Removing the intervening blob reduces the distance to one byte.
+                long distance = stream.Position - start;
+                PackFixture.WriteEntry(stream, 6, [1, 2, 0x90, 1, 1, (byte)'b'],
+                    [(byte)(127 + (distance >> 7)), (byte)(distance & 127)]);
+            }
+        });
+        foreach (var blob in new[] { first, second, third })
+            File.WriteAllText(Path.Combine(source.DirectoryPath, "refs/tags", blob.Id[..8]), blob.Id + "\n");
+
+        var repo = Repository.Clone(source.DirectoryPath, Target, bare: true);
+        Assert.Throws<GitObjectNotFoundException>(() => repo.ReadObject(ObjectId.Parse(omitted.Id)));
+        string path = Assert.Single(Directory.GetFiles(Path.Combine(Target, "objects/pack"), "*.idx"));
+        using var handle = RepositoryFile.OpenRead(path);
+        var index = new PackIndex(handle, repo.Format, PackStore.CacheLimit, default);
+        using var pack = File.OpenRead(Path.ChangeExtension(path, ".pack"));
+        foreach (var (blob, type) in new[] { (first, 3), (second, 6), (third, 7) })
+        {
+            var id = ObjectId.Parse(blob.Id);
+            using var obj = repo.ReadObject(id);
+            var bytes = new byte[blob.Data.Length];
+            obj.Content.ReadExactly(bytes);
+            Assert.Equal(blob.Data, bytes);
+            pack.Position = index.FindOffset(id);
+            Assert.Equal(type, (pack.ReadByte() >> 4) & 7);
+        }
     }
 
     [Theory]

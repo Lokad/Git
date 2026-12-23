@@ -195,7 +195,7 @@ public sealed partial class Repository
 
         // Decode the largest pack sequentially and walk its verified payloads
         // while still in quarantine. Updated mirrors usually add small packs
-        // or loose objects. Only keep complete packs with no duplicate IDs.
+        // or loose objects. Select each reachable ID from just one pack.
         private static bool TryCopyPacks(Repository source, Repository destination, IEnumerable<ObjectId> roots,
             CancellationToken token)
         {
@@ -208,6 +208,7 @@ public sealed partial class Repository
                 token.ThrowIfCancellationRequested();
                 if (remaining?.Count == 0) break;
                 PackIndex index;
+                FileStream input;
                 using var copy = new IncomingPack(destination);
                 using var wire = new WirePack(source, copy, token);
                 try
@@ -217,20 +218,26 @@ public sealed partial class Repository
                     using var handle = RepositoryFile.OpenRead(file.FullName);
                     index = new PackIndex(handle, source.Format, PackStore.CacheLimit, token);
                     if (index.Count == 0 || !index.MatchesName(file.Name)) continue;
-                    if (remaining != null && !index.Find("", token).All(remaining.ContainsKey)) continue;
+                    if (remaining != null && !index.Find("", token).Any(remaining.ContainsKey)) continue;
                     EnsureRegular(data);
-                    using var input = new FileStream(RepositoryFile.OpenRead(data), FileAccess.Read, 128 * 1024);
-                    index.ValidatePack(input);
-                    try { wire.Ingest(input); }
-                    catch (NotSupportedException) { continue; } // Local objects can exceed transfer limits.
-                    wire.ValidateIndex(index);
+                    input = new FileStream(RepositoryFile.OpenRead(data), FileAccess.Read, 128 * 1024);
                 }
                 catch (FileNotFoundException) { continue; } // Concurrent source repack.
-
-                if (remaining == null)
+                using (input)
                 {
-                    remaining = source.VisitObjects(roots, ObjectWalk.Reachable, null, token, quarantine: wire.Find);
-                    if (!index.Find("", token).All(remaining.ContainsKey)) continue;
+                    index.ValidatePack(input);
+                    byte[]? checksum;
+                    try { checksum = wire.ReadPack(input); }
+                    catch (NotSupportedException) { continue; } // Local objects can exceed transfer limits.
+                    if (checksum == null) continue;
+                    wire.ValidateIndex(index);
+                    remaining ??= source.VisitObjects(roots, ObjectWalk.Reachable, null, token, quarantine: wire.Find);
+                    int count = index.Find("", token).Count(remaining.ContainsKey);
+                    if (count == 0) continue;
+                    if (count == index.Count)
+                        wire.Import(input, checksum);
+                    else
+                        copy.ImportSelected(input, checksum, index, remaining.ContainsKey, count, wire.Find, token);
                 }
                 copy.Prepare(token);
                 copy.Publish(token);
