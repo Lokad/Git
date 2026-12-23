@@ -30,7 +30,7 @@ def integrity(path):
     git(path, "fsck", "--strict", "--no-progress", "--no-dangling")
 
 
-def generate(path, count, files, branches):
+def generate(path, count, files, branches, *, mixed=False):
     path.mkdir()
     git(path, "init", "-q", "--bare", "-b", "main")
     common = "".join(hashlib.sha256(str(i).encode()).hexdigest() + "\n" for i in range(10))
@@ -48,7 +48,10 @@ def generate(path, count, files, branches):
             for name, text in [(".gitattributes", "*.txt text eol=lf\n*.win text eol=crlf\n"),
                                (".gitignore", "ignored/\n"), ("sample.win", "line\n")]:
                 commands.append(f"M 100644 inline {name}\ndata {len(text)}\n{text}\n")
-        commands.append(f"M 100644 inline {tracked(i % files)}\ndata {len(content)}\n{content}\n")
+        # Disjoint reports visit a busier stretch of the mixed history.
+        edits = 10 if mixed and count // 4 <= i < count // 2 else 1
+        for j in range(edits):
+            commands.append(f"M 100644 inline {tracked((i - j) % files)}\ndata {len(content)}\n{content}\n")
     for i in range(branches):
         commands.append(f"reset refs/heads/b{i:04}\nfrom :{i+1}\n\n")
     for i in range(0, count, count // 40):
@@ -214,6 +217,15 @@ def tree_entries(path, commit):
     return entries
 
 
+def mixed_ranges(args, step):
+    size, move, jump = (4, 1, 5) if args.small else (200, 10, 250)
+    moving = args.count // 4 + size // 2 - step * move
+    disjoint = args.count // 2 + size + step * jump
+    if disjoint > args.count * 3 // 4:
+        raise ValueError("Too many disjoint ranges for this history")
+    return (("moving", moving, moving - size), ("disjoint", disjoint, disjoint - size))
+
+
 def reads(pair, args):
     source = pair.root / "source"
     managed, native = pair.root / "readm", pair.root / "readg"
@@ -227,7 +239,7 @@ def reads(pair, args):
         root = git(source, "commit-tree", tree, "-m", "Unmerged root")
         git(source, "tag", "t-unmerged", root)
         for path in (native, managed):
-            if path == managed and pair.layout == "reads-managed":
+            if path == managed and pair.layout.endswith("-managed"):
                 pair.request("bare", path.name, "source", "v2")
             else:
                 git(pair.root, "clone", "-q", "--mirror", source.as_uri(), path.name)
@@ -235,8 +247,11 @@ def reads(pair, args):
             integrity(path)
         assert refs(native) == refs(managed)
 
+    mixed = pair.layout.startswith("mixed-")
+
     def compare(op, expected, right, left="source", case=None):
-        for lifetime in ("fresh", "retained"):
+        passes = ("retained", "repeat") if mixed else ("fresh", "retained")
+        for lifetime in passes:
             first = (pair.sample + pair.series) % 2 == 0
             for use_git in (first, not first):
                 if use_git:
@@ -244,11 +259,23 @@ def reads(pair, args):
                     reference = expected()
                     elapsed = (time.monotonic_ns() - start) / 1e6
                 else:
-                    row = pair.request(op, managed.name, left, lifetime, right)
+                    row = pair.request(op, managed.name, left, "retained" if mixed else lifetime, right)
             assert row.pop("items") == reference, (op, lifetime, case)
             row.update(layout=pair.layout, client=lifetime, sample=pair.sample, series=pair.series,
                        case=case or op, git_ms=elapsed, git_first=first, count=len(reference))
             print(json.dumps(row), flush=True)
+
+    if mixed:
+        # Advance the tag query one first parent at a time. Interleave
+        # overlapping reports with independent ranges on the same reader.
+        step = pair.sample + 1
+        tip = git(native, "rev-parse", f"main~{args.samples - pair.sample - 1}")
+        compare("merged", lambda: git(native, "tag", "--merged", tip, "-l", "t*").splitlines(), tip)
+        for case, start, end in mixed_ranges(args, step):
+            left = git(native, "rev-parse", f"main~{start}")
+            right = git(native, "rev-parse", f"main~{end}")
+            compare("report", lambda: report(native, left, right), right, left, case)
+        return
 
     tip = git(native, "rev-parse", "refs/heads/main")
     compare("parents", lambda: git(native, "rev-list", "--first-parent", "-101", "refs/heads/main").splitlines(), tip)
@@ -485,7 +512,7 @@ def measure(args, seed, series, layout):
                     initial(pair)
                 elif layout == "copies":
                     copies(pair, args.verify_connectivity)
-                elif layout.startswith("reads-"):
+                elif layout.startswith(("reads-", "mixed-")):
                     reads(pair, args)
                 else:
                     cycle(pair, args)
@@ -499,7 +526,8 @@ if __name__ == "__main__":
         raise SystemExit("Validation requires Python assertions")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("client")
-    parser.add_argument("--layout", choices=["initial", "copies", "git", "managed", "full", "reads-git", "reads-managed"], default="initial")
+    parser.add_argument("--layout", choices=["initial", "copies", "git", "managed", "full", "reads-git",
+                                             "reads-managed", "mixed-git", "mixed-managed"], default="initial")
     parser.add_argument("--verify-connectivity", action="store_true")
     parser.add_argument("--default-unpack", action="store_true")
     parser.add_argument("--commit-graph", action="store_true")
@@ -516,6 +544,12 @@ if __name__ == "__main__":
     args.count, args.files, branches = (160, 80, 10) if args.small else (36000, 20000, 2000)
     with tempfile.TemporaryDirectory() as tmp:
         seed = Path(tmp) / "seed"
-        generate(seed, args.count, args.files, branches)
+        mixed = args.layout.startswith("mixed-")
+        if mixed:
+            try:
+                mixed_ranges(args, args.samples)
+            except ValueError as error:
+                parser.error(str(error))
+        generate(seed, args.count, args.files, branches, mixed=mixed)
         for series in range(1, args.series + 1):
             measure(args, seed, series, args.layout)

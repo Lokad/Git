@@ -41,6 +41,9 @@ for layout in initial copies git managed reads-git reads-managed full; do
   python3 "$runner" "$app" --layout "$layout" > "tmp/scenarios/$layout.jsonl"
 done
 python3 "$runner" "$app" --layout copies --verify-connectivity > tmp/scenarios/copies-verified.jsonl
+for layout in mixed-git mixed-managed; do
+  python3 "$runner" "$app" --layout "$layout" --samples 6 > "tmp/scenarios/$layout.jsonl"
+done
 ```
 
 - `initial` measures full clones and two exact depth-one checkouts.
@@ -60,6 +63,11 @@ python3 "$runner" "$app" --layout copies --verify-connectivity > tmp/scenarios/c
   tabs, newlines and Unicode in names. Reports include author, time, subject, body and
   ordered paths at 50% similarity. One range crosses a merge whose
   second parent forked before the left endpoint.
+- `mixed-git` and `mixed-managed` interleave three requests on one open
+  mirror. Advance a merged-tag query by one first parent, move a
+  200-commit report forward by 10 and shift an unrelated report back
+  by 250. The unrelated history changes ten files per commit. Compare
+  every response with Git, including each immediate repeat.
 - `full` runs the core polling, edit and worktree steps with
   `FullVerification` on Git clones. Allow extra time for full history walks.
 
