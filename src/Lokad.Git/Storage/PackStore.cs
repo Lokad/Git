@@ -72,7 +72,7 @@ internal sealed partial class PackStore(string objectsDirectory, GitObjectFormat
         if (candidate == null && loose?.TryRead(id, cancellationToken) is { } value) return value;
         try
         {
-            if (!fullVerification && known != null)
+            if (!fullVerification && known is { MembershipOnly: false })
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 using var file = OpenCurrent(candidate!, known);
@@ -229,7 +229,7 @@ internal sealed partial class PackStore(string objectsDirectory, GitObjectFormat
             lengthRead = 0;
             if (_active == null) return false;
             var (index, pack, _) = _active.Current;
-            if (index == known && ordinal < 0) return false;
+            if (index.MembershipOnly || index == known && ordinal < 0) return false;
             long offset = index != known ? index.FindOffset(id)
                 : rank >= 0 ? index.StartAt(rank) : index.Offset(ordinal);
             if (offset < 0) return false;
@@ -288,7 +288,7 @@ internal sealed partial class PackStore(string objectsDirectory, GitObjectFormat
                 if (_probe.TryRead(id, this, token) is { } commit) return commit;
                 ClosePack();
             }
-            if (_active is not null)
+            if (_active is not null && !_active.Current.Index.MembershipOnly)
             {
                 long offset = _active.Current.Index.FindOffset(id);
                 if (offset >= 0) return Read(offset, token, reuseBases: true);
@@ -321,14 +321,19 @@ internal sealed partial class PackStore(string objectsDirectory, GitObjectFormat
         internal bool Contains(ObjectId id, CancellationToken token, LooseStore loose)
         {
             token.ThrowIfCancellationRequested();
-            if (_active != null && _active.Current.Index.FindOffset(id) >= 0) return true;
+            if (_active != null && _active.Current.Index.FindOffset(id) is >= 0 and var offset)
+            {
+                if (offset >= _active.Current.Pack.Length - id.Format.ByteLength())
+                    throw new InvalidDataException("Pack offset outside object data.");
+                return true;
+            }
             ClosePack();
-            return Locate(id, token, retainSnapshot: false) || loose.Contains(id);
+            return Locate(id, token, retainSnapshot: false, membershipOnly: true) || loose.Contains(id);
         }
 
-        private bool Locate(ObjectId id, CancellationToken token, bool retainSnapshot)
+        private bool Locate(ObjectId id, CancellationToken token, bool retainSnapshot, bool membershipOnly = false)
         {
-            _active = store.OpenPacks(id, token, store._indexes.Candidate(id, token).Path, retainSnapshot).GetEnumerator();
+            _active = store.OpenPacks(id, token, store._indexes.Candidate(id, token).Path, retainSnapshot, membershipOnly).GetEnumerator();
             if (_active.MoveNext()) return true;
             ClosePack();
             return false;
@@ -375,9 +380,10 @@ internal sealed partial class PackStore(string objectsDirectory, GitObjectFormat
     // Always enumerate on a miss, including a stale suggestion. Retry a
     // race with an unlink once and retain the handle through extraction.
     private IEnumerable<(PackIndex Index, PackReader Pack, long Offset)> OpenPacks(
-        ObjectId? id, CancellationToken token, string? candidate, bool retainSnapshot = false)
+        ObjectId? id, CancellationToken token, string? candidate, bool retainSnapshot = false, bool membershipOnly = false)
     {
         token.ThrowIfCancellationRequested();
+        membershipOnly &= !fullVerification;
         for (int attempt = candidate is null ? 0 : -1; attempt < 2; attempt++)
         {
             IEnumerable<string> paths;
@@ -413,7 +419,8 @@ internal sealed partial class PackStore(string objectsDirectory, GitObjectFormat
                 if (!OperatingSystem.IsLinux() && attempt >= 0 && id.HasValue && KnownMiss(path, id.Value))
                     continue;
                 var index = attempt < 0 && !fullVerification && !retainSnapshot ? CurrentIndex(path) : null;
-                index ??= GetIndex(path, token);
+                if (index == null || index.MembershipOnly && !membershipOnly)
+                    index = GetIndex(path, token, membershipOnly);
                 if (index == null)
                 {
                     _indexes.Forget(path);
@@ -437,6 +444,8 @@ internal sealed partial class PackStore(string objectsDirectory, GitObjectFormat
                 {
                     if (snapshot is not null) file.ReadExactly(snapshot, 0);
                     index.ValidatePack(pack);
+                    if (index.MembershipOnly && offset >= size - format.ByteLength())
+                        throw new InvalidDataException("Pack offset outside object data.");
                 }
                 catch (EndOfStreamException error)
                 {
@@ -570,15 +579,16 @@ internal sealed partial class PackStore(string objectsDirectory, GitObjectFormat
         return current ? TryOpen(paths.Pack) : null;
     }
 
-    private PackIndex? GetIndex(string path, CancellationToken token)
+    private PackIndex? GetIndex(string path, CancellationToken token, bool membershipOnly)
     {
         using var file = TryOpen(path);
         if (file == null) return null;
         token.ThrowIfCancellationRequested();
+        bool Usable(PackIndex index) => (membershipOnly || !index.MembershipOnly) &&
+            index.IndexLength == RandomAccess.GetLength(file) && index.LastWriteTimeUtc == File.GetLastWriteTimeUtc(file);
+
         var cached = _indexes.Find(path);
-        if (cached != null && cached.IndexLength == RandomAccess.GetLength(file) &&
-            cached.LastWriteTimeUtc == File.GetLastWriteTimeUtc(file))
-            return cached;
+        if (cached != null && Usable(cached)) return cached;
 
         // Serialize large allocations without making cache hits wait for disk
         // reads or checksum validation. A competing load may have just finished.
@@ -586,14 +596,12 @@ internal sealed partial class PackStore(string objectsDirectory, GitObjectFormat
         {
             token.ThrowIfCancellationRequested();
             var current = _indexes.Find(path);
-            if (current != null && current != cached && current.IndexLength == RandomAccess.GetLength(file) &&
-                current.LastWriteTimeUtc == File.GetLastWriteTimeUtc(file))
-                return current;
+            if (current != null && current != cached && Usable(current)) return current;
 
             PackIndex index;
             try
             {
-                index = new PackIndex(file, format, CacheLimit, token);
+                index = new PackIndex(file, format, CacheLimit, token, membershipOnly);
             }
             catch (EndOfStreamException error)
             {

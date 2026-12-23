@@ -92,7 +92,10 @@ moving refs again for each report.
 
 Lokad.Git verifies the objects it reads. By default, short ranges may skip
 excluded history, and lookups may inspect only relevant pack index entries
-and packed refs. Damage outside those reads can go unnoticed. On Linux,
+and packed refs. A fetch can check membership using pack names and offsets
+without checking the whole index checksum or building the reverse index.
+An ordinary object read loads the complete index when needed. Damage
+outside those reads can go unnoticed. On Linux,
 packed ref lookups and known pack misses can reuse unchanged metadata
 for up to one second. In-place edits that preserve that metadata can go
 unnoticed until expiry. Loose refs are checked on each lookup.

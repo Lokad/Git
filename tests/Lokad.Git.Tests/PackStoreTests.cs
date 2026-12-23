@@ -14,6 +14,30 @@ public sealed class PackStoreTests : IDisposable
 
     public void Dispose() => _objects.Delete(recursive: true);
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void MembershipChecksDeferFullIndexValidationUntilReading(bool sha256)
+    {
+        var format = sha256 ? GitObjectFormat.Sha256 : GitObjectFormat.Sha1;
+        var row = PackFixture.Blob("content"u8.ToArray(), sha256);
+        var id = ObjectId.Parse(row.Id);
+        string index = Path.ChangeExtension(PackFixture.Write(Packs, sha256, [row]), ".idx");
+        var bytes = File.ReadAllBytes(index);
+        bytes[^1] ^= 1;
+        File.WriteAllBytes(index, bytes);
+
+        var loose = new LooseStore(_objects.FullName, format);
+        var store = new PackStore(_objects.FullName, format, fullVerification: false);
+        using var cursor = new PackStore.Cursor(store);
+        Assert.True(cursor.Contains(id, default, loose));
+        Assert.Null(cursor.TryReadActiveOrCached(id, default));
+        Assert.Throws<InvalidDataException>(() => cursor.TryRead(id, default));
+        Assert.Throws<InvalidDataException>(() => store.TryRead(id, default));
+        using var strict = new PackStore.Cursor(new PackStore(_objects.FullName, format));
+        Assert.Throws<InvalidDataException>(() => strict.Contains(id, default, loose));
+    }
+
     [Fact]
     public void EvictedLocationsStayBoundedAndExpireWhenPacksAreRetired()
     {

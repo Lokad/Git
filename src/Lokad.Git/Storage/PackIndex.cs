@@ -31,16 +31,16 @@ internal sealed class PackIndex
         + 2L * (_slots?.Length ?? 0) + 8L * (_blocks?.Length ?? 0);
     internal DateTime LastWriteTimeUtc { get; }
     internal int IndexLength { get; }
+    internal bool MembershipOnly { get; }
 
-    internal PackIndex(SafeFileHandle file, GitObjectFormat format, long byteLimit, CancellationToken token)
+    internal PackIndex(SafeFileHandle file, GitObjectFormat format, long byteLimit, CancellationToken token,
+        bool membershipOnly = false)
     {
         LastWriteTimeUtc = File.GetLastWriteTimeUtc(file);
         _hashSize = format.ByteLength();
         Span<byte> header = stackalloc byte[NamesStart];
         file.ReadExactly(header, 0);
-        ValidateHeader(header);
-
-        long count = BinaryPrimitives.ReadUInt32BigEndian(header[^4..]);
+        long count = ValidateHeader(header);
         long length = RandomAccess.GetLength(file);
         long largeBytes = length - NamesStart - count * (_hashSize + 8) - 2 * _hashSize;
         if (largeBytes < 0 || largeBytes % 8 != 0 || largeBytes / 8 > count)
@@ -55,10 +55,18 @@ internal sealed class PackIndex
         _data = GC.AllocateUninitializedArray<byte>(NamesStart + _count * _hashSize);
         _positions = GC.AllocateUninitializedArray<byte>(IndexLength - _data.Length);
         header.CopyTo(_data);
-        using var checksum = IncrementalHash.CreateHash(format.HashAlgorithm());
-        checksum.AppendData(header);
+        // An unchanged fetch only needs exact name lookups. Keep this
+        // immutable view in the normal cache until a reader needs the pack.
+        MembershipOnly = membershipOnly;
+        using var checksum = MembershipOnly ? null : IncrementalHash.CreateHash(format.HashAlgorithm());
+        checksum?.AppendData(header);
         ReadTable(file, NamesStart, _data.AsSpan(NamesStart), checksum, token);
         ReadTable(file, _data.Length, _positions, checksum, token, _hashSize);
+        if (checksum == null)
+        {
+            _last = 12;
+            return;
+        }
         Span<byte> digest = stackalloc byte[32];
         if (!_positions.AsSpan(^_hashSize).SequenceEqual(digest[..checksum.GetHashAndReset(digest)]))
             throw new InvalidDataException("Invalid pack index checksum.");
@@ -225,8 +233,6 @@ internal sealed class PackIndex
         for (int prefix = 0; prefix < 256; prefix++)
         {
             int end = Fanout(prefix);
-            if (end < ordinal || end > _count)
-                throw new InvalidDataException("Invalid pack fan-out table.");
             for (; ordinal < end; ordinal++)
             {
                 if ((ordinal & 4095) == 0) token.ThrowIfCancellationRequested();
@@ -239,20 +245,20 @@ internal sealed class PackIndex
         }
     }
 
-    private static void ReadTable(SafeFileHandle file, int offset, Span<byte> bytes, IncrementalHash hash,
+    private static void ReadTable(SafeFileHandle file, int offset, Span<byte> bytes, IncrementalHash? hash,
         CancellationToken token, int trailer = 0)
     {
         while (bytes.Length > 65536)
         {
             token.ThrowIfCancellationRequested();
             file.ReadExactly(bytes[..32768], offset);
-            hash.AppendData(bytes[..32768]);
+            hash?.AppendData(bytes[..32768]);
             offset += 32768;
             bytes = bytes[32768..];
         }
         token.ThrowIfCancellationRequested();
         file.ReadExactly(bytes, offset);
-        hash.AppendData(bytes[..^trailer]);
+        hash?.AppendData(bytes[..^trailer]);
     }
 
     private int Fanout(int prefix) => BinaryPrimitives.ReadInt32BigEndian(_data.AsSpan(8 + 4 * prefix));
@@ -286,7 +292,9 @@ internal sealed class PackIndex
     internal long FindOffset(ObjectId id)
     {
         int ordinal = FindOrdinal(id);
-        return ordinal >= 0 ? Offset(ordinal) : -1;
+        if (ordinal < 0) return -1;
+        long offset = Offset(ordinal);
+        return offset >= 12 ? offset : throw new InvalidDataException("Invalid pack offset.");
     }
 
     // Repeated lookups in the primary pack of one ancestry walk. Delay
@@ -451,10 +459,18 @@ internal sealed class PackIndex
         return digest[.._hashSize].SequenceEqual(pack[^_hashSize..]);
     }
 
-    internal static void ValidateHeader(ReadOnlySpan<byte> header)
+    internal static int ValidateHeader(ReadOnlySpan<byte> header)
     {
         if (BinaryPrimitives.ReadUInt32BigEndian(header) != 0xff744f63 || BinaryPrimitives.ReadUInt32BigEndian(header[4..]) != 2)
             throw new InvalidDataException("Expected a version 2 pack index.");
+        int count = 0;
+        for (int i = 0; i < 256; i++)
+        {
+            int next = BinaryPrimitives.ReadInt32BigEndian(header[(8 + i * 4)..]);
+            if (next < count) throw new InvalidDataException("Invalid pack fan-out table.");
+            count = next;
+        }
+        return count;
     }
 
     internal bool MatchesName(ReadOnlySpan<char> name)

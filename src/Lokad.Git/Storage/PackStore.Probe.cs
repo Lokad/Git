@@ -64,14 +64,7 @@ internal sealed partial class PackStore
         internal static int ReadHeader(SafeFileHandle index, byte[] header, int width)
         {
             index.ReadExactly(header, 0);
-            PackIndex.ValidateHeader(header);
-            int count = 0;
-            for (int i = 0; i < 256; i++)
-            {
-                int next = Fanout(header, i);
-                if (next < count) return -1;
-                count = next;
-            }
+            int count = PackIndex.ValidateHeader(header);
             // Leave large offsets to the full reader.
             long length = RandomAccess.GetLength(index);
             return length == PackIndex.NamesStart + (long)count * (width + 8) + 2 * width &&
