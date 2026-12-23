@@ -24,17 +24,19 @@ internal static class CliClient
             ObjectId id = args.Length == 5 ? ObjectId.Parse(args[4]) : default;
             GitFetchResult? fetch = null;
             int? count = null;
+            string[]? items = null;
             if (op is "bare" or "clone" or "snapshot" or "reopen") repositories.Remove(name);
             long allocated = GC.GetTotalAllocatedBytes(true);
             long start = Stopwatch.GetTimestamp();
-            if (!repositories.TryGetValue(name, out var repo))
+            if (args[3] == "fresh" || !repositories.TryGetValue(name, out var repo))
             {
-                repositories[name] = repo = op switch
+                repo = op switch
                 {
                     "bare" or "clone" => await Repository.CloneAsync(url, path, bare: op == "bare", transfer: transfer),
                     "snapshot" => Repository.Init(path),
                     _ => Repository.Open(path, new RepositoryOptions { FullVerification = full })
                 };
+                if (args[3] != "fresh") repositories[name] = repo;
             }
             switch (op)
             {
@@ -44,6 +46,19 @@ internal static class CliClient
                     fetch = await repo.FetchAsync("origin", actor, new() { ExactCommit = id, Depth = 1 }, transfer);
                     if (fetch.FetchHead != id) throw new InvalidDataException("Incorrect exact fetch.");
                     repo.CheckoutDetached(id, actor);
+                    break;
+                case "parents":
+                    items = repo.WalkFirstParent(repo.ResolveCommit("refs/heads/main"), 101)
+                        .Select(c => c.Id.ToString()).ToArray();
+                    break;
+                case "tree":
+                    items = repo.EnumerateFiles(id).Select(e => $"{e.Id} {e.Path}").ToArray();
+                    break;
+                case "merged":
+                    items = repo.EnumerateTags(["t*"], id).Select(t => t.Name["refs/tags/".Length..]).ToArray();
+                    break;
+                case "report":
+                    items = Report(repo, ObjectId.Parse(args[2]), id).ToArray();
                     break;
                 case "reset": repo.HardReset(id, actor, url); break;
                 case "clean":
@@ -65,9 +80,23 @@ internal static class CliClient
             process.Refresh();
             Console.WriteLine(JsonSerializer.Serialize(new
             {
-                ms, allocated, peak = process.PeakWorkingSet64, count,
+                ms, allocated, peak = process.PeakWorkingSet64, count, items,
                 objects = fetch?.ReceivedObjects, bytes = fetch?.ReceivedBytes
             }));
+        }
+    }
+
+    private static IEnumerable<string> Report(Repository repo, ObjectId left, ObjectId right)
+    {
+        var options = new GitCompareOptions { Renames = GitRenameDetection.Similarity };
+        foreach (var commit in repo.WalkRange(left, right))
+        {
+            if (commit.Parents.Count > 1) continue;
+            var author = commit.Author;
+            ObjectId? parent = commit.Parents.Count == 0 ? null : commit.Parents[0];
+            var paths = repo.Compare(parent, commit.Id, options).Select(c => c.Path.ToString());
+            yield return string.Join('\0', commit.Id.ToString(), author.Name, author.Email,
+                author.When.ToString("yyyy-MM-dd HH:mm:ss zzz"), commit.Subject, commit.Body.Trim(), string.Join('\0', paths));
         }
     }
 

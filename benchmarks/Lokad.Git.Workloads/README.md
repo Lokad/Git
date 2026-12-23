@@ -37,7 +37,7 @@ The managed client stays alive. Git timings include process startup.
 export DOTNET_TieredCompilation=0 DOTNET_gcServer=0
 app=benchmarks/Lokad.Git.Workloads/bin/Release/net11.0/Lokad.Git.Workloads.dll
 runner=benchmarks/Lokad.Git.Workloads/cli.py
-for layout in initial copies git managed full; do
+for layout in initial copies git managed reads-git reads-managed full; do
   python3 "$runner" "$app" --layout "$layout" > "tmp/scenarios/$layout.jsonl"
 done
 python3 "$runner" "$app" --layout copies --verify-connectivity > tmp/scenarios/copies-verified.jsonl
@@ -51,6 +51,12 @@ python3 "$runner" "$app" --layout copies --verify-connectivity > tmp/scenarios/c
 - `git` and `managed` start incremental cycles with Git or Lokad.Git
   clones respectively. Both compare against native Git clones. Each cycle
   includes worktree reuse, automatic tags, reopen and a Git repack.
+- `reads-git` and `reads-managed` compare fresh and retained readers on
+  mirrors with a commit graph. Each pass checks first-parent IDs, tree
+  paths and IDs, filtered merged tags and three overlapping two-dot
+  reports against Git. Reports include author, time, subject, body and
+  ordered paths at 50% similarity. One range crosses a merge whose
+  second parent forked before the left endpoint.
 - `full` runs the core polling, edit and worktree steps with
   `FullVerification` on Git clones. Allow extra time for full history walks.
 

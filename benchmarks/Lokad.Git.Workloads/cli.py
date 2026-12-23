@@ -186,9 +186,64 @@ class Pair:
                     integrity(path)
                     if op in ("bare", "clone"):
                         check_store(path)
+        row.pop("items", None)
         row.update(layout=self.layout, series=self.series, sample=self.sample, client=name, case=case,
                    git_first=git_first, git_ms=elapsed, managed_store=storage(managed), git_store=storage(native))
         print(json.dumps(row), flush=True)
+
+
+def report(path, left, right):
+    # The generated subjects, bodies and paths contain no SOH characters.
+    raw = git(path, "log", "--no-merges", "-z", "--name-only", "-M50%",
+              "--format=%x01%H%x00%an%x00%ae%x00%ai%x00%s%x00%b%x00", left + ".." + right)
+    rows = []
+    for record in raw.split("\x01")[1:]:
+        oid, name, email, date, subject, body, paths = record.split("\0", 6)
+        rows.append("\0".join([oid, name, email, date[:-2] + ":" + date[-2:], subject,
+                               body.strip(), paths.strip("\0\n")]))
+    return rows
+
+
+def reads(pair, args):
+    source = pair.root / "source"
+    managed, native = pair.root / "readm", pair.root / "readg"
+    if pair.sample == -1:
+        for path in (native, managed):
+            if path == managed and pair.layout == "reads-managed":
+                pair.request("bare", path.name, "source", "v2")
+            else:
+                git(pair.root, "clone", "-q", "--mirror", source.as_uri(), path.name)
+            git(path, "commit-graph", "write", "--reachable")
+            integrity(path)
+        assert refs(native) == refs(managed)
+
+    def compare(op, expected, right, left="source", case=None):
+        for lifetime in ("fresh", "retained"):
+            first = (pair.sample + pair.series) % 2 == 0
+            for use_git in (first, not first):
+                if use_git:
+                    start = time.monotonic_ns()
+                    reference = expected()
+                    elapsed = (time.monotonic_ns() - start) / 1e6
+                else:
+                    row = pair.request(op, managed.name, left, lifetime, right)
+            assert row.pop("items") == reference, (op, lifetime, case)
+            row.update(layout=pair.layout, client=lifetime, sample=pair.sample, series=pair.series,
+                       case=case or op, git_ms=elapsed, git_first=first, count=len(reference))
+            print(json.dumps(row), flush=True)
+
+    tip = git(native, "rev-parse", "refs/heads/main")
+    compare("parents", lambda: git(native, "rev-list", "--first-parent", "-101", "refs/heads/main").splitlines(), tip)
+    compare("tree", lambda: git(native, "ls-tree", "-r", "-z", "--format=%(objectname) %(path)", tip).rstrip("\0").split("\0"), tip)
+    compare("merged", lambda: git(native, "tag", "--merged", tip, "-l", "t*").splitlines(), tip)
+    # The second range starts immediately before a merge whose other parent
+    # forked before the left endpoint. Alternate endpoints even on warm runs.
+    size = min(args.count // 8, 200)
+    merge = args.count // 4 - 1
+    for i, back in enumerate((size // 2, 1, size * 3 // 4)):
+        left = git(native, "rev-parse", f"main~{merge + back}")
+        right = git(native, "rev-parse", f"main~{merge + back - size}")
+        compare("report", lambda: report(native, left, right), right, left, f"report-{i + 1}")
 
 
 def initial(pair):
@@ -391,6 +446,8 @@ def measure(args, seed, series, layout):
                     initial(pair)
                 elif layout == "copies":
                     copies(pair, args.verify_connectivity)
+                elif layout.startswith("reads-"):
+                    reads(pair, args)
                 else:
                     cycle(pair, args)
             process.stdin.close()
@@ -403,7 +460,7 @@ if __name__ == "__main__":
         raise SystemExit("Validation requires Python assertions")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("client")
-    parser.add_argument("--layout", choices=["initial", "copies", "git", "managed", "full"], default="initial")
+    parser.add_argument("--layout", choices=["initial", "copies", "git", "managed", "full", "reads-git", "reads-managed"], default="initial")
     parser.add_argument("--verify-connectivity", action="store_true")
     parser.add_argument("--default-unpack", action="store_true")
     parser.add_argument("--commit-graph", action="store_true")
