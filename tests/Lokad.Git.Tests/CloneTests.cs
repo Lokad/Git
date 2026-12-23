@@ -31,6 +31,46 @@ public sealed class CloneTests : IDisposable
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ReusesCompletePacksAndCopiesOnlyMissingSelectedObjects(bool sha256)
+    {
+        using var source = new ReaderFixture(sha256, false);
+        string packs = Path.Combine(source.DirectoryPath, "objects", "pack");
+        var blob = source.Objects.Single(o => o.Id == source.BlobId);
+        var others = source.Objects.Where(o => o.Id != blob.Id && o.Id != source.TipId).ToArray();
+        foreach (var obj in source.Objects)
+            if (obj.Id != source.TipId) File.Delete(Loose(source, obj.Id));
+
+        string first = PackFixture.Write(packs, sha256, others[..7]);
+        string second = PackFixture.Write(packs, sha256, others[7..]);
+        // The last pack duplicates an object and supplies a selected delta
+        // whose base must remain private to the source.
+        var basis = PackFixture.Blob("x"u8.ToArray(), sha256);
+        var duplicate = others[0];
+        PackFixture.Write(packs, sha256, [basis, blob, duplicate], (stream, i) =>
+        {
+            if (i == 0) PackFixture.WriteEntry(stream, 3, basis.Data);
+            if (i == 1) PackFixture.WriteEntry(stream, 7,
+                [1, (byte)blob.Data.Length, (byte)blob.Data.Length, .. blob.Data], Convert.FromHexString(basis.Id));
+            if (i == 2) PackFixture.WriteEntry(stream, 3, duplicate.Data);
+        });
+
+        var repo = Repository.Clone(source.DirectoryPath, Target, bare: true);
+        string installed = Path.Combine(Target, "objects", "pack");
+        foreach (var file in new[] { first, second })
+            Assert.Equal(File.ReadAllBytes(file), File.ReadAllBytes(Path.Combine(installed, Path.GetFileName(file))));
+        var ids = Directory.GetFiles(installed, "*.idx").SelectMany(path =>
+        {
+            using var file = RepositoryFile.OpenRead(path);
+            return new PackIndex(file, repo.Format, PackStore.CacheLimit, default).Find("", default);
+        });
+        Assert.Equal(source.Objects.Select(o => o.Id).Order(), ids.Select(id => id.ToString()).Order());
+        Assert.Throws<GitObjectNotFoundException>(() => repo.ReadObject(ObjectId.Parse(basis.Id)));
+        Assert.Equal("Documentation\nSecond edition.\n", repo.ReadText(ObjectId.Parse(source.TipId), new GitPath(ReaderFixture.FilePath)));
+    }
+
+    [Theory]
     [InlineData(true, false)]
     [InlineData(false, true)]
     [InlineData(true, true)]
