@@ -223,11 +223,12 @@ foreach (var path in repo.Clean(new() { Directories = true }))
 ```
 
 Propagate configuration read and parse errors separately from a mismatch.
-The destructive calls recheck the effective URL. If an untracked path
-blocks reset, move it aside or review and explicitly delete the selected
-paths before retrying. `Directories` descends into untracked directories.
-Ignored paths require `IncludeIgnored`. Nested repositories and gitlinks
-stay protected.
+The destructive calls recheck the effective URL. If a directory replaces
+a tracked file, `HardReset` reports its path in `GitWorktreeConflictException.Path`.
+`Clean` protects that directory even with `Directories` and `IncludeIgnored`.
+Move it outside the worktree before retrying, or abandon a disposable copy
+and clone into a fresh directory. Nested repositories and gitlinks stay
+protected.
 
 Status and diff can inspect a tracked bare repository if the enclosing
 index tracks its `HEAD`. Staging and worktree writes refuse to enter it.

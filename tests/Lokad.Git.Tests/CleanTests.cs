@@ -108,6 +108,29 @@ public sealed class CleanTests : IDisposable
     }
 
     [Fact]
+    public void ResetAndCleanProtectDirectoriesReplacingTrackedFiles()
+    {
+        using var source = new ReaderFixture(false, false);
+        var repo = Repository.Clone(source.DirectoryPath, Target);
+        var tip = ObjectId.Parse(source.TipId);
+        string file = ReaderFixture.FilePath;
+        File.Delete(At(file));
+        Directory.CreateDirectory(At(file));
+        File.WriteAllText(At(file + "/keep"), "mine");
+        var index = File.ReadAllBytes(At(".git/index"));
+
+        var error = Assert.Throws<GitWorktreeConflictException>(() => repo.HardReset(tip, TestCommits.Ada, source.DirectoryPath));
+        Assert.Equal(new GitPath(file), error.Path);
+        Assert.Empty(repo.Clean(new() { Directories = true, IncludeIgnored = true, Delete = true,
+            ExpectedOrigin = source.DirectoryPath }));
+        Assert.Equal(index, File.ReadAllBytes(At(".git/index")));
+        Directory.Move(At(file), Path.Combine(_root.FullName, "saved"));
+        repo.HardReset(tip, TestCommits.Ada, source.DirectoryPath);
+        Assert.True(File.Exists(At(file)));
+        Assert.Equal("mine", File.ReadAllText(Path.Combine(_root.FullName, "saved", "keep")));
+    }
+
+    [Fact]
     public void HardResetNeedsExplicitCleanupOfAnUntrackedObstruction()
     {
         using var source = new ReaderFixture(false, false);
