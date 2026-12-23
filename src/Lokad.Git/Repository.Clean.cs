@@ -65,7 +65,10 @@ public sealed partial class Repository
     private Repository WorkingCopy(bool destructive, string? expectedOrigin)
     {
         if (IsBare) throw new InvalidOperationException("A working tree is required.");
-        var current = new Repository(_layout.PreviewConfig(Path.Combine(CommonDirectory, "config")));
+        var layout = _layout.PreviewConfig(Path.Combine(CommonDirectory, "config"));
+        // PreviewConfig checks the store and format. Verified tree bytes are
+        // independent of worktree settings. Strict operations reread storage.
+        var current = new Repository(layout, trees: layout.FullVerification ? null : _trees);
         if (destructive)
         {
             var remote = current.FindRemote("origin");

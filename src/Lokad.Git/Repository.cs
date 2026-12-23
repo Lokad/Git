@@ -12,14 +12,16 @@ public sealed partial class Repository
     private readonly PackStore _packs;
     private readonly MetadataCache<ObjectId, GitCommit> _commits = new(4 * 1024 * 1024, ObjectId.DigestComparer.Instance);
     private readonly MetadataCache<ObjectId, GitTag> _tags = new(1024 * 1024, ObjectId.DigestComparer.Instance);
-    private readonly MetadataCache<ObjectId, TreeData> _trees = new(4 * 1024 * 1024, ObjectId.DigestComparer.Instance);
+    private readonly MetadataCache<ObjectId, TreeData> _trees;
     private readonly MetadataCache<ObjectId, byte[]> _blobs = new(4 * 1024 * 1024, ObjectId.DigestComparer.Instance);
     private sealed record CommitBytes(ObjectId Id, byte[] Data, ObjectId Source);
     private CommitBytes? _peeled;
 
-    internal Repository(RepositoryLayout layout, TimeProvider? clock = null)
+    internal Repository(RepositoryLayout layout, TimeProvider? clock = null,
+        MetadataCache<ObjectId, TreeData>? trees = null)
     {
         _layout = layout;
+        _trees = trees ?? new(4 * 1024 * 1024, ObjectId.DigestComparer.Instance);
         _refs = new RefStore(layout, clock);
         _refs.CheckHistoryOverrides();
         string objects = Path.Combine(layout.CommonDirectory, "objects");
