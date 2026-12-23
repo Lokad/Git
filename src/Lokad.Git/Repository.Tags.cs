@@ -62,22 +62,24 @@ public sealed partial class Repository
         {
             var shallow = _refs.ReadShallow(cancellationToken);
             if (shallow.Contains(tip.Id)) throw new ShallowHistoryException(tip.Id);
-            // A child inherits reachable ancestors. Only the same tip can
-            // reuse exclusions from a completed walk. Always peel tags anew.
+            // Every child inherits reachable ancestors. With a single parent,
+            // only the child itself can be newly reachable, handled above.
             bool cacheable = shallow.Count == 0 && !_layout.FullVerification && candidates.Count <= 4096;
             var known = cacheable ? _mergedTargets : null;
-            if (known != null && (known.Tip == tip.Id || tip.Parents.Contains(known.Tip)))
-                missing.ExceptWith(known.Reachable);
-            if (known?.Tip != tip.Id || !missing.IsSubsetOf(known.Unreachable))
+            bool sameTip = known?.Tip == tip.Id;
+            bool complete = false;
+            if (known != null && (sameTip || tip.Parents.Contains(known.Tip)))
             {
-                if (missing.Count > 0)
-                    FindAncestors(new Stack<ObjectId>(tip.Parents), missing, cancellationToken, shallow);
-                if (cacheable)
-                {
-                    var reachable = candidates.Select(c => c.Commit).ToHashSet();
-                    reachable.ExceptWith(missing);
-                    _mergedTargets = new(tip.Id, reachable, missing);
-                }
+                missing.ExceptWith(known.Reachable);
+                complete = (sameTip || tip.Parents.Count == 1) && missing.IsSubsetOf(known.Unreachable);
+            }
+            if (!complete && missing.Count > 0)
+                FindAncestors(new Stack<ObjectId>(tip.Parents), missing, cancellationToken, shallow);
+            if (cacheable && !(sameTip && complete))
+            {
+                var reachable = candidates.Select(c => c.Commit).ToHashSet();
+                reachable.ExceptWith(missing);
+                _mergedTargets = new(tip.Id, reachable, missing);
             }
         }
         foreach (var candidate in candidates)

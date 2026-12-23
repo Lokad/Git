@@ -83,7 +83,11 @@ public sealed class TagTests
         Assert.Empty(repo.EnumerateTags(["release"], ObjectId.Parse(fixture.FirstCommitId)));
         var other = Commit(fixture, 500);
         Tag(fixture, "release", other);
-        Assert.Empty(repo.EnumerateTags(["release"], next));
+        Tag(fixture, "future", next.ToString());
+        Assert.Empty(repo.EnumerateTags(["release", "future"], tip));
+        Assert.Equal(["future"], Names(repo.EnumerateTags(["release", "future"], next)));
+        var child = ObjectId.Parse(Commit(fixture, 550, next.ToString()));
+        Assert.Equal(["future"], Names(repo.EnumerateTags(["release", "future"], child)));
         Assert.Empty(repo.EnumerateTags(["release"], next));
         var merge = ObjectId.Parse(Commit(fixture, 600, next.ToString(), other));
         Assert.Single(repo.EnumerateTags(["release"], merge));
