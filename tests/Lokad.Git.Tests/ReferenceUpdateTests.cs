@@ -170,6 +170,103 @@ public sealed class ReferenceUpdateTests
         Assert.Empty(Directory.GetFiles(fixture.DirectoryPath, "*.lock", SearchOption.AllDirectories));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ChangesRefAndLogHierarchyAtomically(bool expand)
+    {
+        using var fixture = new ReaderFixture(false, true);
+        var repo = Repository.Open(fixture.DirectoryPath);
+        repo.SetConfigValues("core", null, "logAllRefUpdates", ["always"]);
+        var store = new RefStore(RepositoryLayout.Open(repo.CommonDirectory));
+        var old = expand ? Topic : Topic + "/one/child";
+        var next = expand ? Topic + "/one/child" : Topic;
+        var tip = Id(fixture.TipId);
+        var first = Id(fixture.FirstCommitId);
+        string At(string name) => Path.Combine(repo.CommonDirectory, name.Replace('/', Path.DirectorySeparatorChar));
+        var table = File.ReadAllText(At("packed-refs"));
+        File.WriteAllText(At("packed-refs"), table.Replace($"{Main}\n", $"{Main}\n{fixture.FirstCommitId} {old}\n"));
+        store.Update(repo, [new(old, first, tip)], Actor, "override", default);
+        byte[] packed = File.ReadAllBytes(At("packed-refs"));
+        byte[] log = File.ReadAllBytes(At("logs/" + old));
+        GitReferenceUpdate[] changes = [new(next, null, tip), new(old, tip, null), new(Main, tip, first)];
+
+        void Unchanged()
+        {
+            Assert.Equal(tip, repo.FindReference(old)!.Value);
+            Assert.Null(repo.FindReference(next));
+            Assert.Equal(tip, repo.FindReference(Main)!.Value);
+            Assert.Equal(packed, File.ReadAllBytes(At("packed-refs")));
+            Assert.Equal(log, File.ReadAllBytes(At("logs/" + old)));
+            Assert.False(File.Exists(At("logs/" + next)));
+            Assert.Empty(Directory.GetFiles(repo.CommonDirectory, "*.lock", SearchOption.AllDirectories));
+        }
+
+        Assert.Throws<GitReferenceConflictException>(() => store.Update(repo,
+            [new(old, first, null), new(next, null, tip)], Actor, "stale", default));
+        Unchanged();
+        File.WriteAllText(At(old + ".lock"), "held");
+        Assert.Throws<GitLockException>(() => store.Update(repo, changes, Actor, "lock", default));
+        Assert.Equal("held", File.ReadAllText(At(old + ".lock")));
+        File.Delete(At(old + ".lock"));
+        Unchanged();
+
+        using var stop = new CancellationTokenSource();
+        Assert.Throws<OperationCanceledException>(() => store.Update(repo, changes, Actor, "cancel", stop.Token,
+            (step, path) => { if (step == MetadataWriteStep.Write && path == At(next)) stop.Cancel(); }));
+        Unchanged();
+        var error = Assert.Throws<IOException>(() => store.Update(repo, changes, Actor, "fail", default, (step, path) =>
+        {
+            if (step == MetadataWriteStep.Publish && path == At(Main)) throw new IOException("injected");
+        }));
+        Assert.Equal("injected", error.Message);
+        Unchanged();
+
+        store.Update(repo, changes, Actor, "switch", default);
+        Assert.Null(repo.FindReference(old));
+        Assert.Equal(tip, repo.FindReference(next)!.Value);
+        Assert.Equal(first, repo.FindReference(Main)!.Value);
+        Assert.DoesNotContain(old, File.ReadAllText(At("packed-refs")));
+        Assert.False(File.Exists(At("logs/" + old)));
+        Assert.EndsWith("\tswitch\n", File.ReadAllText(At("logs/" + next)));
+        Assert.Empty(Directory.GetFiles(repo.CommonDirectory, "*.lock", SearchOption.AllDirectories));
+    }
+
+    [Fact]
+    public void ANewRefCanReplaceOnlyEmptyDirectories()
+    {
+        using var fixture = new ReaderFixture(false, false);
+        var repo = Repository.Open(fixture.DirectoryPath);
+        var parent = Path.Combine(repo.CommonDirectory, Topic);
+        var child = Path.Combine(parent, "one", "two");
+        Directory.CreateDirectory(child);
+        var tip = Id(fixture.TipId);
+        void Add() => repo.UpdateReferences([new(Topic, null, tip)], Actor, "create");
+        foreach (var name in new[] { "other", "other.lock" })
+        {
+            var path = Path.Combine(child, name);
+            File.WriteAllText(path, fixture.FirstCommitId + "\n");
+            Assert.ThrowsAny<IOException>(Add);
+            Assert.Equal(fixture.FirstCommitId + "\n", File.ReadAllText(path));
+            File.Delete(path);
+        }
+        var busy = Directory.CreateDirectory(Path.Combine(child, "busy.lock"));
+        Assert.Throws<GitLockException>(Add);
+        busy.Delete();
+        if (!OperatingSystem.IsWindows())
+        {
+            var other = Directory.CreateDirectory(Path.Combine(repo.CommonDirectory, "outside"));
+            string link = Path.Combine(child, "link");
+            Directory.CreateSymbolicLink(link, other.FullName);
+            Assert.Throws<NotSupportedException>(Add);
+            Assert.True(Directory.Exists(other.FullName));
+            Directory.Delete(link);
+        }
+        Add();
+        Assert.Equal(tip, repo.FindReference(Topic)!.Value);
+        Assert.Empty(Directory.GetFiles(repo.CommonDirectory, "*.lock", SearchOption.AllDirectories));
+    }
+
     [Fact]
     public void FailedRefPublicationRollsBackLogsAndPackedTagRemoval()
     {

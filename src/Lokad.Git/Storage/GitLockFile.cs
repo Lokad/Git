@@ -11,7 +11,7 @@ public sealed class GitLockException : IOException
 internal sealed class GitLockFile : IDisposable
 {
     private readonly string _destination;
-    private readonly string _path;
+    private string _path;
     private readonly FileStream _stream;
     private bool _owned;
     private bool _prepared;
@@ -50,6 +50,15 @@ internal sealed class GitLockFile : IDisposable
         if (durable) _stream.Flush(flushToDisk: true);
         _stream.Dispose();
         _prepared = true;
+    }
+
+    // A deleted ref's backup must leave the directory before its parent
+    // can become a file. Its rollback destination does not change.
+    internal void MoveBackup(string path)
+    {
+        Prepare(durable: false);
+        File.Move(_path, path);
+        _path = path;
     }
 
     internal void Commit(bool overwrite)

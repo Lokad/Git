@@ -46,16 +46,17 @@ internal sealed partial class RefStore
         bool Pack(string name) => initial && name != "HEAD" && updates[name].Value?.Id != null;
         if (initial && (packed.Count != 0 || File.Exists(_packedPath)))
             throw new InvalidOperationException("Initial references require an empty ref store.");
+        // A pruned file may become a directory or vice versa. Reserve
+        // and publish deletions first in both the refs and logs trees.
+        bool Deleting(string name) => updates.TryGetValue(name, out var u) && u.Value == null;
         var paths = new Dictionary<string, string>(StringComparer.Ordinal);
         if (common == null)
         {
-            foreach (string name in updates.Keys.Order(StringComparer.Ordinal))
+            foreach (string name in updates.Keys.OrderByDescending(Deleting).ThenBy(n => n, StringComparer.Ordinal))
             {
                 token.ThrowIfCancellationRequested();
                 if (Pack(name)) continue;
-                string path = Destination(name, log: false);
-                transaction.Reserve(path);
-                paths.Add(name, path);
+                paths.Add(name, ReserveDestination(transaction, updates, name, log: false));
             }
         }
 
@@ -87,7 +88,7 @@ internal sealed partial class RefStore
         // this worktree. A different worktree owns its own HEAD and log.
         if (!logs.ContainsKey("HEAD") && updates.Keys.Any(n => n.StartsWith("refs/heads/", StringComparison.Ordinal)))
         {
-            if (common == null) transaction.Reserve(Destination("HEAD", log: false));
+            if (common == null) ReserveDestination(transaction, updates, "HEAD", log: false);
             var oldHead = ResolveId("HEAD", planned: false);
             var newHead = ResolveId("HEAD", planned: true);
             if (oldHead != newHead) logs.Add("HEAD", (oldHead, newHead));
@@ -98,7 +99,7 @@ internal sealed partial class RefStore
         if (walk == ObjectWalk.Reachable) boundaries ??= ReadShallow(token);
         var targets = repo.VisitObjects(roots, walk, null, token, boundaries);
         if (logs.Count == 0) return;
-        foreach (var (name, value) in logs)
+        foreach (var (name, value) in logs.OrderByDescending(pair => Deleting(pair.Key)))
         {
             token.ThrowIfCancellationRequested();
             if (value.New is { } id && (name == "HEAD" || name.StartsWith("refs/heads/", StringComparison.Ordinal))
@@ -108,7 +109,7 @@ internal sealed partial class RefStore
             if (common == null && logSuffix != null)
             {
                 string? previous = rename is { } move && move.To == name ? move.From : null;
-                StageLog(transaction, name, previous == null ? value.Old : value.New, value.New,
+                StageLog(transaction, updates, name, previous == null ? value.Old : value.New, value.New,
                     deleting, logSuffix, token, previous);
             }
         }
@@ -160,7 +161,7 @@ internal sealed partial class RefStore
             .Select(e => e.Name).ToHashSet(StringComparer.Ordinal);
         if (drop.Count > 0) StagePackedRemoval(transaction, drop, token);
 
-        foreach (var update in updates.Values)
+        foreach (var update in updates.Values.OrderByDescending(u => u.Value == null))
         {
             if (update.Expected == update.Value || Pack(update.Name)) continue;
             var path = paths[update.Name];
@@ -231,7 +232,8 @@ internal sealed partial class RefStore
         }
     }
 
-    private string Destination(string name, bool log)
+    private string ReserveDestination(MetadataTransaction transaction,
+        Dictionary<string, GitReferenceUpdate> updates, string name, bool log)
     {
         string root = new RefName(name).IsPrivate ? _layout.GitDirectory : _layout.CommonDirectory;
         string path = root;
@@ -240,14 +242,20 @@ internal sealed partial class RefStore
             path = Path.Combine(root, "logs");
             Repository.EnsureDirectory(path);
         }
+        string? blocker = null;
         foreach (var part in name.AsSpan().Split('/'))
         {
             var component = name.AsSpan()[part];
             if (OperatingSystem.IsWindows() && component.EndsWith(".", StringComparison.Ordinal))
                 throw new NotSupportedException("Unsupported Windows reference name.");
             path = Path.Join(path, component);
-            if (part.End.Value < name.Length) Repository.EnsureDirectory(path);
+            if (part.End.Value == name.Length || blocker != null) continue;
+            if (File.Exists(path) && updates.TryGetValue(name[..part.End], out var parent) && parent.Value == null)
+                blocker = path;
+            else Repository.EnsureDirectory(path);
         }
+        if (name.StartsWith("refs/", StringComparison.Ordinal)) transaction.ReserveRef(path, blocker);
+        else transaction.Reserve(path);
         return path;
     }
 
@@ -310,24 +318,23 @@ internal sealed partial class RefStore
             logs[new(name, checked(table.Max + 1))] = Reftable.Entry(previous == null ? old : next, next, actor, message);
     }
 
-    private void StageLog(MetadataTransaction transaction, string name, ObjectId? oldId, ObjectId? newId,
+    private void StageLog(MetadataTransaction transaction, Dictionary<string, GitReferenceUpdate> updates,
+        string name, ObjectId? oldId, ObjectId? newId,
         bool deleting, string suffix, CancellationToken token, string? previous)
     {
         bool create = CreateLog(name);
         var root = new RefName(name).IsPrivate ? _layout.GitDirectory : _layout.CommonDirectory;
         if ((!create || deleting) && !File.Exists(Path.Combine(root, "logs", previous ?? name))) return;
-        var path = Destination(name, log: true);
-        transaction.Reserve(path);
+        var path = ReserveDestination(transaction, updates, name, log: true);
         if (deleting)
         {
             transaction.Stage(path, null, token);
             return;
         }
         if (oldId == null && newId == null) return;
-        string source = previous == null ? path : Destination(previous, log: true);
+        string source = previous == null ? path : ReserveDestination(transaction, updates, previous, log: true);
         if (previous != null)
         {
-            transaction.Reserve(source);
             if (File.Exists(path)) throw new IOException("Destination reflog already exists.");
         }
         string zero = new('0', _layout.Format.ByteLength() * 2);
