@@ -211,6 +211,7 @@ public sealed class DiffTests : IDisposable
     [InlineData("z\n", "z", false)]
     [InlineData("z", "z\n", false)]
     [InlineData("z\r\n", "z", false)]
+    [InlineData("a\nb\n", "a\nb", false)]
     [InlineData("", "\n", true)]
     public async Task IgnoringCrStillReportsFinalNewlineChanges(string before, string after, bool gitReportsChange)
     {
@@ -219,6 +220,8 @@ public sealed class DiffTests : IDisposable
         Put("x.dat", after);
         var stat = await GitCli.RunAsync(Root, "diff", "--ignore-cr-at-eol", "--numstat");
         Assert.Equal(gitReportsChange ? "1\t0\tx.dat\n" : "", Encoding.UTF8.GetString(stat));
+        if (!gitReportsChange)
+            Assert.Empty(await GitCli.RunAsync(Root, "diff", "--ignore-cr-at-eol", "--exit-code"));
         Assert.Single(repo.CompareUnstaged(ignoreCrAtEol: true));
         Assert.Single(Assert.Single(repo.DiffUnstaged(ignoreCrAtEol: true)).Hunks);
     }

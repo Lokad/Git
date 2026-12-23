@@ -276,6 +276,8 @@ public sealed class StagingTests : IDisposable
                  Stage("b", GitIndexStage.Ours), Stage("b", GitIndexStage.Theirs)], default, 4);
         Put("a", "ours");
         Assert.All(repo.Status(), e => Assert.True(e.Conflicted));
+        Assert.Empty(repo.CompareUnstaged(ignoreCrAtEol: true));
+        Assert.Contains(repo.ReadIndex(), e => e.Stage != GitIndexStage.Resolved);
         repo.Stage(new("a"));
         Assert.Equal([GitIndexStage.Resolved, GitIndexStage.Ours, GitIndexStage.Theirs],
             repo.ReadIndex().Select(e => e.Stage));
