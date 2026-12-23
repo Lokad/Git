@@ -1,5 +1,6 @@
 using System.Buffers;
 using System.Buffers.Binary;
+using System.IO.Compression;
 using System.Runtime.InteropServices;
 using Microsoft.Win32.SafeHandles;
 
@@ -210,7 +211,18 @@ internal sealed partial class PackStore
             var payload = new byte[(int)length];
             // The input can contain more entries. Verify the compressed
             // extent (including the header) before checking the object hash.
-            if (!SmallInflater.TryDecodePrefix(entry[bytes..], payload, out int used)) return null;
+            if (!SmallInflater.TryDecodePrefix(entry[bytes..], payload, out int used))
+            {
+                // A valid DEFLATE block can exceed the small decoder's table
+                // widths. Stay inside the buffered prefix and avoid read-ahead
+                // into the next entry. A longer member resumes normal lookup.
+                pack.Position = offset + bytes;
+                using var input = new ZlibMemberInput(pack, offset + entry.Length, limit: 1);
+                using var inflater = new ZLibStream(input, CompressionMode.Decompress);
+                inflater.ReadExactly(payload);
+                if (inflater.ReadByte() != -1) return null;
+                used = (int)(pack.Position - offset) - bytes;
+            }
             if (Crc32.Append(0, entry[..(bytes + used)]) != ReadNumber(crc)) return null;
             if (kind == 1) return GitObject.VerifyBuffer(id, GitObjectKind.Commit, payload);
 

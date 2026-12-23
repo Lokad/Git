@@ -181,7 +181,7 @@ internal sealed class WirePack(Repository repo, IncomingPack output, Cancellatio
     {
 #if NET10_0
         long start = input.Position;
-        using var member = new MemberInput(input, end);
+        using var member = new ZlibMemberInput(input, end);
         using var inflated = new ZLibStream(member, CompressionMode.Decompress, leaveOpen: true);
         uint adler = 1;
 #else
@@ -237,28 +237,13 @@ internal sealed class WirePack(Repository repo, IncomingPack output, Cancellatio
             // Repeated trailers or coincidental matches need an exact
             // boundary. Feed one byte at a time only on this ambiguous path.
             input.Position = start;
-            using var exact = new MemberInput(input, end, 1);
+            using var exact = new ZlibMemberInput(input, end, 1);
             using var retry = new ZLibStream(exact, CompressionMode.Decompress);
             while (retry.Read(buffer) > 0) token.ThrowIfCancellationRequested();
         }
 #endif
         return result;
     }
-
-#if NET10_0
-    private sealed class MemberInput(Stream input, long end, int limit = 8192) : ReadOnlyStream
-    {
-        internal long LastRead { get; private set; }
-        public override int Read(Span<byte> buffer)
-        {
-            LastRead = input.Position;
-            int count = (int)Math.Min(end - LastRead, Math.Min(limit, buffer.Length));
-            if (count <= 0) throw new InvalidDataException("Truncated wire pack member.");
-            int n = input.Read(buffer[..count]);
-            return n > 0 ? n : throw new EndOfStreamException();
-        }
-    }
-#endif
 
     private void Charge(long length)
     {

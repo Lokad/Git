@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.IO.Compression;
 using Lokad.Git.Fixtures;
 
 namespace Lokad.Git.Tests;
@@ -122,6 +123,29 @@ public sealed class RangeIndexTests
         var repo = Repository.Open(fixture.DirectoryPath);
         Assert.Equal([tip, fixture.TipId], repo.WalkRange(ObjectId.Parse(fixture.TaggedCommitId),
             ObjectId.Parse(tip)).Select(c => c.Id.ToString()));
+    }
+
+    [Theory]
+    [InlineData(320, false)]
+    [InlineData(1400, true)]
+    public void StoredBlocksUseTheProbeOnlyWithinItsInputLimit(int length, bool fallback)
+    {
+        using var fixture = new ReaderFixture(false, false, empty: true);
+        var data = new byte[length];
+        var id = ObjectId.Parse(fixture.WriteLoose("commit", data));
+        var next = PackFixture.Blob("next"u8.ToArray());
+        var pack = PackFixture.Write(Packs(fixture), false, [(id.ToString(), "commit", data), next], (file, i) =>
+        {
+            if (i == 0) PackFixture.WriteEntry(file, 1, data, level: CompressionLevel.NoCompression);
+            else PackFixture.WriteEntry(file, 3, next.Data);
+        });
+        var cache = new PackIndexCache(1 << 20);
+        var store = new PackStore(Path.Combine(fixture.DirectoryPath, "objects"), id.Format, cache);
+        using var cursor = new PackStore.Cursor(store, probeIndex: true);
+        using var commit = cursor.TryRead(id, default);
+        Assert.NotNull(commit);
+        Assert.Equal(data, ((MemoryStream)commit.Content).ToArray());
+        Assert.Equal(fallback, cache.Find(Path.ChangeExtension(pack, ".idx")) != null);
     }
 
     [Fact]

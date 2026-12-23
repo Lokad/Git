@@ -23,3 +23,20 @@ internal sealed class ZlibSource(Stream input, long length) : ReadOnlyStream
         if (_remaining != 0) throw new InvalidDataException("Trailing data after zlib stream.");
     }
 }
+
+// Read a single member whose compressed extent is not known in advance.
+// Limit reads to one byte when the caller needs the exact end position.
+internal sealed class ZlibMemberInput(Stream input, long end, int limit = 8192) : ReadOnlyStream
+{
+    internal long LastRead { get; private set; }
+
+    public override int Read(Span<byte> buffer)
+    {
+        if (buffer.IsEmpty) return 0;
+        LastRead = input.Position;
+        int count = (int)Math.Min(end - LastRead, Math.Min(limit, buffer.Length));
+        if (count <= 0) throw new EndOfStreamException();
+        int n = input.Read(buffer[..count]);
+        return n > 0 ? n : throw new EndOfStreamException();
+    }
+}
