@@ -20,7 +20,7 @@ internal static class CliClient
             string op = args[0], name = args[1], path = Path.Combine(root, name);
             string source = Path.Combine(root, args[2]);
             string url = args[3] == "v2" ? "ssh://git@example.invalid/source" : new Uri(source).AbsoluteUri;
-            var transfer = new GitTransferOptions { SshTransport = new LocalTransport(source) };
+            var transfer = new GitTransferOptions { SshTransport = new LocalTransport(source), VerifyCloneConnectivity = full };
             ObjectId id = args.Length == 5 ? ObjectId.Parse(args[4]) : default;
             GitFetchResult? fetch = null;
             int? count = null;

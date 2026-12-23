@@ -36,7 +36,7 @@ public sealed partial class Repository
 
     private async Task<GitFetchResult> ReceiveFetchAsync(IGitConnection connection, UploadPack protocol,
         RemoteRefs refs, FetchSelection selection, GitIdentity? committer, GitFetchOptions options,
-        IProgress<long>? progress, CancellationToken token)
+        IProgress<long>? progress, CancellationToken token, bool verifyCloneConnectivity = false)
     {
         if (refs.Format != Format) throw new NotSupportedException("The remote has a different object format.");
         var local = EnumerateReferences(token).ToDictionary(r => r.Name, StringComparer.Ordinal);
@@ -86,6 +86,14 @@ public sealed partial class Repository
             pack.Prepare(token);
         }
         else await connection.CompleteAsync(token).ConfigureAwait(false);
+
+        // Only a clone has no committer. Its store is still private and
+        // FinishClone checks targets and tag chains when installing refs.
+        if (committer == null && !verifyCloneConnectivity && next.Count == 0)
+        {
+            pack.Publish(token);
+            return new([], null, pack.Count, bytes);
+        }
 
         // A valid wire checksum alone says nothing about reachability.
         // Traverse with the quarantined pack overlaid on current storage.

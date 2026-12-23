@@ -1,6 +1,6 @@
 namespace Lokad.Git;
 
-/// <summary>Borrowed transfer services. The caller retains ownership of all providers.</summary>
+/// <summary>Network transfer settings. The caller retains ownership of all providers.</summary>
 public sealed record GitTransferOptions
 {
     /// <summary>Required only for SSH URLs. No provider is discovered implicitly.</summary>
@@ -9,6 +9,11 @@ public sealed record GitTransferOptions
     public IGitCredentialProvider? Credentials { get; init; }
     /// <summary>Optional progress in cumulative received pack bytes.</summary>
     public IProgress<long>? Progress { get; init; }
+    /// <summary>Walk the selected object graph before publishing a network clone.
+    /// By default, a full clone checks the pack, ref targets and annotated tag chains.
+    /// Missing objects deeper in history can go unnoticed. A shallow clone always
+    /// checks connectivity to its boundaries. This setting does not affect fetch or push.</summary>
+    public bool VerifyCloneConnectivity { get; init; }
     internal HttpMessageHandler? HttpHandler { get; init; }
 }
 

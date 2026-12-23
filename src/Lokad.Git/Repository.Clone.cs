@@ -26,6 +26,8 @@ public sealed partial class Repository
 
     /// <summary>Clones a local, HTTPS or SSH repository. Network clones require Git protocol v2.
     /// The destination, revision and bare options have the same meaning as in <see cref="Clone"/>.</summary>
+    /// <remarks>Enable <see cref="GitTransferOptions.VerifyCloneConnectivity"/> to check the
+    /// complete selected history of a network clone before publication.</remarks>
     public static async Task<Repository> CloneAsync(string source, string destination, string? revision = null,
         bool bare = false, GitTransferOptions? transfer = null, CancellationToken cancellationToken = default)
     {
@@ -43,7 +45,8 @@ public sealed partial class Repository
             var clone = input.Initialize(stage, bare);
             var options = new GitFetchOptions { Tags = GitFetchTags.None, WriteFetchHead = false };
             var selection = new FetchSelection(input.Refs, input.Tip, options);
-            await clone.ReceiveFetchAsync(connection, protocol, remote, selection, null, options, transfer?.Progress, cancellationToken)
+            await clone.ReceiveFetchAsync(connection, protocol, remote, selection, null, options, transfer?.Progress,
+                cancellationToken, verifyCloneConnectivity: transfer?.VerifyCloneConnectivity == true)
                 .ConfigureAwait(false);
             return FinishClone(clone, stage, input, cancellationToken);
         }

@@ -117,6 +117,12 @@ The destination must be absent or empty. Both methods copy verified objects
 without hard links or alternates. Initial direct refs are packed.
 A complete local pack can be copied when every object is selected.
 
+Full network clones check the pack, ref targets and annotated tag chains.
+Missing objects deeper in history can go unnoticed. To check the entire
+selected history before publication, pass
+`transfer: new GitTransferOptions { VerifyCloneConnectivity = true }`.
+Local and shallow clones always check connectivity to their boundaries.
+
 - Pass `revision: "main"` to select a branch. A tag or full commit ID
   detaches HEAD.
 - Use `Repository.Clone(source, destination, bare: true)` to skip checkout.

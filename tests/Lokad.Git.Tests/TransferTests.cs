@@ -47,6 +47,55 @@ public sealed class TransferTests
     }
 
     [Fact]
+    public async Task NetworkCloneCanRequireCompleteHistoryBeforePublication()
+    {
+        using var source = new ReaderFixture(false, false);
+        PackFixture.Write(Path.Combine(source.DirectoryPath, "objects/pack"), false,
+            source.Objects.Where(o => o.Id != source.FirstCommitId).ToArray());
+        var root = Directory.CreateTempSubdirectory("lokad-protocol-");
+        try
+        {
+            string path = Path.Combine(root.FullName, "copy");
+            Task<Repository> Clone(bool verify) => Repository.CloneAsync(SshUrl, path, bare: true, transfer: new()
+            {
+                SshTransport = new Provider(new Session(new MemoryStream(new Script(source).All))),
+                VerifyCloneConnectivity = verify
+            });
+            var error = await Assert.ThrowsAsync<GitObjectNotFoundException>(() => Clone(true));
+            Assert.Equal(ObjectId.Parse(source.FirstCommitId), error.Id);
+            Assert.Empty(root.EnumerateFileSystemInfos());
+
+            var clone = await Clone(false);
+            Assert.Equal(source.TipId, clone.Resolve("HEAD").ToString());
+            Assert.Throws<GitObjectNotFoundException>(() => clone.ReadCommit(error.Id));
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DefaultNetworkCloneRejectsMissingBranchOrTagTargets(bool tag)
+    {
+        using var source = new ReaderFixture(false, false);
+        string missing = tag ? source.TaggedCommitId : source.TipId;
+        PackFixture.Write(Path.Combine(source.DirectoryPath, "objects/pack"), false,
+            source.Objects.Where(o => o.Id != missing).ToArray());
+        var root = Directory.CreateTempSubdirectory("lokad-protocol-");
+        try
+        {
+            var script = new Script(source, tag ? source.TagId : null);
+            var session = new Session(new MemoryStream(script.All));
+            var error = await Assert.ThrowsAsync<GitObjectNotFoundException>(() =>
+                Repository.CloneAsync(SshUrl, Path.Combine(root.FullName, "copy"), bare: true,
+                    transfer: new() { SshTransport = new Provider(session) }));
+            Assert.Equal(ObjectId.Parse(missing), error.Id);
+            Assert.Empty(root.EnumerateFileSystemInfos());
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
+    [Fact]
     public async Task CorruptOrRefusedTransferNeverPublishesAClone()
     {
         using var source = new ReaderFixture(false, true);
