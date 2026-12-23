@@ -1,3 +1,5 @@
+using System.IO.Enumeration;
+
 namespace Lokad.Git;
 
 internal sealed class UntrackedScan(Repository repo, WorktreePaths paths,
@@ -12,11 +14,12 @@ internal sealed class UntrackedScan(Repository repo, WorktreePaths paths,
 
     internal List<Entry> Entries(CancellationToken token, string? exact = null)
     {
+        var directories = _directories.GetAlternateLookup<ReadOnlySpan<char>>();
         foreach (var name in tracked.Keys)
         {
             token.ThrowIfCancellationRequested();
             for (int i = name.LastIndexOf('/'); i > 0; i = name.LastIndexOf('/', i - 1))
-                if (!_directories.Add(name[..i])) break;
+                if (!directories.Add(name.AsSpan(0, i))) break;
         }
         if (!options.IncludeIgnored)
         {
@@ -34,33 +37,37 @@ internal sealed class UntrackedScan(Repository repo, WorktreePaths paths,
         int ruleCount = _rules.Count;
         if (!options.IncludeIgnored && !excluded) Load(paths.Full(prefix + ".gitignore"), prefix, token);
         bool empty = true;
-        var entries = Directory.EnumerateFileSystemEntries(paths.Full(prefix));
+        // Build only repository-relative names. The index already contains
+        // validated tracked paths, which can never be cleanup candidates.
+        var entries = new FileSystemEnumerable<string>(paths.Full(prefix),
+            (ref FileSystemEntry entry) => string.Concat(prefix, entry.FileName),
+            new EnumerationOptions { AttributesToSkip = 0, IgnoreInaccessible = false });
         if (exact != null && prefix.Length < exact.Length)
         {
             // Follow only the selected branch, preserving actual spelling and case collisions.
             int slash = exact.IndexOf('/', prefix.Length);
             string component = slash < 0 ? exact[prefix.Length..] : exact[prefix.Length..slash];
-            entries = entries.Where(entry => paths.Comparer.Equals(Path.GetFileName(entry), component));
+            entries.ShouldIncludePredicate = (ref FileSystemEntry entry) =>
+                entry.FileName.Equals(component, paths.IgnoreCase ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
         }
         // Preserve deletion order without sorting every tracked file.
         var candidates = new List<string>();
-        foreach (var entry in entries)
+        foreach (var name in entries)
         {
             token.ThrowIfCancellationRequested();
-            string component = Path.GetFileName(entry);
-            if (component.Equals(".git", StringComparison.OrdinalIgnoreCase))
-            {
-                empty = false;
-                continue;
-            }
-            WorktreePaths.ValidateComponent(component, OperatingSystem.IsWindows());
-            string name = prefix + component;
             if (tracked.TryGetValue(name, out var file) &&
                 (!scanReplacements || file.Mode == GitFileMode.GitLink || paths.Kind(name) != DiskKind.Directory))
             {
                 empty = false;
                 continue;
             }
+            string component = name[prefix.Length..];
+            if (component.Equals(".git", StringComparison.OrdinalIgnoreCase))
+            {
+                empty = false;
+                continue;
+            }
+            WorktreePaths.ValidateComponent(component, OperatingSystem.IsWindows());
             candidates.Add(name);
         }
         candidates.Sort(StringComparer.Ordinal);
