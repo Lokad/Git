@@ -88,7 +88,7 @@ internal sealed class PushBatch
 
     internal static bool FastForward(Repository repo, ObjectId previous, ObjectId target, CancellationToken token)
     {
-        try { return repo.IsAncestor(previous, target, token); }
+        try { return repo.IsAncestor(previous, target, token, useCommitGraph: false); }
         catch (Exception e) when (e is GitObjectNotFoundException or ShallowHistoryException) { return false; }
     }
 

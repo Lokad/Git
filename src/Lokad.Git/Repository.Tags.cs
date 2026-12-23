@@ -74,7 +74,12 @@ public sealed partial class Repository
                 complete = (sameTip || tip.Parents.Count == 1) && missing.IsSubsetOf(known.Unreachable);
             }
             if (!complete && missing.Count > 0)
-                FindAncestors(new Stack<ObjectId>(tip.Parents), missing, cancellationToken, shallow);
+            {
+                if (shallow.Count == 0 && GraphAncestors(tip.Id, cancellationToken) is { } graph)
+                    missing.RemoveWhere(graph.Contains);
+                else
+                    FindAncestors(new Stack<ObjectId>(tip.Parents), missing, cancellationToken, shallow);
+            }
             if (cacheable && !(sameTip && complete))
             {
                 var reachable = candidates.Select(c => c.Commit).ToHashSet();

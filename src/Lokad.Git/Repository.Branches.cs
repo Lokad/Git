@@ -60,7 +60,7 @@ public sealed partial class Repository
         {
             var upstream = repo.FindUpstream(name);
             var merged = upstream?.Id ?? head.Id;
-            if (merged == null || !repo.IsAncestor(branch.Id.Value, merged.Value, token))
+            if (merged == null || !repo.IsAncestor(branch.Id.Value, merged.Value, token, useCommitGraph: false))
                 throw new InvalidOperationException("The branch is not fully merged.");
             string? checkedRef = upstream?.Id != null ? upstream.TrackingRef : head.SymbolicTarget;
             if (checkedRef != null && checkedRef != source)

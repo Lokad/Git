@@ -5,6 +5,40 @@ namespace Lokad.Git.Tests;
 
 public sealed class TagTests
 {
+    [GitTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CommitGraphCoversOctopusParentsAndFallsBackForNewTipsAndBadChecksums(bool sha256)
+    {
+        using var fixture = new ReaderFixture(sha256, false);
+        string root = fixture.DirectoryPath;
+        var left = Commit(fixture, 410);
+        var right = Commit(fixture, 420);
+        var merge = Commit(fixture, 430, fixture.TipId, left, right);
+        Tag(fixture, "merge", merge);
+        Tag(fixture, "side-a", left);
+        Tag(fixture, "side-b", right);
+        Tag(fixture, "other", Commit(fixture, 440));
+        await GitCli.RunAsync(root, "commit-graph", "write", "--reachable");
+        var tip = ObjectId.Parse(merge);
+        var graph = Assert.IsType<CommitGraph>(CommitGraph.Ancestors(root, tip, default));
+        Assert.True(graph.Contains(ObjectId.Parse(right)));
+        var repo = Repository.Open(root);
+        string[] patterns = ["side-*", "other", "light"];
+        Assert.Equal(["light", "side-a", "side-b"], Names(repo.EnumerateTags(patterns, tip)));
+        var next = ObjectId.Parse(Commit(fixture, 450, merge));
+        Assert.Null(CommitGraph.Ancestors(root, next, default));
+        Assert.True(repo.IsAncestor(ObjectId.Parse(left), next));
+
+        string path = Path.Combine(root, "objects", "info", "commit-graph");
+        var bytes = File.ReadAllBytes(path);
+        bytes[^1] ^= 1;
+        File.Delete(path);
+        File.WriteAllBytes(path, bytes);
+        Assert.Null(CommitGraph.Ancestors(root, tip, default));
+        Assert.Equal(["light", "side-a", "side-b"], Names(Repository.Open(root).EnumerateTags(patterns, tip)));
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

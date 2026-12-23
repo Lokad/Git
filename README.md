@@ -100,6 +100,12 @@ packed ref lookups and known pack misses can reuse unchanged metadata
 for up to one second. In-place edits that preserve that metadata can go
 unnoticed until expiry. Loose refs are checked on each lookup.
 
+Ancestry queries, merged tags and two-dot exclusions can use Git's
+single-file commit graph (up to 64 MiB). This can hide missing historical
+objects. Split graphs, missing tips, shallow histories, `core.commitGraph=false`
+and `FullVerification` use commit objects instead. Ref updates always
+check ancestry from objects when deciding whether to allow an update.
+
 Like Git, default lookups follow directory links under `refs/`, which can
 lead outside the repository. Enable full verification to reject those
 links. Both modes reject links at the ref file itself. Ref enumeration

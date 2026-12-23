@@ -130,7 +130,7 @@ public sealed partial class Repository
                 if (name.StartsWith("refs/heads/", StringComparison.Ordinal))
                 {
                     bool forward;
-                    try { forward = source.IsAncestor(previous, target.Id, token); }
+                    try { forward = source.IsAncestor(previous, target.Id, token, useCommitGraph: false); }
                     catch (GitObjectNotFoundException) { forward = false; }
                     if (!forward) throw new GitFetchRejectedException("A branch update is not a fast-forward.");
                 }

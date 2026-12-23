@@ -193,7 +193,8 @@ public sealed partial class Repository
         // a dictionary probe per ancestor for the rest of this search.
         bool useCache = !_commits.IsEmpty;
         bool shallow = boundaries.Count != 0;
-        pending.Push(left);
+        var graph = boundaries.Count == 0 ? GraphAncestors(left, token) : null;
+        if (graph == null) pending.Push(left);
         bool afterMerge = false;
         while (pending.TryPop(out var id))
         {
@@ -273,7 +274,7 @@ public sealed partial class Repository
             token.ThrowIfCancellationRequested();
             if (hidden.Contains(id) || !visible.Add(id)) continue;
             int ordinal = primary?.FindOrdinal(id) ?? -1;
-            if (ordinal >= 0 && excluded![ordinal])
+            if (graph?.Contains(id) == true || ordinal >= 0 && excluded![ordinal])
             {
                 // The time-ordered walk stops at its first encounter with
                 // the excluded history on each path.
@@ -287,15 +288,34 @@ public sealed partial class Repository
         return hidden;
     }
 
+    private CommitGraph? GraphAncestors(ObjectId tip, CancellationToken token)
+    {
+        if (_layout.FullVerification || Configuration.LastOrDefault(e =>
+                e.Section == "core" && e.Subsection == null && e.Name == "commitgraph") is { } option &&
+            !RepositoryLayout.Boolean(option.Value)) return null;
+        return CommitGraph.Ancestors(CommonDirectory, tip, token);
+    }
+
     /// <summary>
     /// Returns true for identical commits and for any path from descendant to ancestor.
     /// Throws if a shallow boundary prevents proving a negative result.
     /// </summary>
-    public bool IsAncestor(ObjectId ancestor, ObjectId descendant, CancellationToken cancellationToken = default)
+    public bool IsAncestor(ObjectId ancestor, ObjectId descendant, CancellationToken cancellationToken = default) =>
+        IsAncestor(ancestor, descendant, cancellationToken, useCommitGraph: true);
+
+    // Ref updates must prove ancestry from the objects, even when a
+    // locally supplied commit graph claims the update is a fast-forward.
+    internal bool IsAncestor(ObjectId ancestor, ObjectId descendant, CancellationToken token, bool useCommitGraph)
     {
-        ReadCommit(ancestor, cancellationToken);
-        return ancestor == descendant ||
-            WalkHistory(descendant, cancellationToken: cancellationToken).Any(commit => commit.Id == ancestor);
+        ReadCommit(ancestor, token);
+        if (ancestor == descendant) return true;
+        if (useCommitGraph && !_layout.FullVerification && _refs.ReadShallow(token).Count == 0)
+        {
+            var tip = ReadCommit(descendant, token);
+            if (tip.Parents.Contains(ancestor)) return true;
+            if (GraphAncestors(descendant, token) is { } graph) return graph.Contains(ancestor);
+        }
+        return WalkHistory(descendant, cancellationToken: token).Any(commit => commit.Id == ancestor);
     }
 
     /// <summary>

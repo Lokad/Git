@@ -9,6 +9,31 @@ public sealed class HistoryTests
     [GitTheory]
     [InlineData(false)]
     [InlineData(true)]
+    public async Task OnlyOrdinaryReadQueriesCanUseGraphAncestryAcrossMissingObjects(bool sha256)
+    {
+        using var fixture = new ReaderFixture(sha256, false);
+        var root = fixture.DirectoryPath;
+        await GitCli.RunAsync(root, "commit-graph", "write", "--reachable");
+        var first = ObjectId.Parse(fixture.FirstCommitId);
+        var tip = ObjectId.Parse(fixture.TipId);
+        string middle = fixture.TaggedCommitId;
+        File.Delete(Path.Combine(root, "objects", middle[..2], middle[2..]));
+        var repo = Repository.Open(root);
+        Assert.True(repo.IsAncestor(first, tip));
+        Assert.Single(repo.EnumerateTags(["light"], tip));
+        Assert.Throws<GitObjectNotFoundException>(() => repo.IsAncestor(first, tip, default, useCommitGraph: false));
+        var strict = Repository.Open(root, new() { FullVerification = true });
+        Assert.Throws<GitObjectNotFoundException>(() => strict.IsAncestor(first, tip));
+        File.WriteAllText(Path.Combine(root, "shallow"), tip + "\n");
+        Assert.Throws<ShallowHistoryException>(() => repo.IsAncestor(first, tip));
+        File.Delete(Path.Combine(root, "shallow"));
+        await GitCli.RunAsync(root, "config", "core.commitGraph", "false");
+        Assert.Throws<GitObjectNotFoundException>(() => Repository.Open(root).IsAncestor(first, tip));
+    }
+
+    [GitTheory]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task FullVerificationFindsMissingExcludedAncestryEvenWithACommitGraph(bool sha256)
     {
         using var fixture = new ReaderFixture(sha256, false);
