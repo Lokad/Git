@@ -82,11 +82,6 @@ internal sealed class WorktreeChanges(Repository repo, WorktreePaths paths, Canc
             repo.ReadCommit(head, token).TreeId == tree;
         ValidatedIndex = Cacheable(next) ? new(next, matches ? targetTree : null) : null;
 
-        // A change of attributes can change the bytes of an unchanged blob.
-        if (stats != null && staged != next && (only ?? staged.Keys.Concat(next.Keys)).Any(name =>
-            paths.Comparer.Equals(Path.GetFileName(name), ".gitattributes") &&
-            !WorktreeAttributes.SameRules(repo, name, staged.GetValueOrDefault(name), next.GetValueOrDefault(name), token)))
-            stats.Clear();
         PrepareFiles(staged, next, hard, only);
         return result;
     }
@@ -153,7 +148,17 @@ internal sealed class WorktreeChanges(Repository repo, WorktreePaths paths, Canc
         using var cursor = repo.OpenCursor();
         var oldAttributes = hard ? null : new WorktreeAttributes(repo, paths, staged, token);
         var old = oldAttributes == null ? null : new WorktreeWriter(repo, paths, oldAttributes, cursor);
-        var writer = new WorktreeWriter(repo, paths, new WorktreeAttributes(repo, paths, next, token), cursor);
+        var attributes = new WorktreeAttributes(repo, paths, next, token);
+        var writer = new WorktreeWriter(repo, paths, attributes, cursor);
+        if (stats is { Count: > 0 } && staged != next)
+        {
+            var edits = (only ?? staged.Keys.Concat(next.Keys)).Where(name =>
+                paths.Comparer.Equals(Path.GetFileName(name), ".gitattributes") &&
+                staged.GetValueOrDefault(name) != next.GetValueOrDefault(name)).Distinct(paths.Comparer).ToArray();
+            if (edits.Length != 0)
+                attributes.InvalidateStats(oldAttributes ?? new WorktreeAttributes(repo, paths, staged, token),
+                    edits, stats, hard, token);
+        }
         // When the index already matches the target, the second pass
         // only needs paths that failed the metadata check.
         List<string>? recheck = hard && staged == next && stats != null ? [] : null;

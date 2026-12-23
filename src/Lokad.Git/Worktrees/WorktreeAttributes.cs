@@ -6,7 +6,7 @@ namespace Lokad.Git;
 // order. Never invoke filters or interpreters named by repository data.
 internal sealed class WorktreeAttributes
 {
-    private sealed record Rule(WorktreePattern Pattern, string[] Attributes);
+    private sealed record Rule(string Line, WorktreePattern Pattern, string[] Attributes);
     private readonly Dictionary<string, List<Rule>?> _rules;
     private readonly List<Rule> _info = [];
     private readonly bool _auto;
@@ -72,17 +72,55 @@ internal sealed class WorktreeAttributes
         return rules;
     }
 
-    // Comments and blank lines cannot affect the checkout of unchanged blobs.
-    internal static bool SameRules(Repository repo, string name, GitTreeEntry before, GitTreeEntry after,
-        CancellationToken token)
+    // Only paths matching an edited rule can change conversion. Resolve
+    // both complete rule stacks there, including deeper overrides.
+    internal void InvalidateStats(WorktreeAttributes before, string[] edits,
+        Dictionary<GitTreeEntry, IndexStat> stats, bool hard, CancellationToken token)
     {
-        if (before == after) return true;
-        if (before.Mode is not (GitFileMode.Regular or GitFileMode.Executable) || before.Mode != after.Mode)
+        var changed = new Dictionary<string, List<WorktreePattern>>(_paths.Comparer);
+        foreach (var name in edits)
+        {
+            string prefix = name[..^".gitattributes".Length];
+            var old = before.RulesFor(prefix, token) ?? [];
+            var current = RulesFor(prefix, token) ?? [];
+            var patterns = new List<WorktreePattern>();
+            for (int i = 0; i < Math.Max(old.Count, current.Count); i++)
+            {
+                if (i < old.Count && i < current.Count && old[i].Line == current[i].Line) continue;
+                if (i < old.Count) patterns.Add(old[i].Pattern);
+                if (i < current.Count) patterns.Add(current[i].Pattern);
+            }
+            if (patterns.Count != 0) changed.Add(prefix, patterns);
+        }
+        if (changed.Count == 0) return;
+        // A direct reset across a rule change rechecks the bytes on disk.
+        if (hard)
+        {
+            stats.Clear();
+            return;
+        }
+
+        foreach (var (path, file) in _index)
+        {
+            token.ThrowIfCancellationRequested();
+            if (Affected(path) && stats.ContainsKey(file) && before.For(path, token) != For(path, token))
+                stats.Remove(file);
+        }
+
+        bool Affected(string path)
+        {
+            var lookup = changed.GetAlternateLookup<ReadOnlySpan<char>>();
+            for (int start = 0; start < path.Length;)
+            {
+                if (lookup.TryGetValue(path.AsSpan(0, start), out var patterns))
+                    foreach (var pattern in patterns)
+                        if (pattern.Matches(path[start..], false, token)) return true;
+                int slash = path.IndexOf('/', start);
+                if (slash < 0) break;
+                start = slash + 1;
+            }
             return false;
-        using var left = repo.OpenBlob(before.Id, token);
-        using var right = repo.OpenBlob(after.Id, token);
-        return left.Length <= Limit && right.Length <= Limit &&
-            Lines(left, name, token).SequenceEqual(Lines(right, name, token));
+        }
     }
 
     private static IEnumerable<string> Lines(Stream stream, string file, CancellationToken token)
@@ -109,7 +147,7 @@ internal sealed class WorktreeAttributes
                 throw new NotSupportedException("Unsupported attributes pattern or macro.");
             string[] fields = line.Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries);
             if (fields.Length > 1)
-                rules.Add(new(new WorktreePattern(fields[0], _ignoreCase), fields[1..]));
+                rules.Add(new(line, new WorktreePattern(fields[0], _ignoreCase), fields[1..]));
         }
         return rules;
     }

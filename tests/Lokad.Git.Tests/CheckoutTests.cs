@@ -249,32 +249,38 @@ public sealed class CheckoutTests : IDisposable
     [Theory]
     [InlineData("", "lf", "crlf")]
     [InlineData("dir/", "crlf", "lf")]
-    public void AttributeCommentsPreserveStatsButRuleChangesInvalidateThem(string prefix, string from, string to)
+    public void AttributeEditsInvalidateOnlyFilesWhoseConversionChanges(string prefix, string from, string to)
     {
         var repo = Repository.Init(Target);
         var name = prefix + "file.txt";
         string rules = $"*.txt text eol={from}\n";
-        ObjectId Version(string attributes) => Commit(repo, [], (prefix + ".gitattributes", attributes), (name, "a\n"));
-        bool HasStat()
+        var nested = prefix + "sub/keep.txt";
+        ObjectId Version(string attributes) => Commit(repo, [], (prefix + ".gitattributes", attributes), (name, "a\n"),
+            (prefix + "sub/.gitattributes", rules), (nested, "b\n"));
+        bool HasStat(string path)
         {
             var stats = new Dictionary<GitTreeEntry, IndexStat>();
             WorktreeIndex.Read(At(".git/index"), repo.Format, default, stats: stats);
-            return stats.Keys.Any(file => file.Path == new GitPath(name));
+            return stats.Keys.Any(file => file.Path == new GitPath(path));
         }
 
         var first = Version(rules);
         repo.HardReset(first, Ada);
         File.SetLastWriteTimeUtc(At(name), DateTime.UnixEpoch.AddDays(10000));
+        File.SetLastWriteTimeUtc(At(nested), DateTime.UnixEpoch.AddDays(10000));
         repo.HardReset(first, Ada);
-        Assert.True(HasStat());
+        Assert.True(HasStat(name));
 
         repo.CheckoutDetached(Version("  # comment\r\n\n" + rules), Ada);
-        Assert.True(HasStat());
+        Assert.True(HasStat(name));
+        repo.CheckoutDetached(Version(rules + "*.unused text eol=lf\n"), Ada);
+        Assert.True(HasStat(name));
         Assert.Empty(repo.CompareUnstaged());
 
         var changed = Version($"*.txt text eol={to}\n");
         repo.CheckoutDetached(changed, Ada);
-        Assert.False(HasStat());
+        Assert.False(HasStat(name));
+        Assert.True(HasStat(nested));
         repo.HardReset(changed, Ada);
         Assert.Equal(to == "crlf" ? "a\r\n" : "a\n", File.ReadAllText(At(name)));
     }
