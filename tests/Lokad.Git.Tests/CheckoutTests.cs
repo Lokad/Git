@@ -233,8 +233,10 @@ public sealed class CheckoutTests : IDisposable
         Assert.Equal(racy, repo.Status().Count != 0);
         Assert.Equal(racy, repo.CompareUnstaged().Count != 0);
         Assert.Equal(racy, repo.DiffUnstaged().Any());
-        var strict = Repository.Open(Target, new() { VerifyWorktreeContent = true });
-        Assert.Single(Repository.Open(Target, new() { FullVerification = true }).Status());
+        var global = At(".git/global");
+        File.WriteAllText(global, "");
+        var strict = Repository.Open(Target, new() { VerifyWorktreeContent = true, GlobalConfigPath = global });
+        Assert.Single(Repository.Open(Target, new() { FullVerification = true, GlobalConfigPath = global }).Status());
         Assert.Single(strict.Status());
         Assert.Single(strict.CompareUnstaged());
         repo.HardReset(tip, Ada);

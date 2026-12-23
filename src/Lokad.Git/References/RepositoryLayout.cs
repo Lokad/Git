@@ -97,7 +97,9 @@ internal sealed class RepositoryLayout
             _options = new RepositoryOptions
             {
                 GlobalConfigPath = Path.GetFullPath(global),
-                FollowConfigIncludes = options.FollowConfigIncludes
+                FollowConfigIncludes = options.FollowConfigIncludes,
+                FullVerification = options.FullVerification,
+                VerifyWorktreeContent = options.VerifyWorktreeContent
             };
             config.Read(_options.GlobalConfigPath);
         }
