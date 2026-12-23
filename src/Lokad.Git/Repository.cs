@@ -324,7 +324,8 @@ public sealed partial class Repository
                 var tag = commit is null ? _tags.Find(id) : null;
                 using var obj = commit is null && tag is null
                     ? incoming?.TryReadActiveOrCached(id, token) ?? incoming?.TryRead(id, token) ??
-                        ReadObject(id, token, cursor ??= new PackStore.Cursor(_packs))
+                        ReadObject(id, token, cursor ??= new PackStore.Cursor(_packs,
+                            probeIndex: target == GitObjectKind.Commit && !_layout.FullVerification))
                     : null;
                 var kind = obj?.Kind ?? (commit is null ? GitObjectKind.Tag : GitObjectKind.Commit);
                 if (declared.HasValue && kind != declared.Value)
@@ -365,7 +366,7 @@ public sealed partial class Repository
         ArgumentOutOfRangeException.ThrowIfNegative(limit);
         var boundaries = _refs.ReadShallow(cancellationToken);
         bool shallow = boundaries.Count != 0;
-        using var cursor = new PackStore.Cursor(_packs);
+        using var cursor = new PackStore.Cursor(_packs, probeIndex: !_layout.FullVerification && limit <= 1024);
         while (limit > 0)
         {
             var commit = ReadCommit(tip, cancellationToken, cursor);
