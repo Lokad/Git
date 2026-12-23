@@ -23,6 +23,9 @@ internal sealed class WorktreeChanges(Repository repo, WorktreePaths paths, Canc
 
     internal sealed record IndexSnapshot(Dictionary<string, GitTreeEntry> Files, ObjectId? Tree)
     {
+        internal ObjectId? Checksum { get; init; }
+        internal Dictionary<GitTreeEntry, IndexStat>? Stats { get; init; }
+
         // Git may refresh stat fields between operations. The validated names
         // are reusable only for the same ordered entries and filesystem rules.
         internal IndexSnapshot? Match(WorktreePaths paths, GitIndexEntry[] index)

@@ -368,6 +368,7 @@ public sealed class CheckoutTests : IDisposable
         File.SetLastWriteTimeUtc(At("file"), stamp);
         if (racy) File.SetLastWriteTimeUtc(At(".git/index"), stamp);
 
+        Assert.Equal(racy, repo.CompareUnstaged().Count != 0);
         repo = Repository.Open(Target);
         Assert.Equal(racy, repo.Status().Count != 0);
         Assert.Equal(racy, repo.CompareUnstaged().Count != 0);
@@ -382,6 +383,29 @@ public sealed class CheckoutTests : IDisposable
         Assert.Equal(racy ? "good" : "oops", File.ReadAllText(At("file")));
         strict.HardReset(tip, Ada);
         Assert.Equal("good", File.ReadAllText(At("file")));
+    }
+
+    [Fact]
+    public void RechecksIndexBytesBeforeComparingOrCleaning()
+    {
+        var repo = Repository.Init(Target);
+        var tip = Commit(repo, [], ("a", "base"));
+        repo.HardReset(tip, Ada);
+        var path = At(".git/index");
+        var stamp = File.GetLastWriteTimeUtc(path);
+        var bytes = File.ReadAllBytes(path);
+        bytes[12] ^= 1;
+        File.WriteAllBytes(path, bytes);
+        File.SetLastWriteTimeUtc(path, stamp);
+        Assert.Throws<InvalidDataException>(() => repo.CompareUnstaged());
+        Assert.Throws<InvalidDataException>(() => repo.Clean());
+
+        var file = Assert.Single(repo.EnumerateFiles(tip)) with { Path = new GitPath("b") };
+        using (var stream = File.Create(path))
+            WorktreeIndex.Write(stream, repo.Format, [new(file)], default, 2);
+        File.SetLastWriteTimeUtc(path, stamp);
+        Assert.Equal(file.Path, Assert.Single(repo.CompareUnstaged()).Path);
+        Assert.Equal(new GitPath("a"), Assert.Single(repo.Clean()));
     }
 
     [Fact]

@@ -38,8 +38,11 @@ internal readonly record struct IndexStat(DateTime Modified, uint Size)
     internal static IndexStat FromFile(string path)
     {
         var file = new FileInfo(path);
-        return file.Exists && file.Length is > 0 and <= uint.MaxValue
-            ? new(file.LastWriteTimeUtc, (uint)file.Length) : default;
+        if (!file.Exists || file.Length is <= 0 or > uint.MaxValue) return default;
+        var modified = file.LastWriteTimeUtc;
+        // A zero seconds field means the time is unknown on the next read.
+        long seconds = (modified - DateTime.UnixEpoch).Ticks / TimeSpan.TicksPerSecond;
+        return seconds is > 0 and <= uint.MaxValue ? new(modified, (uint)file.Length) : default;
     }
 
     internal static IndexStat Read(ReadOnlySpan<byte> header, DateTime indexTime)
@@ -56,7 +59,7 @@ internal readonly record struct IndexStat(DateTime Modified, uint Size)
     internal void Write(Span<byte> header)
     {
         long ticks = (Modified - DateTime.UnixEpoch).Ticks;
-        if (ticks <= 0 || ticks / TimeSpan.TicksPerSecond > uint.MaxValue) return;
+        if (Size == 0) return;
         BinaryPrimitives.WriteUInt32BigEndian(header[8..], (uint)(ticks / TimeSpan.TicksPerSecond));
         BinaryPrimitives.WriteUInt32BigEndian(header[12..], (uint)(ticks % TimeSpan.TicksPerSecond * 100));
         BinaryPrimitives.WriteUInt32BigEndian(header[36..], Size);
@@ -72,7 +75,7 @@ internal static class WorktreeIndex
     // entries. Reuse their validated encoding and omit optional extensions.
     internal sealed class StatRefresh(Memory<byte> body, GitObjectFormat format, Dictionary<GitTreeEntry, IndexStat> stats)
     {
-        internal void Write(Stream output, CancellationToken token)
+        internal ObjectId Write(Stream output, CancellationToken token)
         {
             foreach (var stat in stats.Values)
             {
@@ -81,7 +84,9 @@ internal static class WorktreeIndex
                 stat.Write(body.Span.Slice(stat.Offset, 40));
             }
             output.Write(body.Span);
-            output.Write(CryptographicOperations.HashData(format.HashAlgorithm(), body.Span));
+            var digest = CryptographicOperations.HashData(format.HashAlgorithm(), body.Span);
+            output.Write(digest);
+            return new ObjectId(digest);
         }
     }
 
@@ -89,12 +94,37 @@ internal static class WorktreeIndex
         CancellationToken token, HashSet<ObjectId>? protectedObjects = null,
         Dictionary<GitTreeEntry, IndexStat>? stats = null, bool retainEncoding = false)
     {
+        var (data, time) = ReadVerified(path, format, token);
+        return data == null ? ([], null, null) : Decode(data, format, token, protectedObjects, stats, retainEncoding, time);
+    }
+
+    // Reading the bytes and verifying their checksum is still required even
+    // when an external Git writer leaves the length and timestamp unchanged.
+    internal static (Dictionary<string, GitTreeEntry> Files, Dictionary<GitTreeEntry, IndexStat>? Stats) ReadForScan(
+        string path, GitObjectFormat format, WorktreePaths paths, WorktreeChanges.IndexSnapshot? cached,
+        bool resolvedOnly, bool useStats, CancellationToken token)
+    {
+        var (data, time) = ReadVerified(path, format, token);
+        if (data == null) return (new(paths.Comparer), null);
+        if (cached?.Checksum is { } digest && cached.Files.Comparer == paths.Comparer &&
+            digest == new ObjectId(data.AsSpan(^format.ByteLength())) &&
+            (!useStats || cached.Stats != null && cached.Stats.Values.All(s => s.Modified < time)))
+            return (cached.Files, useStats ? cached.Stats : null);
+
+        Dictionary<GitTreeEntry, IndexStat>? stats = useStats ? new() : null;
+        var entries = Decode(data, format, token, null, stats, false, time).Entries;
+        var files = resolvedOnly ? entries.Where(e => e.Stage == GitIndexStage.Resolved) : entries.DistinctBy(e => e.Path);
+        return (cached?.Match(paths, entries)?.Files ?? paths.Validate(files.Select(e => e.File), token), stats);
+    }
+
+    private static (byte[]? Data, DateTime Time) ReadVerified(string path, GitObjectFormat format, CancellationToken token)
+    {
         token.ThrowIfCancellationRequested();
         var info = new FileInfo(path);
         if (info.LinkTarget != null) throw new NotSupportedException("Index links are unsupported.");
         FileStream input;
         try { input = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete); }
-        catch (FileNotFoundException) { return ([], null, null); }
+        catch (FileNotFoundException) { return default; }
         using (input)
         {
             if (input.Length > Limit) throw new NotSupportedException("Index exceeds 128 MiB.");
@@ -104,8 +134,12 @@ internal static class WorktreeIndex
                 token.ThrowIfCancellationRequested();
                 input.ReadExactly(data.AsSpan(i, Math.Min(data.Length - i, 65536)));
             }
-            return Decode(data, format, token, protectedObjects, stats, retainEncoding,
-                stats == null ? default : File.GetLastWriteTimeUtc(input.SafeFileHandle));
+            int size = format.ByteLength();
+            if (data.Length < 12 + size || !data.AsSpan().StartsWith("DIRC"u8)) throw Invalid();
+            var hash = CryptographicOperations.HashData(format.HashAlgorithm(), data.AsSpan(..^size));
+            if (!CryptographicOperations.FixedTimeEquals(data.AsSpan(^size), hash))
+                throw new InvalidDataException("Index checksum mismatch.");
+            return (data, File.GetLastWriteTimeUtc(input.SafeFileHandle));
         }
     }
 
@@ -115,10 +149,7 @@ internal static class WorktreeIndex
     {
         ReadOnlySpan<byte> data = buffer.Span;
         int size = format.ByteLength();
-        if (data.Length < 12 + size || !data.StartsWith("DIRC"u8)) throw Invalid();
         var body = data[..^size];
-        if (!CryptographicOperations.FixedTimeEquals(data[^size..], CryptographicOperations.HashData(format.HashAlgorithm(), body)))
-            throw new InvalidDataException("Index checksum mismatch.");
         int version = BinaryPrimitives.ReadInt32BigEndian(body[4..]);
         if (version is < 2 or > 4) throw new NotSupportedException("Unsupported index format.");
         int count = BinaryPrimitives.ReadInt32BigEndian(body[8..]);
@@ -283,7 +314,7 @@ internal static class WorktreeIndex
         if (order > 0 || order == 0 && (previous.Stage == GitIndexStage.Resolved || current.Stage <= previous.Stage)) throw Invalid();
     }
 
-    internal static void Write(Stream output, GitObjectFormat format, IReadOnlyList<GitIndexEntry> entries,
+    internal static ObjectId Write(Stream output, GitObjectFormat format, IReadOnlyList<GitIndexEntry> entries,
         CancellationToken token, int version, Dictionary<GitTreeEntry, IndexStat>? stats = null)
     {
         token.ThrowIfCancellationRequested();
@@ -329,7 +360,9 @@ internal static class WorktreeIndex
             Append(padding[..zeros]);
             previous = item;
         }
-        output.Write(hash.GetHashAndReset());
+        var digest = hash.GetHashAndReset();
+        output.Write(digest);
+        return new ObjectId(digest);
 
         void Append(ReadOnlySpan<byte> bytes)
         {

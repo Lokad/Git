@@ -148,10 +148,11 @@ public sealed partial class Repository
 
         using var plan = new WorktreeChanges(repo, paths, token, stats);
         var next = plan.Prepare(head.Id, target, entries, hardReset, _validatedIndex);
+        ObjectId checksum = default;
         transaction.Stage(indexPath, stream =>
         {
-            if (next == entries && refresh != null) refresh.Write(stream, token);
-            else WorktreeIndex.Write(stream, Format, next, token, version, stats);
+            checksum = next == entries && refresh != null ? refresh.Write(stream, token)
+                : WorktreeIndex.Write(stream, Format, next, token, version, stats);
         }, token);
         repo._refs.StageUpdates(transaction, repo, updates, committer,
             hardReset ? $"reset: moving to {target}" : $"checkout: moving to {revision ?? target.ToString()}", token, allowRootRefs: true);
@@ -160,7 +161,11 @@ public sealed partial class Repository
         {
             plan.Apply(changed, beforeWrite);
             transaction.Publish(token);
-            if (!_layout.FullVerification) _validatedIndex = plan.ValidatedIndex;
+            // The dictionaries are read-only after publication. Bound retained
+            // stat storage even when the new tree deleted most of the index.
+            _validatedIndex = !_layout.FullVerification && plan.ValidatedIndex is { } snapshot
+                ? snapshot with { Checksum = checksum, Stats = stats?.Count <= 32768 ? stats : null }
+                : null;
             return target;
         }
         catch (Exception error) when (changed.Count > 0) { throw new GitWorktreeException(changed, error); }

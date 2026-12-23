@@ -80,9 +80,8 @@ public sealed partial class Repository
         token.ThrowIfCancellationRequested();
         var repo = WorkingCopy(false, null);
         var paths = new WorktreePaths(repo);
-        var entries = repo.ReadTrackedIndex(token, out var stats);
-        var index = _validatedIndex?.Match(paths, entries)?.Files ??
-            paths.Validate(entries.Where(e => e.Stage == GitIndexStage.Resolved).Select(e => e.File), token);
+        var (index, stats) = WorktreeIndex.ReadForScan(IndexPath, Format, paths, _validatedIndex,
+            resolvedOnly: true, useStats: !repo._layout.VerifyWorktreeContent, token);
         return new WorktreeReader(repo, paths, index, token, stats);
     }
 
