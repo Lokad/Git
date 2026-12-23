@@ -5,6 +5,7 @@ is present, consult it for the intended scope and implementation order.
 
 - Keep the library fully managed and dependency-free on .NET 10 and .NET 11.
   Never delegate production operations to a Git executable or a native Git library.
+- Optimize for .NET 11 and later only. Keep testing .NET 10 for correctness.
 - Lokad.Git is unreleased. Update callers directly when an API changes.
   Remove superseded names and signatures without adding compatibility shims.
 - Keep package versions in `Directory.Packages.props` and preserve lock files.
