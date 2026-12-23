@@ -78,8 +78,12 @@ public sealed partial class Repository
     {
         token.ThrowIfCancellationRequested();
         if (_trees.Find(id) is { } cached) return new GitTree(cached, Format);
-        using var tree = ReadObject(id, token, cursor);
-        var data = new TreeData(Metadata(tree, GitObjectKind.Tree, token));
+        if (_treeBases.Find(id) is not { } bytes)
+        {
+            using var tree = ReadObject(id, token, cursor);
+            bytes = Metadata(tree, GitObjectKind.Tree, token);
+        }
+        var data = new TreeData(bytes);
         _trees.Remember(id, data, data.CacheCost);
         return new GitTree(data, Format);
     }
@@ -210,7 +214,7 @@ public sealed partial class Repository
     {
         // A recursive listing consumes trees once. Keep intermediate
         // versions only when comparing two snapshots.
-        using var cursor = new PackStore.Cursor(_packs, treeBases: before.HasValue && !_layout.FullVerification ? _trees : null);
+        using var cursor = new PackStore.Cursor(_packs, treeBases: before.HasValue && !_layout.FullVerification ? _treeBases : null);
         var stack = new Stack<DirectoryPair>();
         byte[] prefix = [];
         long activeBytes = 0;

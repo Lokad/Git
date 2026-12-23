@@ -13,6 +13,8 @@ public sealed partial class Repository
     private readonly MetadataCache<ObjectId, GitCommit> _commits = new(4 * 1024 * 1024, ObjectId.DigestComparer.Instance);
     private readonly MetadataCache<ObjectId, GitTag> _tags = new(1024 * 1024, ObjectId.DigestComparer.Instance);
     private readonly MetadataCache<ObjectId, TreeData> _trees;
+    // Intermediate versions in a long delta chain must not evict requested trees.
+    private readonly MetadataCache<ObjectId, byte[]> _treeBases = new(4 * 1024 * 1024, ObjectId.DigestComparer.Instance);
     private readonly MetadataCache<ObjectId, byte[]> _blobs = new(4 * 1024 * 1024, ObjectId.DigestComparer.Instance);
     private sealed record CommitBytes(ObjectId Id, byte[] Data, ObjectId Source);
     private CommitBytes? _peeled;
@@ -22,7 +24,7 @@ public sealed partial class Repository
     private Repository(RepositoryLayout layout, TimeProvider? clock, Repository? reuse)
     {
         _layout = layout;
-        _trees = reuse?._trees ?? new(16 * 1024 * 1024, ObjectId.DigestComparer.Instance);
+        _trees = reuse?._trees ?? new(4 * 1024 * 1024, ObjectId.DigestComparer.Instance);
         _refs = new RefStore(layout, clock);
         _refs.CheckHistoryOverrides();
         string objects = Path.Combine(layout.CommonDirectory, "objects");
