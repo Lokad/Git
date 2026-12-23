@@ -36,8 +36,7 @@ public sealed partial class Repository
     }
 
     private readonly record struct RangeKey(ObjectId Left, ObjectId Right, bool Symmetric, GitHistoryOrder Order);
-    private sealed record RangeSnapshot(RangeKey Key, ObjectId[] Ids);
-    private volatile RangeSnapshot? _lastRange;
+    private readonly MetadataCache<RangeKey, ObjectId[]> _ranges = new(256 << 10);
 
     /// <summary>
     /// Yields commits reachable from right but not left (left..right). With symmetric set,
@@ -60,36 +59,32 @@ public sealed partial class Repository
         cancellationToken.ThrowIfCancellationRequested();
         var boundaries = _refs.ReadShallow(cancellationToken);
         var key = new RangeKey(left, right, symmetric, order);
-        var cached = boundaries.Count == 0 ? _lastRange : null;
-        if (cached?.Key == key)
+        bool cacheable = boundaries.Count == 0 && !_layout.FullVerification;
+        if (cacheable && _ranges.Find(key) is { } cached)
         {
             using var replay = new PackStore.Cursor(_packs);
-            foreach (var id in cached.Ids)
+            foreach (var id in cached)
                 yield return ReadCommit(id, cancellationToken, replay);
             yield break;
         }
 
-        // Publish only after a complete, successful walk. Retain at most
-        // one short sequence, with no decoded commit messages or graph.
-        List<ObjectId>? ids = boundaries.Count == 0 ? [] : null;
-        // A release may stay put while its branch advances. If both move,
-        // try the previously verified branch tip as the common ancestor.
-        ObjectId? verified = cached is null ? null :
-            cached.Key.Left == left ? left : cached.Key.Right;
-        foreach (var commit in ComputeRange(key, boundaries, verified, cancellationToken))
+        // Cache only complete short walks. A different pair of endpoints
+        // must never change which traversal is used for the next report.
+        List<ObjectId>? ids = cacheable ? [] : null;
+        foreach (var commit in ComputeRange(key, boundaries, cancellationToken))
         {
             if (ids?.Count == 1024) ids = null;
             ids?.Add(commit.Id);
             yield return commit;
         }
-        if (ids is not null) _lastRange = new RangeSnapshot(key, ids.ToArray());
+        if (ids is not null) _ranges.Remember(key, ids.ToArray(), 256 + 40 * ids.Count);
     }
 
     private IEnumerable<GitCommit> ComputeRange(RangeKey key, IReadOnlySet<ObjectId> boundaries,
-        ObjectId? verified, CancellationToken cancellationToken)
+        CancellationToken cancellationToken)
     {
         var (left, right, symmetric, order) = key;
-        if (order == GitHistoryOrder.Time && !symmetric && verified is null)
+        if (order == GitHistoryOrder.Time && !symmetric)
         {
             if (boundaries.Count == 0 && !_layout.FullVerification &&
                 TryShortRange(left, right, cancellationToken) is { } range)
@@ -110,7 +105,7 @@ public sealed partial class Repository
 
         HashSet<ObjectId> excluded = [];
         using (var cursor = new PackStore.Cursor(_packs))
-        foreach (var node in Topological(right, left, cursor, cancellationToken, boundaries, verified,
+        foreach (var node in Topological(right, left, cursor, cancellationToken, boundaries,
             keepCommits: order == GitHistoryOrder.Topological))
         {
             if (node.Reachable == Side.Both)
@@ -366,7 +361,7 @@ public sealed partial class Repository
     // Merge-base and exclusion-only traversals need only edges and timestamps.
     private IEnumerable<HistoryNode> Topological(ObjectId right, ObjectId? left,
         PackStore.Cursor cursor, CancellationToken token, IReadOnlySet<ObjectId>? boundaries = null,
-        ObjectId? verified = null, bool keepCommits = false)
+        bool keepCommits = false)
     {
         token.ThrowIfCancellationRequested();
         int remaining = keepCommits ? 12 << 20 : 0;
@@ -389,19 +384,8 @@ public sealed partial class Repository
         Discover(right).Reachable = Side.Right;
         if (left.HasValue)
             Discover(left.Value).Reachable |= Side.Left;
-        // For a range, defer the ancestry of one previously verified commit.
-        // If it is the only leaf in the remaining DAG, every path from both
-        // endpoints reaches it. Its parents are necessarily excluded. Any
-        // other root (including a side branch forked earlier) invalidates
-        // this shortcut, so expand the deferred node before sorting.
-        HistoryNode? deferred = null;
         while (pending.TryDequeue(out var node))
         {
-            if (node.Id == verified)
-            {
-                deferred = node;
-                continue;
-            }
             var commit = ReadCommit(node.Id, token, cursor);
             if (commit.CacheCost <= remaining)
             {
@@ -418,11 +402,6 @@ public sealed partial class Repository
                 continue;
             }
             node.Parents = commit.Parents;
-            if (node.Parents.Count == 0 && verified.HasValue)
-            {
-                verified = null;
-                if (deferred is not null) pending.Enqueue(deferred);
-            }
             foreach (var parent in node.Parents)
                 Discover(parent).Children++;
         }
