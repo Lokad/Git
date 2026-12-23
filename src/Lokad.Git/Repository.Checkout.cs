@@ -93,6 +93,8 @@ public sealed partial class Repository
         return updates;
     }
 
+    private Dictionary<string, GitTreeEntry>? _validatedIndex;
+
     internal ObjectId ChangeWorktree(string? revision, ObjectId? commit, GitIdentity committer, string? expectedOrigin,
         CancellationToken token, Action<string>? beforeWrite = null, bool hardReset = false)
     {
@@ -143,7 +145,7 @@ public sealed partial class Repository
         }
 
         using var plan = new WorktreeChanges(repo, paths, token, stats);
-        var next = plan.Prepare(head.Id, target, entries, hardReset);
+        var next = plan.Prepare(head.Id, target, entries, hardReset, _validatedIndex);
         transaction.Stage(indexPath, stream => WorktreeIndex.Write(stream, Format, next, token, version, stats), token);
         repo._refs.StageUpdates(transaction, repo, updates, committer,
             hardReset ? $"reset: moving to {target}" : $"checkout: moving to {revision ?? target.ToString()}", token, allowRootRefs: true);
@@ -152,6 +154,7 @@ public sealed partial class Repository
         {
             plan.Apply(changed, beforeWrite);
             transaction.Publish(token);
+            _validatedIndex = plan.ValidatedIndex;
             return target;
         }
         catch (Exception error) when (changed.Count > 0) { throw new GitWorktreeException(changed, error); }

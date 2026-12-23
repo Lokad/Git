@@ -195,6 +195,38 @@ public sealed class CheckoutTests : IDisposable
     }
 
     [Fact]
+    public void CheckoutRechecksCaseCollisionsWhenIgnoreCaseChanges()
+    {
+        var repo = Repository.Init(Target);
+        if (new WorktreePaths(repo).IgnoreCase) return;
+        var tip = Commit(repo, [], ("A", "upper"), ("a", "lower"));
+        repo.HardReset(tip, Ada);
+
+        repo.SetConfigValues("core", null, "ignorecase", ["true"]);
+        Assert.Throws<InvalidDataException>(() => repo.CheckoutDetached(tip, Ada));
+        Assert.Equal("upper", File.ReadAllText(At("A")));
+        Assert.Equal("lower", File.ReadAllText(At("a")));
+    }
+
+    [Fact]
+    public void CheckoutPreservesLocalEditsWhenAnotherWriterStagesTheIncomingBlob()
+    {
+        var repo = Repository.Init(Target);
+        var first = Commit(repo, [], ("file", "base"));
+        var next = Commit(repo, [first], ("file", "next"));
+        repo.HardReset(first, Ada);
+        var stamp = File.GetLastWriteTimeUtc(At(".git/index"));
+        File.WriteAllText(At("file"), "next");
+        Repository.Open(Target).Stage(new GitPath("file"));
+        File.SetLastWriteTimeUtc(At(".git/index"), stamp);
+        File.WriteAllText(At("file"), "edited after staging");
+
+        repo.CheckoutDetached(next, Ada);
+        Assert.Equal("edited after staging", File.ReadAllText(At("file")));
+        Assert.Empty(repo.CompareStaged());
+    }
+
+    [Fact]
     public void CheckoutChecksNewNamesAgainstUnchangedFiles()
     {
         var repo = Repository.Init(Target);

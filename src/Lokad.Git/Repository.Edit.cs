@@ -41,7 +41,7 @@ public sealed partial class Repository
         if (file.Mode == GitFileMode.GitLink || paths.Inspect(name) == DiskKind.Directory)
             throw new GitWorktreeConflictException(name);
         using var plan = new WorktreeChanges(repo, paths, cancellationToken);
-        plan.PrepareFiles(files, files, hard: true, only: name);
+        plan.PrepareFiles(files, files, hard: true, only: [name]);
         var changed = new List<GitPath>();
         try { plan.Apply(changed, null); }
         catch (Exception error) when (changed.Count > 0) { throw new GitWorktreeException(changed, error); }
