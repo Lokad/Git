@@ -48,7 +48,7 @@ python3 "$runner" "$app" --layout copies --verify-connectivity > tmp/scenarios/c
   and eight packed edits, loose objects, an unselected pack and a repack.
   It also removes a tag from a single pack, then deletes a branch and
   moves an annotated tag across overlapping packs.
-  It also checks bare and working v2 clones after one edit. Use
+  Check bare and working v2 clones after one edit. Use
   `--verify-connectivity` to repeat just those v2 cases with a graph walk.
 - `git` and `managed` start incremental cycles with Git or Lokad.Git
   clones respectively. Both compare against native Git clones. Each cycle
@@ -56,7 +56,8 @@ python3 "$runner" "$app" --layout copies --verify-connectivity > tmp/scenarios/c
 - `reads-git` and `reads-managed` compare fresh and retained readers on
   mirrors with a commit graph. Each pass checks first-parent IDs, tree
   paths and IDs, filtered merged tags and three overlapping two-dot
-  reports against Git. Reports include author, time, subject, body and
+  reports against Git. An unmerged tag points to a tree with spaces,
+  tabs, newlines and Unicode in names. Reports include author, time, subject, body and
   ordered paths at 50% similarity. One range crosses a merge whose
   second parent forked before the left endpoint.
 - `full` runs the core polling, edit and worktree steps with

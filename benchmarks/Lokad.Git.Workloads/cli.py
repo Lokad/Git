@@ -204,10 +204,28 @@ def report(path, left, right):
     return rows
 
 
+def tree_entries(path, commit):
+    # Git can quote %(path) even with -z. Plain ls-tree emits raw names.
+    records = git(path, "ls-tree", "-rz", commit).split("\0")
+    entries = []
+    for record in records[:-1]:
+        header, name = record.split("\t", 1)
+        entries.append(header.rsplit(" ", 1)[1] + " " + name)
+    return entries
+
+
 def reads(pair, args):
     source = pair.root / "source"
     managed, native = pair.root / "readm", pair.root / "readg"
     if pair.sample == -1:
+        # Keep these paths in a bare tree. They need no filesystem support.
+        entries = git(source, "ls-tree", "-z", "HEAD")
+        blob = git(source, "rev-parse", "HEAD:sample.win")
+        for name in ("two words", "a\tb", "a\nb", "café"):
+            entries += f"100644 blob {blob}\t{name}\0"
+        tree = git(source, "mktree", "-z", data=entries.encode())
+        root = git(source, "commit-tree", tree, "-m", "Unmerged root")
+        git(source, "tag", "t-unmerged", root)
         for path in (native, managed):
             if path == managed and pair.layout == "reads-managed":
                 pair.request("bare", path.name, "source", "v2")
@@ -234,7 +252,8 @@ def reads(pair, args):
 
     tip = git(native, "rev-parse", "refs/heads/main")
     compare("parents", lambda: git(native, "rev-list", "--first-parent", "-101", "refs/heads/main").splitlines(), tip)
-    compare("tree", lambda: git(native, "ls-tree", "-r", "-z", "--format=%(objectname) %(path)", tip).rstrip("\0").split("\0"), tip)
+    unmerged = git(native, "rev-parse", "refs/tags/t-unmerged")
+    compare("tree", lambda: tree_entries(native, unmerged), unmerged)
     compare("merged", lambda: git(native, "tag", "--merged", tip, "-l", "t*").splitlines(), tip)
     # The second range starts immediately before a merge whose other parent
     # forked before the left endpoint. Alternate endpoints even on warm runs.
