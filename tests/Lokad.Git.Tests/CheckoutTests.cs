@@ -236,6 +236,9 @@ public sealed class CheckoutTests : IDisposable
         repo.HardReset(tip, Ada);
 
         repo.SetConfigValues("core", null, "ignorecase", ["true"]);
+        Assert.Throws<InvalidDataException>(() => repo.CompareUnstaged());
+        Assert.Throws<InvalidDataException>(() => repo.Status());
+        Assert.Throws<InvalidDataException>(() => repo.Clean());
         Assert.Throws<InvalidDataException>(() => repo.CheckoutDetached(tip, Ada));
         Assert.Equal("upper", File.ReadAllText(At("A")));
         Assert.Equal("lower", File.ReadAllText(At("a")));

@@ -46,7 +46,8 @@ public sealed partial class Repository
         var repo = WorkingCopy(false, null);
         var paths = new WorktreePaths(repo);
         var entries = repo.ReadTrackedIndex(cancellationToken, out var stats);
-        var index = paths.Validate(entries.DistinctBy(e => e.Path).Select(e => e.File), cancellationToken);
+        var index = _validatedIndex?.Match(paths, entries)?.Files ??
+            paths.Validate(entries.DistinctBy(e => e.Path).Select(e => e.File), cancellationToken);
         var conflicts = entries.Where(e => e.Stage != GitIndexStage.Resolved).Select(e => e.Path).ToHashSet();
         var files = new WorktreeReader(repo, paths, index, cancellationToken, stats);
         var changes = new Dictionary<GitPath, GitStatusEntry>();
@@ -80,7 +81,8 @@ public sealed partial class Repository
         var repo = WorkingCopy(false, null);
         var paths = new WorktreePaths(repo);
         var entries = repo.ReadTrackedIndex(token, out var stats);
-        var index = paths.Validate(entries.Where(e => e.Stage == GitIndexStage.Resolved).Select(e => e.File), token);
+        var index = _validatedIndex?.Match(paths, entries)?.Files ??
+            paths.Validate(entries.Where(e => e.Stage == GitIndexStage.Resolved).Select(e => e.File), token);
         return new WorktreeReader(repo, paths, index, token, stats);
     }
 

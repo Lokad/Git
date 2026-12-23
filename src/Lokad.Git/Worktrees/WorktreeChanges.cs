@@ -21,7 +21,20 @@ internal sealed class WorktreeChanges(Repository repo, WorktreePaths paths, Canc
     private readonly List<(string Name, string? Source)> _put = [];
     private bool _created;
 
-    internal sealed record IndexSnapshot(Dictionary<string, GitTreeEntry> Files, ObjectId? Tree);
+    internal sealed record IndexSnapshot(Dictionary<string, GitTreeEntry> Files, ObjectId? Tree)
+    {
+        // Git may refresh stat fields between operations. The validated names
+        // are reusable only for the same ordered entries and filesystem rules.
+        internal IndexSnapshot? Match(WorktreePaths paths, GitIndexEntry[] index)
+        {
+            if (Files.Comparer != paths.Comparer || Files.Count != index.Length) return null;
+            int i = 0;
+            foreach (var file in Files.Values)
+                if (index[i++] != new GitIndexEntry(file)) return null;
+            return this;
+        }
+    }
+
     internal IndexSnapshot? ValidatedIndex { get; private set; }
 
     internal IReadOnlyList<GitIndexEntry> Prepare(ObjectId? current, ObjectId target, GitIndexEntry[] index, bool hard,
@@ -31,11 +44,7 @@ internal sealed class WorktreeChanges(Repository repo, WorktreePaths paths, Canc
         if (conflicted && !hard)
             throw new InvalidOperationException("Resolve index conflicts before switching branches.");
         var files = conflicted ? index.DistinctBy(e => e.Path) : index;
-        // Git may refresh stat fields between operations. Reuse names only
-        // when the entire ordered file list and filesystem rules still match.
-        if (cached != null && (conflicted || cached.Files.Comparer != paths.Comparer ||
-            cached.Files.Count != index.Length || !cached.Files.Values.SequenceEqual(index.Select(e => e.File))))
-            cached = null;
+        cached = cached?.Match(paths, index);
         var targetTree = repo.ReadCommit(target, token).TreeId;
         List<GitChange>? changed = hard ? null : [];
         IReadOnlyList<GitIndexEntry> result = index;
