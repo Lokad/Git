@@ -277,6 +277,37 @@ internal sealed class WorktreeAttributes
 
 internal readonly record struct TextConversion(bool Automatic, bool Crlf, bool Text)
 {
+    // Explicit text conversion removes one CR per CRLF. For checkout
+    // equality the transform must be reversible. A bare LF or CR-CR-LF
+    // needs the normal comparison against the expanded blob.
+    internal int CleanInPlace(Span<byte> data, bool exact, CancellationToken token)
+    {
+        // The caller accepts the normalized bytes only if their ID matches
+        // the index. In that case the stored blob cannot contain CRLF.
+        if (Automatic)
+        {
+            TextStats stats = default;
+            if (!stats.Scan(data) || stats.Kind == Content.Binary) return data.Length;
+        }
+        int written = 0;
+        for (int i = 0; i < data.Length; i++)
+        {
+            if ((i & 65535) == 0) token.ThrowIfCancellationRequested();
+            byte b = data[i];
+            if (b == '\n')
+            {
+                if (written > 0 && data[written - 1] == '\r')
+                {
+                    written--;
+                    if (exact && written > 0 && data[written - 1] == '\r') return -1;
+                }
+                else if (exact) return -1;
+            }
+            data[written++] = b;
+        }
+        return written;
+    }
+
     // Return a private, rewound snapshot only when normalization changes bytes.
     internal Stream? Clean(Stream input, Repository repo, GitTreeEntry? previous, CancellationToken token)
     {
@@ -388,36 +419,47 @@ internal readonly record struct TextConversion(bool Automatic, bool Crlf, bool T
     // blob can contain CRLF before the byte that identifies it as binary.
     private enum Content { Binary, LfText, CrlfText }
 
+    private struct TextStats
+    {
+        private long _printable, _control;
+        private bool _crlf;
+        private byte _previous;
+
+        internal bool Scan(ReadOnlySpan<byte> bytes)
+        {
+            foreach (byte value in bytes)
+            {
+                if (_previous == 13)
+                {
+                    if (value != 10) return false;
+                    _crlf = true;
+                }
+                _previous = value;
+                if (value == 0) return false;
+                if (value is 10 or 13) continue;
+                if (value == 127 || value < 32 && value is not (8 or 9 or 12 or 27)) _control++;
+                else _printable++;
+            }
+            return true;
+        }
+
+        internal readonly Content Kind =>
+            _previous == 13 || _control - (_previous == 26 ? 1 : 0) > (_printable >> 7)
+                ? Content.Binary : _crlf ? Content.CrlfText : Content.LfText;
+    }
+
     private static Content Classify(Stream input, byte[] buffer, CancellationToken token)
     {
-        long printable = 0, control = 0;
-        bool crlf = false;
-        int previous = -1;
+        TextStats stats = default;
         try
         {
             while (true)
             {
                 token.ThrowIfCancellationRequested();
                 int read = input.Read(buffer);
-                if (read == 0) break;
-                for (int i = 0; i < read; i++)
-                {
-                    int value = buffer[i];
-                    if (previous == 13)
-                    {
-                        if (value != 10) return Content.Binary;
-                        crlf = true;
-                    }
-                    previous = value;
-                    if (value == 0) return Content.Binary;
-                    if (value is 10 or 13) continue;
-                    if (value == 127 || value < 32 && value is not (8 or 9 or 10 or 12 or 27)) control++;
-                    else printable++;
-                }
+                if (read == 0) return stats.Kind;
+                if (!stats.Scan(buffer.AsSpan(0, read))) return Content.Binary;
             }
-            if (previous == 26) control--;
-            if (previous == 13 || control > (printable >> 7)) return Content.Binary;
-            return crlf ? Content.CrlfText : Content.LfText;
         }
         finally { input.Position = 0; }
     }

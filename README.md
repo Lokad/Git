@@ -226,10 +226,11 @@ Status, unstaged diff and hard reset read tracked files even when size, mode
 and modification time match. .NET lacks a portable Unix change-time
 check, so clean scans can cost more than Git on large working copies.
 
-By default, matching index metadata lets small files compare directly
-against their blob IDs. Differences go through the normal attribute and
-line-ending rules. `RepositoryOptions.VerifyWorktreeContent` bypasses
-this shortcut. `FullVerification` includes that option.
+Hard reset applies current checkout rules even after an attribute-only
+commit. For status and unstaged diffs, matching index metadata lets
+small files without CRLF compare directly against their blob IDs.
+`RepositoryOptions.VerifyWorktreeContent` bypasses this shortcut.
+`FullVerification` includes that option.
 
 By default, checkout and reset close the index, file refs and reflogs before
 renaming them. A power loss can lose recent changes. Set `core.fsync` to

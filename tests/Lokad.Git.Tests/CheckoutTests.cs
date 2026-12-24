@@ -361,6 +361,44 @@ public sealed class CheckoutTests : IDisposable
         Assert.Equal(next, repo.Resolve("HEAD"));
     }
 
+    [GitTheory]
+    [InlineData(8192)]
+    [InlineData(8193)]
+    public async Task HardResetHonorsAnAttributeOnlyCommitAtEitherFileSize(int length)
+    {
+        var repo = Repository.Init(Target);
+        string text = new string('x', length - 1) + "\n";
+        const string attributes = ".gitattributes";
+        var first = Commit(repo, [], (attributes, "f text eol=lf\n"), ("f", text));
+        repo.HardReset(first, Ada);
+        File.SetLastWriteTimeUtc(At("f"), DateTime.UnixEpoch.AddDays(10000));
+        repo.HardReset(first, Ada);
+        File.WriteAllText(At(attributes), "f text eol=crlf\n");
+        // Git retains the untouched file's stat entry across this commit.
+        await GitCli.RunAsync(Target, "add", attributes);
+        await GitCli.RunAsync(Target, "-c", "user.name=Tester", "-c", "user.email=t@example.org",
+            "commit", "-qm", "rules");
+        var next = repo.Resolve("HEAD");
+        Assert.Empty(repo.CompareUnstaged());
+        repo.HardReset(next, Ada);
+        Assert.Equal(text[..^1] + "\r\n", File.ReadAllText(At("f")));
+    }
+
+    [Theory]
+    [InlineData("a\nb\n", "a\r\nb\n", "a\r\nb\r\n")]
+    [InlineData("a\r\nb\n", "a\r\r\nb\r\n", "a\r\nb\r\n")]
+    public void CanonicalEqualityDoesNotProveExactCrlfCheckout(string blob, string disk, string expected)
+    {
+        Repository.Init(Target);
+        var repo = Repository.Open(Target, new() { VerifyWorktreeContent = true });
+        var tip = Commit(repo, [], (".gitattributes", "f text eol=crlf\n"), ("f", blob));
+        repo.HardReset(tip, Ada);
+        File.WriteAllText(At("f"), disk);
+        Assert.Empty(repo.CompareUnstaged());
+        repo.HardReset(tip, Ada);
+        Assert.Equal(expected, File.ReadAllText(At("f")));
+    }
+
     [Theory]
     [InlineData("", "lf", "crlf")]
     [InlineData("dir/", "crlf", "lf")]

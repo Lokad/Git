@@ -55,8 +55,8 @@ internal sealed class WorktreePaths
         Kind(directory + "/HEAD") == DiskKind.File && Kind(directory + "/objects") == DiskKind.Directory &&
         Kind(directory + "/refs") == DiskKind.Directory && readIndex?.ContainsKey(directory + "/HEAD") != true;
 
-    // Only the bytes can establish a match. Without a usable stat, check
-    // conversion rules first and leave ambiguous cases to the normal reader.
+    // Only the bytes can establish a match. Hard reset compares checkout
+    // bytes, while status and unstaged diffs compare canonical content.
     internal bool MatchesIndex(string name, GitTreeEntry entry, Dictionary<GitTreeEntry, IndexStat>? stats,
         WorktreeAttributes attributes, ref string? checkedParent, CancellationToken token,
         Dictionary<string, GitTreeEntry>? readIndex = null)
@@ -79,8 +79,6 @@ internal sealed class WorktreePaths
                 file.UnixFileMode.HasFlag(UnixFileMode.UserExecute) != (entry.Mode == GitFileMode.Executable))
             return false;
 
-        var conversion = cached.Size is > 0 and <= GitObject.BufferedLimit ? default : attributes.For(name, token);
-        if (conversion.Crlf) return false;
         int length = (int)file.Length;
         using var handle = File.OpenHandle(file.FullName, System.IO.FileMode.Open, FileAccess.Read, FileShare.Read);
         byte[]? rented = null;
@@ -88,9 +86,23 @@ internal sealed class WorktreePaths
             (rented = ArrayPool<byte>.Shared.Rent(length + 1)).AsSpan(0, length + 1);
         try
         {
-            return RandomAccess.Read(handle, data, 0) == length &&
-                (readIndex == null || !conversion.Text || data[..length].IndexOf("\r\n"u8) < 0) &&
-                GitObject.HashPayload(entry.Id.Format, GitObjectKind.Blob, data[..length]) == entry.Id;
+            if (RandomAccess.Read(handle, data, 0) != length) return false;
+            data = data[..length];
+            // On a canonical comparison with no CRLF, conversion cannot
+            // change any bytes. Hard reset always honors the current rules.
+            bool exact = readIndex == null;
+            bool crlf = !exact && data.IndexOf("\r\n"u8) >= 0;
+            if (exact || crlf || cached.Size is not (> 0 and <= GitObject.BufferedLimit))
+            {
+                var conversion = attributes.For(name, token);
+                if (exact ? conversion.Crlf : crlf && conversion.Text)
+                {
+                    int clean = conversion.CleanInPlace(data, exact, token);
+                    if (clean < 0) return false;
+                    data = data[..clean];
+                }
+            }
+            return GitObject.HashPayload(entry.Id.Format, GitObjectKind.Blob, data) == entry.Id;
         }
         finally
         {

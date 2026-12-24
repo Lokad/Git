@@ -26,16 +26,16 @@ public sealed class RepositoryOptions
     /// With full verification, fetch walks selected history to shallow
     /// boundaries even on an unchanged poll. Local push checks shared
     /// history on the sender and receiver.
-    /// Status, unstaged diff and hard reset bypass the index shortcut
+    /// Status and unstaged diff bypass the index shortcut
     /// described by <see cref="VerifyWorktreeContent"/>.
     /// Network pushes with full verification read shared trees and blobs
     /// even when the receiver already has them.
     /// </summary>
     public bool FullVerification { get; init; }
 
-    /// <summary>Always evaluate working file conversions for status, unstaged comparisons
-    /// and hard reset. By default, small files with matching metadata and raw blob IDs
-    /// can skip conversion. Both modes read file contents.
+    /// <summary>Always evaluate working file conversions for status and unstaged comparisons.
+    /// By default, small files without CRLF and with matching metadata and raw blob IDs
+    /// can skip attribute lookup. Both modes read file contents.
     /// <see cref="FullVerification"/> also enables this check.</summary>
     public bool VerifyWorktreeContent { get; init; }
 
