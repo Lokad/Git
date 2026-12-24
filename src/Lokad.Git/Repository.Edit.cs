@@ -67,13 +67,22 @@ public sealed partial class Repository
         var kind = paths.Inspect(name);
         if (kind == DiskKind.Directory || file.Mode == GitFileMode.GitLink)
             throw new GitWorktreeConflictException(name);
-        var reader = new WorktreeReader(repo, paths, files, cancellationToken);
         bool modified = repo.HeadEntry(path, cancellationToken) != file;
-        bool dirty = reader.Read(name, file, write: false) != file;
-        if (cached ? modified && dirty : modified || dirty && kind != DiskKind.Missing)
+        if (modified && (!cached ||
+            new WorktreeReader(repo, paths, files, cancellationToken).Read(name, file, write: false) != file))
             throw new GitWorktreeConflictException(name);
-        repo.ReplaceIndexEntry(index, paths, update, path, null, cancellationToken);
+
         bool delete = !cached && kind != DiskKind.Missing;
+        if (delete)
+        {
+            // Normalization can hide line-ending edits. Require the exact checkout bytes.
+            using var cursor = repo.OpenCursor();
+            var attributes = new WorktreeAttributes(repo, paths, files, cancellationToken);
+            var writer = new WorktreeWriter(repo, paths, attributes, cursor);
+            if (!writer.Matches(name, file, kind, cancellationToken))
+                throw new GitWorktreeConflictException(name);
+        }
+        repo.ReplaceIndexEntry(index, paths, update, path, null, cancellationToken);
         if (delete)
         {
             paths.CheckParents(name);

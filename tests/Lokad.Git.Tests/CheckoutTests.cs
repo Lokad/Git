@@ -305,6 +305,12 @@ public sealed class CheckoutTests : IDisposable
         Assert.Empty(repo.DiffUnstaged());
         Assert.Throws<GitWorktreeConflictException>(() => repo.CheckoutDetached(next, Ada));
         Assert.Throws<GitWorktreeConflictException>(() => repo.Merge(next, Ada));
+        Assert.Throws<GitWorktreeConflictException>(() => repo.Remove(new("f")));
+        Assert.Empty(repo.CompareStaged());
+        Assert.Equal(edited, File.ReadAllText(At("f")));
+
+        repo.Remove(new("f"), cached: true);
+        Assert.Equal(GitChangeKind.Deleted, Assert.Single(repo.CompareStaged()).Kind);
         Assert.Equal(edited, File.ReadAllText(At("f")));
     }
 
@@ -318,6 +324,8 @@ public sealed class CheckoutTests : IDisposable
         Assert.Empty(await GitCli.RunAsync(Target, "diff", "--name-only"));
         await Assert.ThrowsAsync<InvalidOperationException>(() =>
             GitCli.RunAsync(Target, "checkout", "--detach", next.ToString()));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => GitCli.RunAsync(Target, "rm", "f"));
+        Assert.True(File.Exists(At("f")));
     }
 
     [Fact]

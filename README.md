@@ -216,8 +216,8 @@ leaves matching files in place.
 
 `Status()` and unstaged diffs compare files after line-ending normalization.
 Git's porcelain status can report a line-ending edit even when both diffs
-are empty. Checkout and merge check the expected working bytes before
-replacing or removing a file and can refuse that edit.
+are empty. Checkout, merge and `Remove` check the expected working bytes
+before replacing or deleting a file and can refuse that edit.
 
 Status, unstaged diff and hard reset read tracked files even when size, mode
 and modification time match. .NET lacks a portable Unix change-time
