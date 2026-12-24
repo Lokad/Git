@@ -42,14 +42,24 @@ public readonly record struct GitTreeEntry(GitPath Path, GitFileMode Mode, Objec
 // Reserve the index cost up front, even if the directory is only read
 // once. Each entry takes at least 29 bytes in a SHA-1 tree. Leave the
 // largest cacheable trees unindexed to stay within the per-entry limit.
-internal sealed class TreeData(byte[] bytes)
+internal sealed class TreeData(byte[] bytes, bool verified = false)
 {
     internal byte[] Bytes => bytes;
     private bool Indexable => bytes.Length is >= 4096 and <= 895 * 1024;
     internal int CacheCost => bytes.Length + 160 + (Indexable ? bytes.Length / 7 + 24 : 0);
 
+    private volatile bool _verified = verified;
     private volatile int _validatedCount;
     private volatile int[]? _offsets;
+
+    // A comparison can populate the cache without hashing the tree.
+    // Publish success only after checking the immutable payload.
+    internal void Verify(ObjectId id)
+    {
+        if (_verified) return;
+        GitObject.VerifyPayload(id, GitObjectKind.Tree, bytes);
+        _verified = true;
+    }
 
     internal void Validated(int count)
     {

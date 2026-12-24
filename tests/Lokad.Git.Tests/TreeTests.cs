@@ -19,8 +19,17 @@ public sealed class TreeTests
         var repo = Repository.Open(root);
         var before = ObjectId.Parse(fixture.FirstCommitId);
         var after = ObjectId.Parse(fixture.TipId);
+        var id = ObjectId.Parse(tree);
+        var path = new GitPath("old.txt");
+        Assert.Throws<InvalidDataException>(() => repo.ReadTree(id));
+        Assert.Throws<InvalidDataException>(() => repo.FindEntry(after, path));
         Assert.Equal(GitChangeKind.Modified, Assert.Single(repo.Compare(before, after)).Kind);
-        Assert.Throws<InvalidDataException>(() => repo.ReadObject(ObjectId.Parse(tree)));
+        Parallel.For(0, 4, _ =>
+        {
+            Assert.Throws<InvalidDataException>(() => repo.FindEntry(after, path));
+            Assert.Throws<InvalidDataException>(() => repo.ReadTree(id));
+        });
+        Assert.Throws<InvalidDataException>(() => repo.ReadObject(id));
         var strict = Repository.Open(root, new() { FullVerification = true });
         Assert.Throws<InvalidDataException>(() => strict.Compare(before, after).ToArray());
     }

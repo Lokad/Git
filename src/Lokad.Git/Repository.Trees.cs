@@ -78,14 +78,18 @@ public sealed partial class Repository
     {
         token.ThrowIfCancellationRequested();
         bool check = cursor?.ComparingTrees != true;
-        if (_trees.Find(id) is { } cached) return new GitTree(cached, Format, check);
+        if (_trees.Find(id) is { } cached)
+        {
+            if (check) cached.Verify(id);
+            return new GitTree(cached, Format, check);
+        }
         if (_treeBases.Find(id) is not { Bytes: var bytes })
         {
             using var tree = ReadObject(id, token, cursor);
             bytes = Metadata(tree, GitObjectKind.Tree, token);
         }
         else if (check) GitObject.VerifyPayload(id, GitObjectKind.Tree, bytes);
-        var data = new TreeData(bytes);
+        var data = new TreeData(bytes, verified: check);
         _trees.Remember(id, data, data.CacheCost);
         return new GitTree(data, Format, check);
     }
