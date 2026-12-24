@@ -27,9 +27,6 @@ public readonly record struct GitTreeEntry(GitPath Path, GitFileMode Mode, Objec
     };
 
     // Git orders a directory as if it had a trailing slash.
-    internal int CompareName(GitTreeEntry other) =>
-        CompareName(Path.Bytes, Mode, other.Path.Bytes, other.Mode);
-
     internal static int CompareName(ReadOnlySpan<byte> left, GitFileMode leftMode,
         ReadOnlySpan<byte> right, GitFileMode rightMode)
     {
@@ -90,12 +87,23 @@ internal sealed class GitTree(TreeData storage, GitObjectFormat format)
     private GitFileMode _previousMode;
     private HashSet<GitPath>? _possibleConflicts;
 
-    internal GitTreeEntry? Next(CancellationToken token)
+    internal GitTreeEntry? Next(CancellationToken token) => Advance(token) ? Current : null;
+
+    internal bool Advance(CancellationToken token)
     {
-        if (_offset == data.Length) return null;
-        var hash = ReadEntry(token);
-        return new GitTreeEntry(_previous, _previousMode, new ObjectId(hash));
+        if (_offset == data.Length) return false;
+        ReadEntry(token);
+        return true;
     }
+
+    private ReadOnlySpan<byte> Digest => data.AsSpan(_offset - format.ByteLength(), format.ByteLength());
+    internal GitTreeEntry Current => new(_previous, _previousMode, new ObjectId(Digest));
+
+    internal int CompareName(GitTree other) =>
+        GitTreeEntry.CompareName(_previous.Bytes, _previousMode, other._previous.Bytes, other._previousMode);
+
+    internal bool SameTarget(GitTree other) =>
+        _previousMode == other._previousMode && Digest.SequenceEqual(other.Digest);
 
     internal GitTreeEntry? Find(ReadOnlySpan<byte> name, CancellationToken token)
     {

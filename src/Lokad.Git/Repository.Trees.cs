@@ -264,7 +264,6 @@ public sealed partial class Repository
                 continue;
             }
 
-            if (left?.Id == right?.Id && left?.Mode == right?.Mode) continue;
             var entry = (left ?? right)!.Value;
             int length = pair.PrefixLength + entry.Path.Bytes.Length;
             GitPath.CheckLength(length);
@@ -301,21 +300,23 @@ public sealed partial class Repository
     private sealed class DirectoryPair(int prefixLength, GitTree? before, GitTree? after)
     {
         internal int PrefixLength { get; } = prefixLength;
-        internal int Length => (before?.Length ?? 0) + (after?.Length ?? 0);
-        private GitTreeEntry? _left, _right;
+        internal int Length { get; } = (before?.Length ?? 0) + (after?.Length ?? 0);
+        private GitTree? _left = before, _right = after;
+        private int _order;
 
         internal bool Next(CancellationToken token, out GitTreeEntry? left, out GitTreeEntry? right)
         {
-            left = _left ??= before?.Next(token);
-            right = _right ??= after?.Next(token);
-            if (left is { } a && right is { } b)
+            // Advance the side just consumed, or both for a matched name.
+            // Compare the encoded IDs before constructing entries for the caller.
+            do
             {
-                int order = a.CompareName(b);
-                if (order < 0) right = null;
-                if (order > 0) left = null;
-            }
-            if (left.HasValue) _left = null;
-            if (right.HasValue) _right = null;
+                if (_order <= 0 && _left != null && !_left.Advance(token)) _left = null;
+                if (_order >= 0 && _right != null && !_right.Advance(token)) _right = null;
+                _order = _left == null ? 1 : _right == null ? -1 : _left.CompareName(_right);
+            } while (_order == 0 && _left!.SameTarget(_right!));
+
+            left = _order <= 0 ? _left?.Current : null;
+            right = _order >= 0 ? _right?.Current : null;
             return left.HasValue || right.HasValue;
         }
     }
