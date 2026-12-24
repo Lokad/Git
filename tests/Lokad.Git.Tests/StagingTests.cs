@@ -202,6 +202,31 @@ public sealed class StagingTests : IDisposable
         Assert.Empty(repo.CompareUnstaged());
     }
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1048576)]
+    public void AutomaticConversionPreservesBothEndsOfStreamedBinaryFiles(int nul)
+    {
+        var repo = Repository.Init(Root);
+        Put(".gitattributes", "*.bin text=auto\n");
+        var data = new byte[1048577];
+        data.AsSpan().Fill((byte)'a');
+        data[nul] = 0;
+        "\r\n"u8.CopyTo(data.AsSpan(1));
+        string path = At("data.bin");
+        File.WriteAllBytes(path, data);
+        repo.Stage(new("data.bin"));
+        Assert.Equal(GitObject.HashPayload(repo.Format, GitObjectKind.Blob, data), Assert.Single(repo.ReadIndex()).File.Id);
+        Assert.Empty(repo.CompareUnstaged(ignoreCrAtEol: true));
+
+        var stamp = File.GetLastWriteTimeUtc(path);
+        data[90000]++;
+        File.WriteAllBytes(path, data);
+        File.SetLastWriteTimeUtc(path, stamp);
+        var edit = Assert.Single(repo.CompareUnstaged(ignoreCrAtEol: true));
+        Assert.Equal(GitObject.HashPayload(repo.Format, GitObjectKind.Blob, data), edit.After!.Value.Id);
+    }
+
     private Repository ReplaceWithText(GitObjectFormat format)
     {
         var repo = Repository.Init(Root, new() { Format = format });

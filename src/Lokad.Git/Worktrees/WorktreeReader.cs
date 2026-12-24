@@ -67,14 +67,14 @@ internal sealed class WorktreeReader(Repository repo, WorktreePaths paths,
         using var disk = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, bufferSize: 1);
         long length = disk.Length;
         var conversion = mode == GitFileMode.SymbolicLink ? default : _attributes.For(name, token);
-        using var normalized = conversion.Clean(disk, repo, previous, token);
-        var entry = FileEntry(normalized ?? disk, mode);
+        using var normalized = conversion.Clean(disk, repo, previous, token, out var rawId);
+        var entry = FileEntry(normalized ?? disk, mode, rawId);
         if (disk.Length != length) throw new IOException("Working file changed length while reading.");
         return entry;
 
-        GitTreeEntry FileEntry(Stream content, GitFileMode fileMode)
+        GitTreeEntry FileEntry(Stream content, GitFileMode fileMode, ObjectId? knownId = null)
         {
-            var id = HashBlob(content, repo.Format, token);
+            var id = knownId ?? HashBlob(content, repo.Format, token);
             if (inspect != null && id != previous?.Id)
             {
                 content.Position = 0;
@@ -94,7 +94,7 @@ internal sealed class WorktreeReader(Repository repo, WorktreePaths paths,
     }
 
     internal static ObjectId HashBlob(Stream content, GitObjectFormat format, CancellationToken token,
-        byte[]? captured = null)
+        ReadOnlyMemory<byte>? captured = null)
     {
         long length = content.Length;
         if (captured == null && length <= GitObject.BufferedLimit)
@@ -107,14 +107,14 @@ internal sealed class WorktreeReader(Repository repo, WorktreePaths paths,
         using var hash = IncrementalHash.CreateHash(format.HashAlgorithm());
         Span<byte> prefix = stackalloc byte[32];
         hash.AppendData(prefix[..GitObject.WriteHeader(prefix, GitObjectKind.Blob, length)]);
-        // Binary patches retain just the probe. Verify that prefix together
-        // with the remainder from the same open stream.
-        if (captured != null)
+        // Keep the prefix used for binary detection or patch generation.
+        // Hash it together with the remainder from the same open stream.
+        if (captured is { } data)
         {
-            if (captured.Length > length) throw new IOException("Working file changed length while reading.");
-            hash.AppendData(captured);
-            content.Position = captured.Length;
-            length -= captured.Length;
+            if (data.Length > length) throw new IOException("Working file changed length while reading.");
+            hash.AppendData(data.Span);
+            content.Position = data.Length;
+            length -= data.Length;
         }
         GitObject.CopyAndHash(content, Stream.Null, length, hash, token);
         return new ObjectId(digest[..hash.GetHashAndReset(digest)]);

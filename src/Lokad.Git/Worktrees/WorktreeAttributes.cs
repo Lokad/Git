@@ -309,8 +309,10 @@ internal readonly record struct TextConversion(bool Automatic, bool Crlf, bool T
     }
 
     // Return a private, rewound snapshot only when normalization changes bytes.
-    internal Stream? Clean(Stream input, Repository repo, GitTreeEntry? previous, CancellationToken token)
+    internal Stream? Clean(Stream input, Repository repo, GitTreeEntry? previous, CancellationToken token,
+        out ObjectId? rawId)
     {
+        rawId = null;
         if (!Text) return null;
         byte[] buffer = ArrayPool<byte>.Shared.Rent(65536);
         Stream? clean = null;
@@ -322,9 +324,18 @@ internal readonly record struct TextConversion(bool Automatic, bool Crlf, bool T
                 token.ThrowIfCancellationRequested();
                 int count = input.Read(buffer);
                 if (count == 0) break;
+                var block = buffer.AsSpan(0, count);
+                // A NUL rules out automatic conversion. Hash the first block
+                // with the remaining bytes before returning the pooled buffer.
+                if (Automatic && block.Contains((byte)0))
+                {
+                    if (input.Position == count)
+                        rawId = WorktreeReader.HashBlob(input, repo.Format, token, buffer.AsMemory(0, count));
+                    return null;
+                }
                 if (clean == null)
                 {
-                    if ((!cr || buffer[0] != 10) && buffer.AsSpan(0, count).IndexOf("\r\n"u8) < 0)
+                    if ((!cr || buffer[0] != 10) && block.IndexOf("\r\n"u8) < 0)
                     {
                         cr = buffer[count - 1] == 13;
                         continue;
