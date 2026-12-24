@@ -57,6 +57,7 @@ internal readonly record struct IndexStat(DateTime Modified, uint Size)
     // Keep the index header location even when a racy timestamp or
     // missing size forces a fresh comparison of the working file.
     internal int Offset { get; init; }
+    internal bool Original { get; init; }
 
     internal static void Record(Dictionary<GitTreeEntry, IndexStat> stats, GitTreeEntry entry, IndexStat value) =>
         stats[entry] = value with { Offset = stats.GetValueOrDefault(entry).Offset };
@@ -82,6 +83,12 @@ internal readonly record struct IndexStat(DateTime Modified, uint Size)
         return modified < indexTime ? new(modified, size) : default;
     }
 
+    internal static void Clear(Span<byte> header)
+    {
+        header[..24].Clear();
+        header[28..40].Clear(); // Keep the file mode.
+    }
+
     internal void Write(Span<byte> header)
     {
         long ticks = (Modified - DateTime.UnixEpoch).Ticks;
@@ -97,17 +104,22 @@ internal static class WorktreeIndex
     private const int Limit = 128 << 20;
     private const int PathMask = 0xfff;
 
-    // Only the stat fields can change when reset returns the original
-    // entries. Reuse their validated encoding and omit optional extensions.
+    // Preserve foreign stat fields during a rewrite. A reset to the same
+    // entries can also reuse the encoded paths, omitting optional extensions.
     internal sealed class StatRefresh(Memory<byte> body, ObjectId original, Dictionary<GitTreeEntry, IndexStat> stats)
     {
+        internal ReadOnlySpan<byte> Header(int offset) => body.Span.Slice(offset, 40);
+
         internal ObjectId Stage(MetadataTransaction transaction, string path, CancellationToken token, bool durable)
         {
             foreach (var stat in stats.Values)
             {
                 token.ThrowIfCancellationRequested();
                 if (stat.Offset < 12) throw Invalid();
-                stat.Write(body.Span.Slice(stat.Offset, 40));
+                if (stat.Original) continue;
+                var header = body.Span.Slice(stat.Offset, 40);
+                IndexStat.Clear(header);
+                stat.Write(header);
             }
             // The index lock still covers the verified input. A clean reset
             // can leave it in place without backing it up and flushing a copy.
@@ -185,14 +197,7 @@ internal static class WorktreeIndex
             if ((flags & 0xc000) != 0)
                 throw new NotSupportedException("Extended and assume-unchanged index entries are unsupported.");
             var stat = stats == null ? default : IndexStat.Read(body, indexTime);
-            if (refreshStats != null)
-            {
-                int offset = data.Length - size - body.Length;
-                // Keep the mode at bytes 24..27. Never republish stale stat fields.
-                buffer.Span.Slice(offset, 24).Clear();
-                buffer.Span.Slice(offset + 28, 12).Clear();
-                stat = stat with { Offset = offset };
-            }
+            int offset = data.Length - size - body.Length;
             var name = body[header..];
             var previous = i == 0 ? default : result[i - 1];
             int prefix = 0;
@@ -227,7 +232,16 @@ internal static class WorktreeIndex
             Check(previous, entry, format);
             if (stats != null && entry.Stage == GitIndexStage.Resolved && (stat.Size != 0 || retainEncoding) &&
                 mode is GitFileMode.Regular or GitFileMode.Executable)
+            {
+                if (retainEncoding)
+                    stat = stat with { Offset = offset, Original = stat.Size != 0 };
                 stats.Add(entry.File, stat);
+            }
+            else if (refreshStats != null)
+            {
+                // No refresh record will replace these fields on an in-place reset.
+                IndexStat.Clear(buffer.Span[offset..]);
+            }
             result[i] = entry;
         }
 
@@ -329,7 +343,8 @@ internal static class WorktreeIndex
     }
 
     internal static ObjectId Write(Stream output, GitObjectFormat format, IReadOnlyList<GitIndexEntry> entries,
-        CancellationToken token, int version, Dictionary<GitTreeEntry, IndexStat>? stats = null)
+        CancellationToken token, int version, Dictionary<GitTreeEntry, IndexStat>? stats = null,
+        StatRefresh? original = null)
     {
         token.ThrowIfCancellationRequested();
         if (version is < 2 or > 4) throw new ArgumentOutOfRangeException(nameof(version));
@@ -350,7 +365,12 @@ internal static class WorktreeIndex
             Check(previous, item, format);
             header.Clear();
             if (stats != null && item.Stage == GitIndexStage.Resolved && stats.TryGetValue(item.File, out var stat))
-                stat.Write(header);
+            {
+                // Keep Git's ctime, identity and nanosecond precision only
+                // for the original path, mode and object, under the same lock.
+                if (stat.Original && original != null) original.Header(stat.Offset).CopyTo(header);
+                else stat.Write(header);
+            }
             BinaryPrimitives.WriteInt32BigEndian(header[24..], (int)item.File.Mode);
             item.File.Id.CopyTo(header[40..]);
             var name = item.Path.Bytes;

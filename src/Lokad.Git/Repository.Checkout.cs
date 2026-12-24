@@ -112,7 +112,7 @@ public sealed partial class Repository
         repo.CheckNoIntegration();
         var stats = _layout.VerifyWorktreeContent ? null : new Dictionary<GitTreeEntry, IndexStat>();
         var (entries, existingVersion, refresh) = WorktreeIndex.Read(indexPath, Format, token, stats: stats,
-            retainEncoding: hardReset);
+            retainEncoding: stats != null);
         int version = existingVersion ?? repo.InitialIndexVersion();
         var head = repo.RequireHead(token);
         var updates = HeadUpdates(head, hardReset ? commit : null);
@@ -163,7 +163,7 @@ public sealed partial class Repository
                 checksum = refresh.Stage(transaction, indexPath, token, repo.SyncIndex);
             else
                 transaction.Stage(indexPath, stream =>
-                    checksum = WorktreeIndex.Write(stream, Format, next, token, version, stats), token, repo.SyncIndex);
+                    checksum = WorktreeIndex.Write(stream, Format, next, token, version, stats, refresh), token, repo.SyncIndex);
             transaction.Publish(token);
             // The dictionaries are read-only after publication. Bound retained
             // stat storage even when the new tree deleted most of the index.

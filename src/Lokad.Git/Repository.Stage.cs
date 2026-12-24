@@ -27,12 +27,12 @@ public sealed partial class Repository
     private IndexUpdate ReadIndexForUpdate(CancellationToken token, bool preserveStats = true)
     {
         Dictionary<GitTreeEntry, IndexStat>? stats = preserveStats ? new() : null;
-        var (entries, version, _) = WorktreeIndex.Read(IndexPath, Format, token, stats: stats);
-        return new IndexUpdate(entries, Format, version ?? InitialIndexVersion(), stats);
+        var (entries, version, original) = WorktreeIndex.Read(IndexPath, Format, token, stats: stats, retainEncoding: preserveStats);
+        return new IndexUpdate(entries, Format, version ?? InitialIndexVersion(), stats, original);
     }
 
     private sealed class IndexUpdate(GitIndexEntry[] entries, GitObjectFormat format, int version,
-        Dictionary<GitTreeEntry, IndexStat>? stats)
+        Dictionary<GitTreeEntry, IndexStat>? stats, WorktreeIndex.StatRefresh? original)
     {
         internal GitIndexEntry[] Entries => entries;
 
@@ -43,7 +43,7 @@ public sealed partial class Repository
             static bool Attributes(GitIndexEntry e) => WorktreeAttributes.IsAttributes(e.Path);
             bool invalidate = stats is { Count: > 0 } &&
                 !entries.Where(Attributes).SequenceEqual(next.Where(Attributes));
-            WorktreeIndex.Write(output, format, next, token, version, invalidate ? null : stats);
+            WorktreeIndex.Write(output, format, next, token, version, invalidate ? null : stats, original);
         }
     }
 

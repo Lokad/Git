@@ -26,8 +26,10 @@ public sealed class WorktreeIndexTests
             File.WriteAllText(keep, "keep\n");
             var stamp = DateTime.UnixEpoch.AddDays(10000);
             File.SetLastWriteTimeUtc(keep, stamp);
+            byte[]? foreign = null;
             void CheckIndex()
             {
+                if (foreign != null) Assert.Equal(foreign, File.ReadAllBytes(path)[12..52]);
                 var stats = new Dictionary<GitTreeEntry, IndexStat>();
                 Assert.Equal(version, WorktreeIndex.Read(path, format, default, stats: stats).Version);
                 Assert.Equal(stamp, stats.Single(p => p.Key.Path == new GitPath("keep")).Value.Modified);
@@ -38,6 +40,19 @@ public sealed class WorktreeIndexTests
             repo.StageAll();
             var basis = repo.Commit(actor, actor, "initial\n"u8);
             repo.HardReset(basis, actor);
+
+            // Simulate Git's Unix stat fields and sub-tick precision on all platforms.
+            byte[] index = File.ReadAllBytes(path);
+            int length = index.Length - format.ByteLength();
+            index[12] = 1;      // ctime
+            index[12 + 15] = 7; // mtime nanoseconds
+            index[12 + 19] = 2; // device
+            index[12 + 23] = 3; // inode
+            index[12 + 31] = 4; // uid
+            index[12 + 35] = 5; // gid
+            foreign = index[12..52];
+            CryptographicOperations.HashData(format.HashAlgorithm(), index.AsSpan(0, length), index.AsSpan(length));
+            File.WriteAllBytes(path, index);
             CheckIndex();
             repo.SetConfigValues("index", null, "version", [version == 2 ? "4" : "2"]);
             File.WriteAllText(file, "updated\n");
