@@ -46,9 +46,7 @@ internal sealed class WorktreeWriter(Repository repo, WorktreePaths paths, Workt
             return;
         }
         var conversion = entry.Mode == GitFileMode.SymbolicLink ? default : attributes.For(name, token);
-        var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write };
-        // Checkout already batches writes except when inserting CR bytes.
-        if (!conversion.Crlf) options.BufferSize = 1;
+        var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write, BufferSize = 1 };
         if (!OperatingSystem.IsWindows() && entry.Mode == GitFileMode.Executable)
             options.UnixCreateMode = (UnixFileMode)0x1ff;
         // Resolve the blob and attributes before unlinking the old file.
@@ -115,7 +113,6 @@ internal sealed class WorktreeWriter(Repository repo, WorktreePaths paths, Workt
                 buffer = buffer[n..];
             }
         }
-        public override void WriteByte(byte value) => Equal = Equal && disk.ReadByte() == value;
         public override bool CanRead => false;
         public override bool CanSeek => false;
         public override bool CanWrite => true;

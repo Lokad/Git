@@ -320,33 +320,40 @@ internal readonly record struct TextConversion(bool Automatic, bool Crlf, bool T
     internal void Checkout(Stream input, Stream output, CancellationToken token)
     {
         byte[] buffer = ArrayPool<byte>.Shared.Rent(65536);
+        byte[]? expanded = null;
         try
         {
-            bool addCr = Crlf && (!Automatic || Classify(input, buffer, token) == Content.LfText);
+            if (Crlf && (!Automatic || Classify(input, buffer, token) == Content.LfText))
+                expanded = ArrayPool<byte>.Shared.Rent(buffer.Length * 2);
             bool afterCr = false;
             while (true)
             {
                 token.ThrowIfCancellationRequested();
                 int read = input.Read(buffer);
                 if (read == 0) return;
-                int start = 0;
-                if (addCr)
+                if (expanded == null)
                 {
-                    for (int i = 0; i < read; i++)
-                    {
-                        if (buffer[i] == 10 && !afterCr)
-                        {
-                            output.Write(buffer, start, i - start);
-                            output.WriteByte(13);
-                            start = i;
-                        }
-                        afterCr = buffer[i] == 13;
-                    }
+                    output.Write(buffer, 0, read);
+                    continue;
                 }
-                output.Write(buffer, start, read - start);
+
+                // Both file creation and comparison use unbuffered streams.
+                // Emit a block even when every input byte is a newline.
+                int count = 0;
+                foreach (byte value in buffer.AsSpan(0, read))
+                {
+                    if (value == 10 && !afterCr) expanded[count++] = 13;
+                    expanded[count++] = value;
+                    afterCr = value == 13;
+                }
+                output.Write(expanded, 0, count);
             }
         }
-        finally { ArrayPool<byte>.Shared.Return(buffer); }
+        finally
+        {
+            if (expanded != null) ArrayPool<byte>.Shared.Return(expanded);
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
     }
 
     // Only existing CRLF *text* suppresses normalization on add. A binary

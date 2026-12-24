@@ -10,6 +10,21 @@ public sealed class CheckoutTests : IDisposable
     private string At(string name) => Path.Combine(Target, name);
     public void Dispose() => _root.DeleteFixture();
 
+    [Fact]
+    public void CheckoutExpandsWholeNewlineBlocksAndPreservesSplitCrlf()
+    {
+        var repo = Repository.Init(Target);
+        string prefix = new string('a', 65535) + "\r\n";
+        string input = prefix + new string('\n', 131072);
+        string expected = prefix + new string('\n', 131072).Replace("\n", "\r\n");
+        var tip = Commit(repo, [], (".gitattributes", "f text eol=crlf\n"), ("f", input));
+        repo.HardReset(tip, Ada);
+        Assert.Equal(expected, File.ReadAllText(At("f")));
+        File.WriteAllText(At("f"), expected[..^1] + "x");
+        repo.HardReset(tip, Ada);
+        Assert.Equal(expected, File.ReadAllText(At("f")));
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
