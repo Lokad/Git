@@ -1,7 +1,6 @@
 using System.Buffers;
 using System.Buffers.Binary;
 using System.IO.Compression;
-using System.Runtime.InteropServices;
 using Microsoft.Win32.SafeHandles;
 
 namespace Lokad.Git;
@@ -13,7 +12,7 @@ internal sealed partial class PackStore
     // A miss, a pack switch or an unsupported entry resumes normal lookup.
     private Probe? TryProbe(ObjectId id, CancellationToken token)
     {
-        if (id.Format != format) return null;
+        if (fullVerification || id.Format != format) return null;
         int width = format.ByteLength();
         var header = new byte[PackIndex.NamesStart];
         Span<byte> expected = stackalloc byte[width];
@@ -115,9 +114,8 @@ internal sealed partial class PackStore
             return -1;
         }
 
-        // One pooled read avoids two seeks per commit between the CRC
-        // and offset columns. Include names if they fit in 1 MiB. For
-        // larger indexes, probe each column directly instead.
+        // Read small indexes in one pass. Probe larger ones by column
+        // so the cost of a few reads stays independent of index size.
         private readonly int _nameBytes = count * width <= 1 << 20 ? count * width : 0;
         private byte[]? _columns;
 
@@ -130,27 +128,7 @@ internal sealed partial class PackStore
             return BinaryPrimitives.ReadUInt32BigEndian(bytes);
         }
 
-        // OFS_DELTA stores a distance instead of a name. Verify the
-        // base against the ID at the corresponding offset table slot.
-        // Cap cumulative scans per cursor at 64 MiB. Delta-heavy walks
-        // then switch to the general reader's reverse index.
-        private int _remainingOffsets = (64 << 20) / sizeof(int);
-        private byte[]? _offsets;
-
-        private int BaseOrdinal(int offset)
-        {
-            if (count > _remainingOffsets) return -1;
-            _remainingOffsets -= count;
-            if (_columns is null && _offsets is null)
-            {
-                _offsets = ArrayPool<byte>.Shared.Rent(4 * count);
-                index.ReadExactly(_offsets.AsSpan(0, 4 * count), PackIndex.NamesStart + count * (width + 4));
-            }
-            var offsets = _columns is null ? _offsets.AsSpan(0, 4 * count)
-                : _columns.AsSpan(_nameBytes + 4 * count, 4 * count);
-            return MemoryMarshal.Cast<byte, int>(offsets).IndexOf(
-                BitConverter.IsLittleEndian ? BinaryPrimitives.ReverseEndianness(offset) : offset);
-        }
+        private uint Offset(int ordinal) => ReadNumber(4 * (ordinal + count));
 
         internal GitObject? TryRead(ObjectId id, Cursor cursor, CancellationToken token)
         {
@@ -161,37 +139,35 @@ internal sealed partial class PackStore
                 if (ordinal >= 0)
                 {
                     firstOrdinal = -1;
-                    int size = _nameBytes + 8 * count;
-                    if (size <= 4 << 20)
+                    if (_nameBytes != 0)
                     {
+                        int size = _nameBytes + 8 * count;
                         _columns = ArrayPool<byte>.Shared.Rent(size);
-                        index.ReadExactly(_columns.AsSpan(0, size), PackIndex.NamesStart + count * width - _nameBytes);
+                        index.ReadExactly(_columns.AsSpan(0, size), PackIndex.NamesStart);
                     }
                 }
-                else ordinal = Find(index, header, width, id, _nameBytes == 0 ? null : _columns);
-                return ordinal < 0 ? null : Read(id, ordinal, cursor, token, 0, out _);
+                else ordinal = Find(index, header, width, id, _columns);
+                return ordinal < 0 ? null : Read(id, ordinal, Offset(ordinal), cursor, token, 0, out _);
             }
             catch (EndOfStreamException) { return null; }
         }
 
-        private GitObject? Read(ObjectId id, int ordinal, Cursor cursor, CancellationToken token,
+        private GitObject? Read(ObjectId id, int ordinal, long offset, Cursor cursor, CancellationToken token,
             int pending, out int depth)
         {
             token.ThrowIfCancellationRequested();
             depth = 0;
-            // Bound recursion and reverse searches. The general reader
-            // handles deeper chains iteratively and checks the full depth.
-            if (pending > 32) return null;
-            if (pending != 0 && cursor.FindBase(id, pending, out depth) is { } saved) return saved;
-            int crc = 4 * ordinal;
-            uint offset = ReadNumber(crc + 4 * count);
+            // Cover Git's usual depth of 50. Deeper chains use the
+            // iterative reader and its normal chain limit.
+            if (pending > 64) return null;
+            if (ordinal >= 0 && pending != 0 && cursor.FindBase(id, pending, out depth) is { } saved) return saved;
             long available = pack.Length - width - offset;
             if (offset is < 12 or > int.MaxValue || available < 10) return null;
             // Allow for the size header and either form of delta base.
             pack.SeekCommit(offset, offset + Math.Min(available, 1024 + 10 + width));
             int first = ReadByte(pack);
             int kind = (first >> 4) & 7;
-            if (kind is not (1 or 6 or 7)) return null;
+            if (kind is 0 or 5) return null;
             long length = ReadLength(pack, first);
             if (length > GitObject.BufferedLimit) return null;
             long distance = kind == 6 ? ReadDistance(pack) : 0;
@@ -200,10 +176,13 @@ internal sealed partial class PackStore
             int bytes = (int)(pack.Position - offset);
             if (available <= bytes) return null;
             pack.Position = offset;
-            var entry = pack.Peek((int)Math.Min(available, 1024 + bytes));
+            // The declared size excludes zlib framing and block overhead.
+            // Keep the prefix within the pack reader's window. CRC and
+            // object ID checks decide whether this probe was sufficient.
+            var entry = pack.Peek((int)Math.Min(available, bytes + Math.Max(1024, length + 64)));
             var payload = new byte[(int)length];
-            // The input can contain more entries. Verify the compressed
-            // extent (including the header) before checking the object hash.
+            // A prefix can contain more entries. Check the compressed extent
+            // against the CRC for each named object, including its header.
             if (!SmallInflater.TryDecodePrefix(entry[bytes..], payload, out int used))
             {
                 // A valid DEFLATE block can exceed the small decoder's table
@@ -216,37 +195,44 @@ internal sealed partial class PackStore
                 if (inflater.ReadByte() != -1) return null;
                 used = (int)(pack.Position - offset) - bytes;
             }
-            if (Crc32.Append(0, entry[..(bytes + used)]) != ReadNumber(crc)) return null;
-            if (kind == 1) return GitObject.VerifyBuffer(id, GitObjectKind.Commit, payload);
+            if (ordinal >= 0 && Crc32.Append(0, entry[..(bytes + used)]) != ReadNumber(4 * ordinal))
+                return null;
+            if (kind < 6)
+                return ordinal < 0 ? GitObject.Buffered(default, (GitObjectKind)kind, payload)
+                    : GitObject.VerifyBuffer(id, (GitObjectKind)kind, payload);
 
-            int basisOrdinal;
+            GitObject? basis;
             if (kind == 6)
             {
+                // Follow the encoded offset directly. As in the ordinary pack
+                // reader, an intermediate version need not be rehashed. Never
+                // cache an unnamed base or expose it as the requested object.
                 if (distance <= 0 || distance > offset - 12) return null;
-                basisOrdinal = BaseOrdinal((int)(offset - distance));
-                if (basisOrdinal < 0) return null;
-                if (_nameBytes == 0) index.ReadExactly(name, PackIndex.NamesStart + width * basisOrdinal);
-                else _columns.AsSpan(width * basisOrdinal, width).CopyTo(name);
+                basis = Read(default, -1, offset - distance, cursor, token, pending + 1, out depth);
             }
             else
             {
-                basisOrdinal = Find(index, header, width, new ObjectId(name), _nameBytes == 0 ? null : _columns);
-                if (basisOrdinal < 0) return null;
+                var reference = new ObjectId(name);
+                int slot = Find(index, header, width, reference, _columns);
+                if (slot < 0) return null;
+                basis = Read(reference, slot, Offset(slot), cursor, token, pending + 1, out depth);
             }
-            using var basis = Read(new ObjectId(name), basisOrdinal, cursor, token, pending + 1, out depth);
             if (basis is null) return null;
-            cursor.RememberBase(basis, depth++);
-            using var instructions = new MemoryStream(payload, writable: false);
-            using var delta = new PackDeltaStream(basis.Content, instructions, length, token);
-            return delta.Length <= GitObject.BufferedLimit
-                ? GitObject.ReadVerified(id, GitObjectKind.Commit, delta.Length, delta, token)
-                : null;
+            using (basis)
+            {
+                if (kind == 7) cursor.RememberBase(basis, depth);
+                depth++;
+                using var instructions = new MemoryStream(payload, writable: false);
+                using var delta = new PackDeltaStream(basis.Content, instructions, length, token);
+                if (delta.Length > GitObject.BufferedLimit) return null;
+                return ordinal < 0 ? GitObject.ReadUnverified(default, basis.Kind, delta.Length, delta, token, null)
+                    : GitObject.ReadVerified(id, basis.Kind, delta.Length, delta, token);
+            }
         }
 
         public void Dispose()
         {
             if (_columns is not null) ArrayPool<byte>.Shared.Return(_columns);
-            if (_offsets is not null) ArrayPool<byte>.Shared.Return(_offsets);
             pack.Dispose();
             file.Dispose();
             index.Dispose();

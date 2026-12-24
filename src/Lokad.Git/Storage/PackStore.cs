@@ -289,7 +289,7 @@ internal sealed partial class PackStore(string objectsDirectory, GitObjectFormat
         {
             if (_probe != null)
             {
-                if (_probe.TryRead(id, this, token) is { } commit) return commit;
+                if (_probe.TryRead(id, this, token) is { } obj) return obj;
                 ClosePack();
             }
             if (_active is not null && !_active.Current.Index.MembershipOnly)
@@ -316,7 +316,7 @@ internal sealed partial class PackStore(string objectsDirectory, GitObjectFormat
             {
                 probeIndex = false;
                 _probe = store.TryProbe(id, token);
-                if (_probe?.TryRead(id, this, token) is { } commit) return commit;
+                if (_probe?.TryRead(id, this, token) is { } obj) return obj;
                 ClosePack();
             }
             return Locate(id, token, retainSnapshot) ? Read(_active!.Current.Offset, token) : null;

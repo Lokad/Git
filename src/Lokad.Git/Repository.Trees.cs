@@ -93,18 +93,17 @@ public sealed partial class Repository
     /// <summary>Looks up a path at a commit. Does not follow symlinks or enter submodules.</summary>
     public GitTreeEntry? FindEntry(ObjectId commitId, GitPath path, CancellationToken cancellationToken = default)
     {
+        using var cursor = new PackStore.Cursor(_packs, probeIndex: true);
+        return FindEntry(commitId, path, cursor, cancellationToken);
+    }
+
+    private GitTreeEntry? FindEntry(ObjectId commitId, GitPath path, PackStore.Cursor cursor, CancellationToken cancellationToken)
+    {
         if (path.Bytes.IsEmpty) throw new ArgumentException("Expected a Git path.", nameof(path));
-        cancellationToken.ThrowIfCancellationRequested();
-        // A hit on both caches needs no pack cursor. Keep one cursor for
-        // the commit and all its subtrees on a cold lookup.
-        var commit = _commits.Find(commitId);
-        using var load = commit is null ? new PackStore.Cursor(_packs) : null;
-        var root = (commit ?? LoadCommit(commitId, cancellationToken, load)).TreeId;
+        var root = ReadCommit(commitId, cancellationToken, cursor).TreeId;
         if (_paths.Find(new PathKey(root, path)) is { } cached)
             return new GitTreeEntry(path, cached.Mode, cached.Id);
 
-        using var lookup = load is null ? new PackStore.Cursor(_packs) : null;
-        var cursor = load ?? lookup!;
         var tree = root;
         foreach (var range in path.Bytes.Split((byte)'/'))
         {
@@ -127,7 +126,10 @@ public sealed partial class Repository
     }
 
     /// <summary>Returns a verified, seekable snapshot of a blob. The caller must dispose the stream.</summary>
-    public Stream OpenBlob(ObjectId id, CancellationToken cancellationToken = default)
+    public Stream OpenBlob(ObjectId id, CancellationToken cancellationToken = default) =>
+        OpenBlob(id, null, cancellationToken);
+
+    private Stream OpenBlob(ObjectId id, PackStore.Cursor? cursor, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (_blobs.Find(id) is { } cached)
@@ -138,8 +140,8 @@ public sealed partial class Repository
             return copy;
         }
 
-        using var cursor = new PackStore.Cursor(_packs);
-        var obj = ReadBlob(id, cancellationToken, cursor);
+        using var load = cursor == null ? OpenCursor() : null;
+        var obj = ReadBlob(id, cancellationToken, cursor ?? load!);
         // Bound each copy below the large object heap threshold. Never share
         // cached bytes with a caller, even through a stream's backing buffer.
         if (obj.Length <= 64 * 1024 && obj.Content is MemoryStream memory)
@@ -163,9 +165,11 @@ public sealed partial class Repository
     /// <summary>Opens a file or raw symbolic link target by commit. The caller must dispose the stream.</summary>
     public Stream OpenFile(ObjectId commitId, GitPath path, CancellationToken cancellationToken = default)
     {
-        var entry = FindEntry(commitId, path, cancellationToken) ?? throw new FileNotFoundException("No such Git path.");
+        // Keep one view of the pack for the commit, directories and file.
+        using var cursor = new PackStore.Cursor(_packs, probeIndex: true);
+        var entry = FindEntry(commitId, path, cursor, cancellationToken) ?? throw new FileNotFoundException("No such Git path.");
         if (entry.Kind != GitObjectKind.Blob) throw new InvalidOperationException("Expected a file or symbolic link.");
-        return OpenBlob(entry.Id, cancellationToken);
+        return OpenBlob(entry.Id, cursor, cancellationToken);
     }
 
     /// <summary>Decodes a whole file using the specified encoding (UTF-8 by default). For large files use OpenFile.</summary>

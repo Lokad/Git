@@ -98,7 +98,7 @@ public sealed class RangeIndexTests
         string pack = PackFixture.Write(Packs(fixture), sha256, rows);
         var cache = new PackIndexCache(1 << 20);
         var id = ObjectId.Parse(entry.Id);
-        var store = new PackStore(Path.Combine(fixture.DirectoryPath, "objects"), id.Format, cache);
+        var store = new PackStore(Path.Combine(fixture.DirectoryPath, "objects"), id.Format, cache, fullVerification: false);
         using var cursor = new PackStore.Cursor(store, probeIndex: true);
         using var obj = cursor.TryRead(id, default);
         Assert.NotNull(obj);
@@ -126,8 +126,9 @@ public sealed class RangeIndexTests
 
     [Theory]
     [InlineData(320, false)]
-    [InlineData(1400, true)]
-    public void StoredBlocksUseTheProbeOnlyWithinItsInputLimit(int length, bool fallback)
+    [InlineData(2927, false)]
+    [InlineData(8193, true)]
+    public void StoredBlocksUseTheProbeUpToTheBufferedObjectLimit(int length, bool fallback)
     {
         using var fixture = new ReaderFixture(false, false, empty: true);
         var data = new byte[length];
@@ -139,7 +140,7 @@ public sealed class RangeIndexTests
             else PackFixture.WriteEntry(file, 3, next.Data);
         });
         var cache = new PackIndexCache(1 << 20);
-        var store = new PackStore(Path.Combine(fixture.DirectoryPath, "objects"), id.Format, cache);
+        var store = new PackStore(Path.Combine(fixture.DirectoryPath, "objects"), id.Format, cache, fullVerification: false);
         using var cursor = new PackStore.Cursor(store, probeIndex: true);
         using var commit = cursor.TryRead(id, default);
         Assert.NotNull(commit);
@@ -169,9 +170,9 @@ public sealed class RangeIndexTests
     [InlineData(true, 2, false)]
     [InlineData(false, 2, true)]
     [InlineData(true, 2, true)]
-    [InlineData(false, 32, false)]
-    [InlineData(true, 33, false)]
-    public void DeltasVerifyEveryBaseAndFallBackAtTheDepthLimit(bool sha256, int depth, bool corrupt)
+    [InlineData(false, 64, false)]
+    [InlineData(true, 65, false)]
+    public void DeltasVerifyNamedBasesAndFallBackAtTheDepthLimit(bool sha256, int depth, bool corrupt)
     {
         using var fixture = new ReaderFixture(sha256, false, empty: true);
         var rows = Enumerable.Range(0, depth + 1).Select(i =>
@@ -197,7 +198,7 @@ public sealed class RangeIndexTests
         });
         var id = ObjectId.Parse(rows[^1].Id);
         var cache = new PackIndexCache(1 << 20);
-        var store = new PackStore(Path.Combine(fixture.DirectoryPath, "objects"), id.Format, cache);
+        var store = new PackStore(Path.Combine(fixture.DirectoryPath, "objects"), id.Format, cache, fullVerification: false);
         using var cursor = new PackStore.Cursor(store, probeIndex: true);
         if (corrupt)
         {
@@ -210,7 +211,40 @@ public sealed class RangeIndexTests
             Assert.NotNull(obj);
             Assert.Equal(rows[^1].Data, ((MemoryStream)obj.Content).ToArray());
         }
-        Assert.Equal(depth > 32, cache.Find(Path.ChangeExtension(pack, ".idx")) != null);
+        Assert.Equal(depth > 64, cache.Find(Path.ChangeExtension(pack, ".idx")) != null);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void OpenFileChecksTheResultAndStrictReadsAlsoVerifyOffsetBases(bool sha256)
+    {
+        using var fixture = new ReaderFixture(sha256, false, empty: true);
+        var basis = PackFixture.Blob("old!"u8.ToArray(), sha256);
+        var result = PackFixture.Blob("old?"u8.ToArray(), sha256);
+        var tree = fixture.Tree(("100644 file", result.Id));
+        var tip = ObjectId.Parse(fixture.Commit(tree, null, 1700000000, "test\n"));
+        long start = 0;
+        PackFixture.Write(Packs(fixture), sha256, [basis, result], (stream, i) =>
+        {
+            if (i == 0)
+            {
+                start = stream.Position;
+                // The delta overwrites the only damaged byte.
+                PackFixture.WriteEntry(stream, 3, "old."u8.ToArray());
+            }
+            else PackFixture.WriteEntry(stream, 6, [4, 4, 0x90, 3, 1, (byte)'?'],
+                [checked((byte)(stream.Position - start))]);
+        });
+
+        var repo = Repository.Open(fixture.DirectoryPath);
+        using var file = repo.OpenFile(tip, new GitPath("file"));
+        var bytes = new byte[result.Data.Length];
+        file.ReadExactly(bytes);
+        Assert.Equal(result.Data, bytes);
+        var strict = Repository.Open(fixture.DirectoryPath, new() { FullVerification = true });
+        Assert.Throws<InvalidDataException>(() => strict.OpenFile(tip, new GitPath("file")));
+        Assert.Throws<InvalidDataException>(() => repo.OpenBlob(ObjectId.Parse(basis.Id)));
     }
 
     [Theory]
@@ -221,7 +255,7 @@ public sealed class RangeIndexTests
         using var fixture = new ReaderFixture(sha256, true);
         var left = ObjectId.Parse(fixture.TaggedCommitId);
         var right = ObjectId.Parse(fixture.TipId);
-        var store = new PackStore(Path.Combine(fixture.DirectoryPath, "objects"), left.Format);
+        var store = new PackStore(Path.Combine(fixture.DirectoryPath, "objects"), left.Format, fullVerification: false);
         using var cursor = new PackStore.Cursor(store, probeIndex: true);
         using var first = cursor.TryRead(left, default);
         Assert.NotNull(first);
