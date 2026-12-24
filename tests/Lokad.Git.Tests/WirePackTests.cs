@@ -38,6 +38,26 @@ public sealed class WirePackTests
     }
 
     [Fact]
+    public void RejectsADamagedMemberInsideAChecksummedPackFile()
+    {
+        using var remote = new ReaderFixture(false, false, empty: true);
+        using var local = new ReaderFixture(false, false, empty: true);
+        string file = PackFixture.Write(Path.Combine(remote.DirectoryPath, "objects/pack"), false,
+            [PackFixture.Blob("first"u8.ToArray()), PackFixture.Blob("second"u8.ToArray())]);
+        var bytes = File.ReadAllBytes(file);
+        bytes[^21] ^= 1; // Last zlib trailer, immediately before the pack checksum.
+        SHA1.HashData(bytes.AsSpan(..^20), bytes.AsSpan(^20));
+        File.WriteAllBytes(file, bytes);
+
+        var repo = Repository.Open(local.DirectoryPath);
+        using var input = File.OpenRead(file);
+        using var pack = new IncomingPack(repo);
+        using var wire = new WirePack(repo, pack, default);
+        Assert.Throws<InvalidDataException>(() => wire.Ingest(input));
+        Assert.Equal(0, pack.Count);
+    }
+
+    [Fact]
     public void AppendingADeltaCanSpillItsOpenBase()
     {
         using var remote = new ReaderFixture(false, false, empty: true);

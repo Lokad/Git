@@ -104,6 +104,10 @@ internal sealed class WirePack(Repository repo, IncomingPack output, Cancellatio
         byte[] checksum = _hash.GetHashAndReset();
         if (!digest.SequenceEqual(checksum)) throw new InvalidDataException("Wire pack checksum mismatch.");
 
+        // The pack is seekable. Share lookahead across adjacent members
+        // without changing the source used for the final import.
+        using var pack = input is FileStream file ? new PackReader(file.SafeFileHandle, input.Length) : null;
+        input = pack ?? input;
         input.Position = 0;
         Span<byte> header = stackalloc byte[12];
         input.ReadExactly(header);
@@ -179,6 +183,16 @@ internal sealed class WirePack(Repository repo, IncomingPack output, Cancellatio
     private (ObjectId, Payload) Inflate(Stream input, long end, long length, GitObjectKind kind, byte[] buffer,
         Payload? basis)
     {
+        if (input is PackReader pack && length <= GitObject.BufferedLimit &&
+            end - input.Position >= 8 && SmallInflater.TryDecodePrefix(
+                pack.Peek((int)Math.Min(end - input.Position, 1024)), buffer.AsSpan(0, (int)length), out int used))
+        {
+            input.Position += used;
+            using var decoded = new MemoryStream(buffer, 0, (int)length, writable: false);
+            if (!basis.HasValue) return Append(decoded, length, kind, 0);
+            Charge(length);
+            return Apply(basis.Value, decoded);
+        }
 #if NET10_0
         long start = input.Position;
         using var member = new ZlibMemberInput(input, end);
