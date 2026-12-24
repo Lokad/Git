@@ -30,6 +30,10 @@ internal sealed class ZlibMemberInput(Stream input, long end, int limit = 8192) 
 {
     internal long LastRead { get; private set; }
 
+    public override bool CanSeek => input.CanSeek;
+    public override long Length => end;
+    public override long Position { get => input.Position; set => input.Position = value; }
+
     public override int Read(Span<byte> buffer)
     {
         if (buffer.IsEmpty) return 0;

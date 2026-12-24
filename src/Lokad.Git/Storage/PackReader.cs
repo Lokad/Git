@@ -37,9 +37,9 @@ internal sealed class PackReader : ReadOnlyStream
         _buffer = ArrayPool<byte>.Shared.Rent(DefaultWindow);
     }
 
-    internal ReadOnlySpan<byte> Peek(int count)
+    internal ReadOnlySpan<byte> Peek(int count, bool grow = false)
     {
-        if (count > _buffer.Length) return default;
+        if (count > _buffer.Length && !grow) return default;
         if (Position < _start || Position - _start > _count - count)
             Fill(count);
         return _buffer.AsSpan((int)(Position - _start), count);

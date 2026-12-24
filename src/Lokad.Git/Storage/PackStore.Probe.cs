@@ -169,27 +169,31 @@ internal sealed partial class PackStore
             int kind = (first >> 4) & 7;
             if (kind is 0 or 5) return null;
             long length = ReadLength(pack, first);
-            if (length > GitObject.BufferedLimit) return null;
+            // A full entry needs just its final snapshot. Bound the programs
+            // held across recursive calls separately from the decoded object.
+            if (length > (kind < 6 ? Scratch.MemoryLimit : GitObject.BufferedLimit)) return null;
             long distance = kind == 6 ? ReadDistance(pack) : 0;
             Span<byte> name = stackalloc byte[width];
             if (kind == 7) pack.ReadExactly(name);
             int bytes = (int)(pack.Position - offset);
             if (available <= bytes) return null;
             pack.Position = offset;
-            // The declared size excludes zlib framing and block overhead.
-            // Keep the prefix within the pack reader's window. CRC and
-            // object ID checks decide whether this probe was sufficient.
-            var entry = pack.Peek((int)Math.Min(available, bytes + Math.Max(1024, length + 64)));
+            // Allow for framing and block overhead. Only the consumed
+            // prefix belongs to this entry. Longer members fall back.
+            int prefix = (int)Math.Min(available, bytes + Math.Max(1024, length + length / 1000 + 64));
+            var entry = pack.Peek(prefix, grow: true);
             var payload = new byte[(int)length];
             // A prefix can contain more entries. Check the compressed extent
             // against the CRC for each named object, including its header.
             if (!SmallInflater.TryDecodePrefix(entry[bytes..], payload, out int used))
             {
-                // A valid DEFLATE block can exceed the small decoder's table
-                // widths. Stay inside the buffered prefix and avoid read-ahead
-                // into the next entry. A longer member resumes normal lookup.
                 pack.Position = offset + bytes;
+#if NET10_0
                 using var input = new ZlibMemberInput(pack, offset + entry.Length, limit: 1);
+#else
+                // ZLibStream rewinds unused bytes on seekable inputs from .NET 11.
+                using var input = new ZlibMemberInput(pack, offset + entry.Length);
+#endif
                 using var inflater = new ZLibStream(input, CompressionMode.Decompress);
                 inflater.ReadExactly(payload);
                 if (inflater.ReadByte() != -1) return null;
@@ -224,7 +228,7 @@ internal sealed partial class PackStore
                 depth++;
                 using var instructions = new MemoryStream(payload, writable: false);
                 using var delta = new PackDeltaStream(basis.Content, instructions, length, token);
-                if (delta.Length > GitObject.BufferedLimit) return null;
+                if (delta.Length > Scratch.MemoryLimit) return null;
                 return ordinal < 0 ? GitObject.ReadUnverified(default, basis.Kind, delta.Length, delta, token, null)
                     : GitObject.ReadVerified(id, basis.Kind, delta.Length, delta, token);
             }

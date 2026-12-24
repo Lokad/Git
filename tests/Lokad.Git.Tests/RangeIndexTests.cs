@@ -127,8 +127,10 @@ public sealed class RangeIndexTests
     [Theory]
     [InlineData(320, false)]
     [InlineData(2927, false)]
-    [InlineData(8193, true)]
-    public void StoredBlocksUseTheProbeUpToTheBufferedObjectLimit(int length, bool fallback)
+    [InlineData(8193, false)]
+    [InlineData(32768, false)]
+    [InlineData(Scratch.MemoryLimit + 1, true)]
+    public void StoredBlocksUseTheProbeUpToTheSnapshotLimit(int length, bool fallback)
     {
         using var fixture = new ReaderFixture(false, false, empty: true);
         var data = new byte[length];
@@ -144,7 +146,10 @@ public sealed class RangeIndexTests
         using var cursor = new PackStore.Cursor(store, probeIndex: true);
         using var commit = cursor.TryRead(id, default);
         Assert.NotNull(commit);
-        Assert.Equal(data, ((MemoryStream)commit.Content).ToArray());
+        Assert.True(commit.Content.CanSeek);
+        var actual = new byte[length];
+        commit.Content.ReadExactly(actual);
+        Assert.Equal(data, actual);
         Assert.Equal(fallback, cache.Find(Path.ChangeExtension(pack, ".idx")) != null);
     }
 
