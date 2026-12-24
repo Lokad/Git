@@ -45,6 +45,8 @@ internal sealed class WorktreeWriter(Repository repo, WorktreePaths paths, Workt
         }
         var conversion = entry.Mode == GitFileMode.SymbolicLink ? default : attributes.For(name, token);
         var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write };
+        // Checkout already batches writes except when inserting CR bytes.
+        if (!conversion.Crlf) options.BufferSize = 1;
         if (!OperatingSystem.IsWindows() && entry.Mode == GitFileMode.Executable)
             options.UnixCreateMode = (UnixFileMode)0x1ff;
         using var output = new FileStream(destination, options);
