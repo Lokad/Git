@@ -40,6 +40,11 @@ public sealed partial class Repository
         var original = Files(basis);
         var left = Files(ours);
         var right = Files(theirs);
+        // Replay and virtual merges may have a different attribute tree from HEAD.
+        var layout = new WorktreePaths(this);
+        var rules = left.Values.Where(e => WorktreeAttributes.IsAttributes(e.Path))
+            .ToDictionary(e => WorktreePaths.Name(e.Path), layout.Comparer);
+        var attributes = new WorktreeAttributes(this, layout, rules, token, preferWorking: RequireHead(token).Id == ours);
         var options = new GitCompareOptions { Renames = GitRenameDetection.Similarity };
         Dictionary<GitPath, GitPath> Renames(ObjectId? id) =>
             basis == null || id == null ? [] : Compare(basis, id.Value, options, token)
@@ -69,13 +74,13 @@ public sealed partial class Repository
             r = At(r, destination);
             if (destination != path && (l == null || r == null))
                 Add(destination, new(old, l, r, l ?? r, GitConflictKind.Rename));
-            else Add(destination, MergeFile(old, l, r, token));
+            else Add(destination, MergeFile(old, l, r, attributes, token));
         }
         foreach (var (path, file) in left)
         {
             token.ThrowIfCancellationRequested();
             GitTreeEntry? r = right.Remove(path, out var added) ? added : null;
-            Add(path, MergeFile(null, file, r, token));
+            Add(path, MergeFile(null, file, r, attributes, token));
         }
         foreach (var (path, file) in right)
         {
@@ -140,7 +145,8 @@ public sealed partial class Repository
         }
     }
 
-    private MergePath MergeFile(GitTreeEntry? basis, GitTreeEntry? ours, GitTreeEntry? theirs, CancellationToken token)
+    private MergePath MergeFile(GitTreeEntry? basis, GitTreeEntry? ours, GitTreeEntry? theirs,
+        WorktreeAttributes attributes, CancellationToken token)
     {
         MergePath Clean(GitTreeEntry? result) => new(basis, ours, theirs, result, null);
         MergePath Conflict(GitConflictKind kind) => new(basis, ours, theirs, ours ?? theirs, kind);
@@ -154,10 +160,12 @@ public sealed partial class Repository
         var mode = a.Mode == basis?.Mode ? b.Mode : a.Mode;
         if (a.Id == b.Id || b.Id == basis?.Id) return Clean(a with { Mode = mode });
         if (a.Id == basis?.Id) return Clean(b with { Mode = mode });
+        var driver = attributes.MergeFor(WorktreePaths.Name(a.Path), token);
+        if (driver == MergeDriver.Binary) return Conflict(GitConflictKind.Binary);
         byte[] original = ContentBytes(basis, token), left = ContentBytes(a, token), right = ContentBytes(b, token);
         if (TextLines.Binary(original) || TextLines.Binary(left) || TextLines.Binary(right))
             return Conflict(GitConflictKind.Binary);
-        var merged = TextMerge.Combine(original, left, right, token);
+        var merged = TextMerge.Combine(original, left, right, token, union: driver == MergeDriver.Union);
         var id = WriteObject(GitObjectKind.Blob, merged.Bytes, cancellationToken: token);
         return new(basis, a, b, new(a.Path, mode, id), merged.Conflict ? GitConflictKind.Content : null);
     }

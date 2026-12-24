@@ -13,6 +13,93 @@ public sealed class IntegrationTests : IDisposable
     public void Dispose() => _root.DeleteFixture();
 
     [Theory]
+    [InlineData("-merge")]
+    [InlineData("binary")]
+    [InlineData("merge=binary")]
+    public void BinaryAttributesStopIntegrationEvenForDisjointTextEdits(string policy)
+    {
+        var repo = Repository.Init(Root);
+        ObjectId Version(ObjectId[] parents, string text) => Commit(repo, parents,
+            (".gitattributes", "* merge\n"), ("dir/.gitattributes", $"f {policy}\n"), ("dir/f", text));
+        var root = Version([], "a\nb\nc\n");
+        var left = Version([root], "A\nb\nc\n");
+        var right = Version([root], "a\nb\nC\n");
+        repo.HardReset(left, Actor);
+        Check(repo.Merge(right, Actor), left);
+        Check(repo.CherryPick(right, Actor), left);
+        Check(repo.Rebase(right, Actor), left);
+        var both = Version([right], "A\nb\nC\n");
+        repo.HardReset(both, Actor);
+        Check(repo.Revert(right, Actor), both);
+        repo.Revert(right, Actor);
+        Put("dir/f", "resolved\n");
+        repo.Stage(new("dir/f"));
+        Assert.Equal(GitIntegrationStatus.Committed, repo.ContinueIntegration(Actor).Status);
+        Assert.Equal("resolved\n", File.ReadAllText(At("dir/f")));
+
+        void Check(GitIntegrationResult result, ObjectId head)
+        {
+            Assert.Equal(GitConflictKind.Binary, Assert.Single(result.Conflicts).Kind);
+            Assert.Equal(head, repo.Resolve("HEAD"));
+            Assert.Equal([GitIndexStage.Base, GitIndexStage.Ours, GitIndexStage.Theirs],
+                repo.ReadIndex().Where(e => e.Path.ToString() == "dir/f").Select(e => e.Stage));
+            repo.AbortIntegration();
+            Assert.Empty(repo.CompareUnstaged());
+        }
+    }
+
+    [Fact]
+    public void CustomDriversStopOnlyContentMergesAndInfoAttributesTakePrecedence()
+    {
+        var repo = Repository.Init(Root);
+        repo.SetConfigValues("merge", "custom", "driver", ["false"]);
+        ObjectId Version(ObjectId[] parents, string f, string g) => Commit(repo, parents,
+            (".gitattributes", "* merge=custom\n"), ("f", f), ("g", g));
+        var root = Version([], "base", "old");
+        var left = Version([root], "ours", "old");
+        var right = Version([root], "theirs", "new");
+        repo.HardReset(left, Actor);
+        Assert.Throws<NotSupportedException>(() => repo.Merge(right, Actor));
+        Assert.Equal(left, repo.Resolve("HEAD"));
+        Assert.Empty(repo.CompareStaged());
+        Assert.Empty(repo.CompareUnstaged());
+        Directory.CreateDirectory(At(".git/info"));
+        repo.SetConfigValues("merge", null, "default", ["binary"]);
+        Put(".git/info/attributes", "f !merge\n");
+        Assert.Equal(GitConflictKind.Binary, Assert.Single(repo.Merge(right, Actor).Conflicts).Kind);
+        repo.AbortIntegration();
+        Put(".git/info/attributes", "f merge=union\n");
+        Assert.Equal(GitIntegrationStatus.Committed, repo.Merge(right, Actor).Status);
+        Assert.Equal("ours\ntheirs", File.ReadAllText(At("f")));
+        Assert.Equal("new", File.ReadAllText(At("g")));
+    }
+
+    [GitTheory]
+    [InlineData(GitObjectFormat.Sha1)]
+    [InlineData(GitObjectFormat.Sha256)]
+    public async Task MergeDriversAgreeWithGitOnWorkingBytesAndStages(GitObjectFormat format)
+    {
+        var repo = Repository.Init(Root, new() { Format = format });
+        ObjectId Version(ObjectId[] parents, string f, string g) => Commit(repo, parents,
+            (".gitattributes", "f -merge\ng merge=union\n"), ("f", f), ("g", g));
+        var root = Version([], "a\nb\nc\n", "base");
+        var left = Version([root], "A\nb\nc\n", "ours");
+        var right = Version([root], "a\nb\nC\n", "theirs");
+        repo.HardReset(left, Actor);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => GitCli.RunAsync(Root, "-c", "user.name=Tester",
+            "-c", "user.email=t@example.org", "merge", "--no-commit", right.ToString()));
+        var stages = await GitCli.RunAsync(Root, "ls-files", "-u");
+        Assert.NotEmpty(stages);
+        var f = File.ReadAllBytes(At("f"));
+        var g = File.ReadAllBytes(At("g"));
+        await GitCli.RunAsync(Root, "merge", "--abort");
+        Assert.Equal(GitConflictKind.Binary, Assert.Single(repo.Merge(right, Actor).Conflicts).Kind);
+        Assert.Equal(stages, await GitCli.RunAsync(Root, "ls-files", "-u"));
+        Assert.Equal(f, File.ReadAllBytes(At("f")));
+        Assert.Equal(g, File.ReadAllBytes(At("g")));
+    }
+
+    [Theory]
     [InlineData(GitObjectFormat.Sha1)]
     [InlineData(GitObjectFormat.Sha256)]
     public void FastForwardForcedAndDivergentMergesKeepParentOrder(GitObjectFormat format)

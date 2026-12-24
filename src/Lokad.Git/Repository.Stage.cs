@@ -40,8 +40,7 @@ public sealed partial class Repository
         {
             // The writer matches path, mode and object ID. An attribute edit
             // can also change the on-disk representation of identical entries.
-            static bool Attributes(GitIndexEntry e) =>
-                System.Text.Ascii.EqualsIgnoreCase(e.Path.FileName.Bytes, ".gitattributes"u8);
+            static bool Attributes(GitIndexEntry e) => WorktreeAttributes.IsAttributes(e.Path);
             bool invalidate = stats is { Count: > 0 } &&
                 !entries.Where(Attributes).SequenceEqual(next.Where(Attributes));
             WorktreeIndex.Write(output, format, next, token, version, invalidate ? null : stats);

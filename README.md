@@ -380,6 +380,11 @@ to the upstream tip and the status is `RebasedWithoutCommits`.
 `PullAsync(actor, mode)` fetches the configured upstream and
 applies `FastForwardOnly`, `Merge` or `Rebase`.
 
+Content merges honor the built-in `text`, `binary` and `union` drivers.
+`-merge` and the `binary` attribute leave competing edits for resolution.
+Custom drivers are never executed. Selecting one for a content merge
+raises `NotSupportedException` before updating the index or HEAD.
+
 On conflict, the original branch stays at its old tip. Inspect the result’s
 `Conflicts` and `ReadIndex()`, resolve the files, stage them and call
 `ContinueIntegration(actor)`. To discard tracked resolutions and restore

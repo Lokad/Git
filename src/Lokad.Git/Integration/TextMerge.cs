@@ -6,7 +6,7 @@ internal static class TextMerge
     // boundary. Compare the rendered sides of each cluster so identical
     // changes are applied once even when their edit scripts differ.
     internal static (byte[] Bytes, bool Conflict) Combine(byte[] original, byte[] ours, byte[] theirs,
-        CancellationToken token)
+        CancellationToken token, bool union = false)
     {
         var basis = new TextLines(original, token);
         var left = new TextLines(ours, token);
@@ -35,6 +35,15 @@ internal static class TextMerge
                 var oursChunk = Side(left, a, leftStart, i, start, end);
                 var theirsChunk = Side(right, b, rightStart, j, start, end);
                 if (oursChunk.SequenceEqual(theirsChunk)) Append(oursChunk);
+                else if (union)
+                {
+                    if (theirsChunk.IsEmpty) Append(oursChunk);
+                    else
+                    {
+                        Section(oursChunk);
+                        Append(theirsChunk);
+                    }
+                }
                 else
                 {
                     conflict = true;

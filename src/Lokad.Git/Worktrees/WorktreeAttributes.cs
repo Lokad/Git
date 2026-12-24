@@ -2,7 +2,9 @@ using System.Buffers;
 
 namespace Lokad.Git;
 
-// Resolve built-in text conversion from the target index, in directory
+internal enum MergeDriver { Text, Binary, Union }
+
+// Resolve built-in attributes from the working tree or index, in directory
 // order. Never invoke filters or interpreters named by repository data.
 internal sealed class WorktreeAttributes
 {
@@ -152,9 +154,33 @@ internal sealed class WorktreeAttributes
         return rules;
     }
 
-    internal TextConversion For(string name, CancellationToken token)
+    internal static bool IsAttributes(GitPath path) =>
+        System.Text.Ascii.EqualsIgnoreCase(path.FileName.Bytes, ".gitattributes"u8);
+
+    internal MergeDriver MergeFor(string name, CancellationToken token)
     {
-        string? text = null, eol = null;
+        Resolve(name, token, out var attr);
+        if (attr == "merge") return MergeDriver.Text;
+        if (attr == "-merge") return MergeDriver.Binary;
+        string? driver = attr == null ? _repo.Configuration.LastOrDefault(e =>
+            e.Section == "merge" && e.Subsection == null && e.Name == "default")?.Value : attr["merge=".Length..];
+        if (driver == null) return MergeDriver.Text;
+        if (_repo.Configuration.Any(e => e.Section == "merge" && e.Subsection == driver && e.Name == "driver"))
+            throw new NotSupportedException("External merge drivers are unsupported.");
+        return driver switch
+        {
+            "text" => MergeDriver.Text,
+            "binary" => MergeDriver.Binary,
+            "union" => MergeDriver.Union,
+            _ => throw new NotSupportedException($"Unsupported merge driver '{driver}'.")
+        };
+    }
+
+    internal TextConversion For(string name, CancellationToken token) => Resolve(name, token, out _);
+
+    private TextConversion Resolve(string name, CancellationToken token, out string? merge)
+    {
+        string? text = null, eol = null, driver = null;
         bool filter = false, encoding = false, ident = false;
         for (int start = 0; start < name.Length;)
         {
@@ -164,6 +190,7 @@ internal sealed class WorktreeAttributes
             start = slash + 1;
         }
         Apply(_info, name);
+        merge = driver;
         if (filter || encoding || ident)
             throw new NotSupportedException("Checkout would require a filter, working-tree encoding or ident expansion.");
         if (text == "off" || text == null && eol == null && !_auto) return default;
@@ -193,7 +220,16 @@ internal sealed class WorktreeAttributes
                             };
                             if (attr == "crlf=input") eol = "lf";
                             break;
-                        case "binary" when set: text = "off"; break;
+                        case "binary" when attr == "binary": text = "off"; driver = "-merge"; break;
+                        case "merge":
+                            driver = attr switch
+                            {
+                                "!merge" => null,
+                                "merge" or "-merge" => attr,
+                                _ when attr.StartsWith("merge=", StringComparison.Ordinal) => attr,
+                                _ => throw new NotSupportedException("Unsupported merge attribute.")
+                            };
+                            break;
                         case "eol":
                             eol = attr switch
                             {
