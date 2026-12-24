@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Text;
 
 namespace Lokad.Git;
@@ -54,25 +55,16 @@ internal sealed class WorktreePaths
         Kind(directory + "/HEAD") == DiskKind.File && Kind(directory + "/objects") == DiskKind.Directory &&
         Kind(directory + "/refs") == DiskKind.Directory && readIndex?.ContainsKey(directory + "/HEAD") != true;
 
-    internal IEnumerable<KeyValuePair<string, GitTreeEntry>> Unmatched(Dictionary<string, GitTreeEntry> files,
-        Dictionary<GitTreeEntry, IndexStat>? stats, bool reading, CancellationToken token)
-    {
-        if (stats == null || stats.Count == 0) return files;
-        string? parent = null;
-        return files.Where(file =>
-        {
-            token.ThrowIfCancellationRequested();
-            return !stats.TryGetValue(file.Value, out var cached) || cached.Size == 0 ||
-                !MatchesIndex(file.Key, file.Value, cached, ref parent, reading ? files : null);
-        });
-    }
-
-    // .NET has no portable equivalent of Git's ctime check. A matching stat
-    // permits a direct blob comparison, never a content-blind cache hit.
-    internal bool MatchesIndex(string name, GitTreeEntry entry, IndexStat cached, ref string? checkedParent,
+    // Only the bytes can establish a match. Without a usable stat, check
+    // conversion rules first and leave ambiguous cases to the normal reader.
+    internal bool MatchesIndex(string name, GitTreeEntry entry, Dictionary<GitTreeEntry, IndexStat>? stats,
+        WorktreeAttributes attributes, ref string? checkedParent, CancellationToken token,
         Dictionary<string, GitTreeEntry>? readIndex = null)
     {
-        if (cached.Size > GitObject.BufferedLimit) return false;
+        if (entry.Mode is not (GitFileMode.Regular or GitFileMode.Executable)) return false;
+        var cached = stats?.GetValueOrDefault(entry) ?? default;
+        // A reset also fills in missing index metadata.
+        if (readIndex == null && stats != null && cached.Size == 0) return false;
         int slash = name.LastIndexOf('/');
         if (slash >= 0 && !name.AsSpan(0, slash).SequenceEqual(checkedParent))
         {
@@ -81,17 +73,29 @@ internal sealed class WorktreePaths
         }
         var file = new FileInfo(Full(name));
         if (!file.Exists || (file.Attributes & FileAttributes.ReparsePoint) != 0 ||
-            file.Length != cached.Size || file.LastWriteTimeUtc != cached.Modified ||
+            file.Length > Scratch.MemoryLimit || cached.Size != 0 &&
+                (file.Length != cached.Size || file.LastWriteTimeUtc != cached.Modified) ||
             FileMode && !OperatingSystem.IsWindows() &&
                 file.UnixFileMode.HasFlag(UnixFileMode.UserExecute) != (entry.Mode == GitFileMode.Executable))
             return false;
 
-        // A short read, an edit or a newline conversion takes the ordinary
-        // path, which applies attributes and handles changes of file type.
+        var conversion = cached.Size is > 0 and <= GitObject.BufferedLimit ? default : attributes.For(name, token);
+        if (conversion.Crlf) return false;
+        int length = (int)file.Length;
         using var handle = File.OpenHandle(file.FullName, System.IO.FileMode.Open, FileAccess.Read, FileShare.Read);
-        Span<byte> data = stackalloc byte[(int)cached.Size + 1];
-        return RandomAccess.Read(handle, data, 0) == cached.Size &&
-            GitObject.HashPayload(entry.Id.Format, GitObjectKind.Blob, data[..^1]) == entry.Id;
+        byte[]? rented = null;
+        Span<byte> data = length <= GitObject.BufferedLimit ? stackalloc byte[length + 1] :
+            (rented = ArrayPool<byte>.Shared.Rent(length + 1)).AsSpan(0, length + 1);
+        try
+        {
+            return RandomAccess.Read(handle, data, 0) == length &&
+                (readIndex == null || !conversion.Text || data[..length].IndexOf("\r\n"u8) < 0) &&
+                GitObject.HashPayload(entry.Id.Format, GitObjectKind.Blob, data[..length]) == entry.Id;
+        }
+        finally
+        {
+            if (rented != null) ArrayPool<byte>.Shared.Return(rented);
+        }
     }
 
     // A symlink or file replacing a directory hides the old indexed

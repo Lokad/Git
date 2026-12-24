@@ -12,9 +12,12 @@ internal sealed class WorktreeReader(Repository repo, WorktreePaths paths,
     internal IEnumerable<GitChange> Changes(HashSet<GitPath>? conflicts = null,
         Func<Stream, byte[]>? inspect = null)
     {
-        foreach (var (name, entry) in paths.Unmatched(index, stats, reading: true, token))
+        string? checkedParent = null;
+        foreach (var (name, entry) in index)
         {
-            if (conflicts?.Contains(entry.Path) == true) continue;
+            token.ThrowIfCancellationRequested();
+            if (conflicts?.Contains(entry.Path) == true ||
+                paths.MatchesIndex(name, entry, stats, _attributes, ref checkedParent, token, index)) continue;
             var disk = Read(name, entry, false, inspect);
             if (disk != entry) yield return new GitChange(entry, disk);
         }

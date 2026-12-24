@@ -134,22 +134,20 @@ internal sealed class WorktreeChanges(Repository repo, WorktreePaths paths, Canc
                 attributes.InvalidateStats(oldAttributes ?? new WorktreeAttributes(repo, paths, staged, token),
                     edits, stats, hard, token);
         }
-        // When the index already matches the target, the second pass
-        // only needs paths that failed the metadata check.
-        List<string>? recheck = hard && staged == next && stats != null ? [] : null;
+        // A hard reset to the current index needs a second pass only over
+        // files we couldn't confirm in place. Restore stays scoped to "only".
+        bool scan = hard && only == null && !repo.FullVerification;
+        List<string>? recheck = scan && staged == next ? [] : null;
         var keep = new HashSet<string>(paths.Comparer);
         string? checkedParent = null;
-        var candidates = recheck == null ? Entries(staged, only) : paths.Unmatched(staged, stats, reading: false, token);
-        foreach (var (name, entry) in candidates)
+        foreach (var (name, entry) in Entries(staged, only))
         {
             token.ThrowIfCancellationRequested();
             var incoming = staged == next ? entry : next.GetValueOrDefault(name);
             if (!hard && incoming == entry) continue;
-            if (hard && recheck == null && entry == incoming && stats != null &&
-                stats.TryGetValue(entry, out var cached) && cached.Size > 0 &&
-                paths.MatchesIndex(name, entry, cached, ref checkedParent))
+            if (scan && entry == incoming && paths.MatchesIndex(name, entry, stats, attributes, ref checkedParent, token))
             {
-                keep.Add(name);
+                if (recheck == null) keep.Add(name);
                 continue;
             }
             recheck?.Add(name);
