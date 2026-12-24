@@ -14,13 +14,43 @@ public sealed class CleanTests : IDisposable
         Directory.CreateDirectory(At("temp/nested"));
         Directory.CreateDirectory(At("build"));
         Directory.CreateDirectory(At(".git/info"));
-        File.WriteAllText(At(".gitignore"), "*.log\n!save.log\nbuild/\ntemp/**/skip.*\n/only-here\n");
+        File.WriteAllText(At(".gitignore"), "*.log\n!save.log\nbuild/\ntemp/***/skip.*\n/only-here\n");
         File.WriteAllText(At(".git/info/exclude"), "*.dat\n");
         File.WriteAllText(At("docs/.gitignore"), "!keep.log\ncache[0-9]\n");
         foreach (var name in new[] { "only-here", "ordinary", "ignore.log", "save.log", "file.dat", "build/file",
-            "docs/cache1", "docs/only-here", "docs/keep.log", "temp/nested/skip.bin", "temp/nested/normal", "module/data" })
+            "docs/cache1", "docs/only-here", "docs/keep.log", "temp/skip.bin", "temp/nested/skip.bin", "temp/nested/normal", "module/data" })
             File.WriteAllText(At(name), "data");
         File.WriteAllText(At(ReaderFixture.FilePath), "edited");
+    }
+
+    [Theory]
+    [InlineData(GitObjectFormat.Sha1)]
+    [InlineData(GitObjectFormat.Sha256)]
+    public void WholeStarRunsProtectIgnoredFilesDuringCleanAndStaging(GitObjectFormat format)
+    {
+        var repo = Repository.Init(Target, new() { Format = format });
+        File.WriteAllText(At(".gitignore"), "foo/***/bar\n!foo/keep/bar\nfoo/x***y/baz\n");
+        repo.Stage(new(".gitignore"));
+        string[] ignored = ["foo/bar", "foo/a/bar", "foo/a/b/bar", "foo/xy/baz"];
+        string[] visible = ["foo/keep/bar", "foo/x/y/baz"];
+        foreach (var name in ignored.Concat(visible))
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(At(name))!);
+            File.WriteAllText(At(name), "data");
+        }
+        Assert.Equal(visible, repo.Status().Where(e => e.Untracked).Select(e => e.Path.ToString()));
+        var preview = repo.Clean(new() { Directories = true });
+        Assert.Equal(visible, preview.Select(p => p.ToString()).Where(p => File.Exists(At(p))));
+        Assert.Equal(preview, repo.Clean(new() { Directories = true, Delete = true }));
+        Assert.All(visible, name => Assert.False(File.Exists(At(name))));
+        Assert.All(ignored, name => Assert.Equal("data", File.ReadAllText(At(name))));
+
+        repo.StageAll();
+        Assert.Equal(".gitignore", Assert.Single(repo.ReadIndex()).Path.ToString());
+        var all = repo.Clean(new() { Directories = true, IncludeIgnored = true });
+        Assert.All(ignored, name => Assert.Contains(new GitPath(name), all));
+        repo.StageAll(force: true);
+        Assert.Equal(ignored.Order(StringComparer.Ordinal), repo.ReadIndex().Skip(1).Select(e => e.Path.ToString()));
     }
 
     [Fact]

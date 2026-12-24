@@ -2,7 +2,7 @@ using System.Text;
 
 namespace Lokad.Git;
 
-// Ordinary stars stop at a separator. A complete ** component can consume
+// Ordinary stars stop at a separator. A whole component of two or more stars can consume
 // any number of directories and trailing /** requires a descendant.
 internal sealed class WorktreePattern
 {
@@ -19,7 +19,8 @@ internal sealed class WorktreePattern
         _basename = !pattern.Contains('/');
         if (pattern.StartsWith('/')) pattern = pattern[1..];
         if (ignoreCase) pattern = pattern.ToLowerInvariant();
-        _parts = pattern.Split('/').Select(Encoding.UTF8.GetBytes).ToArray();
+        _parts = pattern.Split('/').Select(part =>
+            Encoding.UTF8.GetBytes(part.Length > 2 && !part.AsSpan().ContainsAnyExcept('*') ? "**" : part)).ToArray();
     }
 
     internal bool Matches(string path, bool directory, CancellationToken token)
