@@ -46,11 +46,17 @@ public sealed partial class Repository
         var changed = new List<GitPath>(selected.Count);
         try
         {
+            string? parent = null;
             foreach (var item in selected)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 string name = item.Path.ToString();
-                paths.CheckParents(name);
+                // The scan visits siblings together. Check for nested repositories
+                // once per group, but rule out symlink substitutions on every path.
+                int slash = name.LastIndexOf('/');
+                bool changedDirectory = slash >= 0 && !name.AsSpan(0, slash).SequenceEqual(parent);
+                paths.CheckParents(name, checkNested: changedDirectory);
+                if (changedDirectory) parent = name[..slash];
                 var state = paths.Kind(name);
                 if (state != item.Kind) throw new IOException("An untracked path changed during the scan.");
                 paths.Delete(name, state);
