@@ -72,19 +72,8 @@ public sealed class GitObject : IDisposable
 
     internal static GitObject VerifyBuffer(ObjectId id, GitObjectKind kind, ArraySegment<byte> payload)
     {
-        if (payload.Count <= BufferedLimit)
-        {
-            VerifyPayload(id, kind, payload.AsSpan());
-            return Buffered(id, kind, payload);
-        }
-
-        using var hash = IncrementalHash.CreateHash(id.Format.HashAlgorithm());
-        Span<byte> header = stackalloc byte[32];
-        int size = WriteHeader(header, kind, payload.Count);
-        hash.AppendData(header[..size]);
-        hash.AppendData(payload.AsSpan());
-        Span<byte> digest = stackalloc byte[32];
-        return Verified(id, kind, payload, digest[..hash.GetHashAndReset(digest)]);
+        VerifyPayload(id, kind, payload.AsSpan());
+        return Buffered(id, kind, payload);
     }
 
     internal static void VerifyPayload(ObjectId id, GitObjectKind kind, ReadOnlySpan<byte> bytes)
@@ -94,12 +83,19 @@ public sealed class GitObject : IDisposable
 
     internal static ObjectId HashPayload(GitObjectFormat format, GitObjectKind kind, ReadOnlySpan<byte> bytes)
     {
-        if (bytes.Length > BufferedLimit) throw new ArgumentOutOfRangeException(nameof(bytes));
+        Span<byte> digest = stackalloc byte[32];
+        if (bytes.Length > BufferedLimit)
+        {
+            using var hash = IncrementalHash.CreateHash(format.HashAlgorithm());
+            Span<byte> prefix = stackalloc byte[32];
+            hash.AppendData(prefix[..WriteHeader(prefix, kind, bytes.Length)]);
+            hash.AppendData(bytes);
+            return new ObjectId(digest[..hash.GetHashAndReset(digest)]);
+        }
         Span<byte> canonical = stackalloc byte[32 + bytes.Length];
         int header = WriteHeader(canonical, kind, bytes.Length);
         bytes.CopyTo(canonical[header..]);
         canonical = canonical[..(header + bytes.Length)];
-        Span<byte> digest = stackalloc byte[32];
         int size = format switch
         {
             GitObjectFormat.Sha1 => SHA1.HashData(canonical, digest),

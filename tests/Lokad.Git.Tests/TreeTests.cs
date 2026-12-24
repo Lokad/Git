@@ -159,6 +159,7 @@ public sealed class TreeTests
         tree.Write(Convert.FromHexString(fixture.BlobId));
         var treeId = fixture.WriteLoose("tree", tree.ToArray());
         var tip = Commit(fixture, treeId);
+        Assert.NotEmpty(repo.Compare(ObjectId.Parse(fixture.FirstCommitId), tip));
         var entries = repo.ReadTree(ObjectId.Parse(treeId));
         Assert.Null(repo.FindEntry(tip, new GitPath("absent")));
         await Parallel.ForEachAsync(entries.Reverse(), (entry, _) =>
