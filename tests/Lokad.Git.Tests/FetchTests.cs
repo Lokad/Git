@@ -53,6 +53,15 @@ public sealed class FetchTests : IDisposable
         Assert.Equal(topic, result.FetchHead);
         Assert.Equal(sources, Candidates());
 
+        ObjectId? WithoutFile(params string[] specs) => repo.Fetch("origin", Ada, new()
+        {
+            RefSpecs = specs, Tags = GitFetchTags.None, WriteFetchHead = false
+        }).FetchHead;
+        Assert.Equal(topic, WithoutFile("refs/tags/data", "refs/heads/topic", "refs/heads/main"));
+        Assert.Equal(ObjectId.Parse(source.FirstCommitId), WithoutFile("refs/tags/light", "refs/heads/topic"));
+        Assert.Equal(ObjectId.Parse(source.BlobId), WithoutFile("refs/tags/data"));
+        Assert.Equal(sources, Candidates());
+
         repo.SetConfigValues("branch", "main", "merge", []);
         repo.Fetch("origin", Ada);
         Assert.Empty(Candidates());

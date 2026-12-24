@@ -187,22 +187,31 @@ public sealed partial class Repository
         // Git readers resolve FETCH_HEAD to the first line. Keep refspec
         // order within the merge and not-for-merge groups.
         using var cursor = new PackStore.Cursor(_packs);
+        if (!write)
+        {
+            ObjectId? first = null;
+            foreach (var (name, id) in selection.Wants)
+            {
+                token.ThrowIfCancellationRequested();
+                first ??= id;
+                if (ForMerge(name, id)) return id;
+            }
+            return first;
+        }
+
         var wants = selection.Wants.Select(r => (r.Key, r.Value, Merge: ForMerge(r.Key, r.Value)))
             .OrderByDescending(r => r.Merge).ToArray();
-        if (write)
+        string path = Path.Combine(GitDirectory, "FETCH_HEAD");
+        transaction.Reserve(path);
+        transaction.Stage(path, stream =>
         {
-            string path = Path.Combine(GitDirectory, "FETCH_HEAD");
-            transaction.Reserve(path);
-            transaction.Stage(path, stream =>
+            foreach (var (name, id, merge) in wants)
             {
-                foreach (var (name, id, merge) in wants)
-                {
-                    token.ThrowIfCancellationRequested();
-                    string status = merge ? "" : "not-for-merge";
-                    stream.Write(Encoding.UTF8.GetBytes($"{id}\t{status}\t{name}\n"));
-                }
-            }, token);
-        }
+                token.ThrowIfCancellationRequested();
+                string status = merge ? "" : "not-for-merge";
+                stream.Write(Encoding.UTF8.GetBytes($"{id}\t{status}\t{name}\n"));
+            }
+        }, token);
         return wants.Length == 0 ? null : wants[0].Value;
 
         bool ForMerge(string name, ObjectId id)
