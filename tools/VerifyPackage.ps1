@@ -37,6 +37,16 @@ foreach ($extension in 'nupkg', 'snupkg') {
         }
         $difference = Compare-Object -ReferenceObject $expected -DifferenceObject $contents -CaseSensitive
         if ($difference) { throw "Unexpected contents in $file`n$($difference | Out-String)" }
+        if ($extension -eq 'nupkg') {
+            $reader = [System.IO.StreamReader]::new($archive.GetEntry('README.md').Open())
+            try { $readme = $reader.ReadToEnd() } finally { $reader.Dispose() }
+            foreach ($link in [regex]::Matches($readme, '\]\(([^ )]+)')) {
+                $target = $link.Groups[1].Value
+                if (!$target.StartsWith('#') -and ![Uri]::IsWellFormedUriString($target, [UriKind]::Absolute)) {
+                    throw "Relative link in the packaged README: $target"
+                }
+            }
+        }
         Write-Host "Verified $file"
     } finally {
         $archive.Dispose()

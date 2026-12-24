@@ -32,7 +32,7 @@ else
 ```
 
 Local operations run on one thread.
-You can run [independent reads in parallel](docs/libgit2-performance.md#scaling-reads-across-cores)
+You can run [independent reads in parallel](https://github.com/Lokad/Git/blob/master/docs/libgit2-performance.md#scaling-reads-across-cores)
 on the same `Repository`. Network transfers use asynchronous I/O.
 
 ## Inspect a release without a checkout
@@ -328,7 +328,7 @@ Network clones and fetches require Git protocol v2.
   Restricted servers may require setting `GIT_PROTOCOL=version=2` on
   the SSH channel while keeping the service command unchanged.
   Lokad.Git owns each session and checks its exit status. See the
-  [pinned SSH.NET example](examples/SshNet/README.md).
+  [pinned SSH.NET example](https://github.com/Lokad/Git/blob/master/examples/SshNet/README.md).
 
 Incoming network packs are checked in quarantine before publication.
 Self-contained packs retain their deltas. Thin packs are stored as
@@ -563,9 +563,9 @@ include them on Windows too.
 
 ## Benchmarks
 
-See [current timings and gaps](docs/libgit2-performance.md). To reproduce
-the measurements, follow the [managed workload guide](benchmarks/Lokad.Git.Workloads/README.md)
-or the [paired libgit2 instructions](benchmarks/libgit2/README.md).
+See [current timings and gaps](https://github.com/Lokad/Git/blob/master/docs/libgit2-performance.md). To reproduce
+the measurements, follow the [managed workload guide](https://github.com/Lokad/Git/blob/master/benchmarks/Lokad.Git.Workloads/README.md)
+or the [paired libgit2 instructions](https://github.com/Lokad/Git/blob/master/benchmarks/libgit2/README.md).
 
 Validate the .NET 11 BenchmarkDotNet fixtures without timing them.
 
