@@ -154,21 +154,26 @@ internal sealed class WorktreePaths
 
     internal Dictionary<string, GitTreeEntry> Validate(IEnumerable<GitTreeEntry> files, CancellationToken token)
     {
-        var entries = new Dictionary<string, GitTreeEntry>(Comparer);
-        var directories = new Dictionary<string, string>(Comparer);
+        files.TryGetNonEnumeratedCount(out int count);
+        var entries = new Dictionary<string, GitTreeEntry>(count, Comparer);
+        var names = entries.GetAlternateLookup<ReadOnlySpan<char>>();
+        var directories = new HashSet<string>(Comparer).GetAlternateLookup<ReadOnlySpan<char>>();
         foreach (var file in files)
         {
             token.ThrowIfCancellationRequested();
             string path = Name(file.Path);
-            if (directories.ContainsKey(path) || !entries.TryAdd(path, file))
+            if (directories.Contains(path) || !entries.TryAdd(path, file))
                 throw new InvalidDataException("Colliding checkout paths.");
             for (int end = path.LastIndexOf('/'); end > 0; end = path.LastIndexOf('/', end - 1))
             {
-                string parent = path[..end];
-                if (entries.ContainsKey(parent)) throw new InvalidDataException("A file blocks a checkout directory.");
-                if (directories.TryAdd(parent, parent)) continue;
-                if (directories[parent] != parent) throw new InvalidDataException("Colliding checkout directories.");
-                break;
+                var parent = path.AsSpan(0, end);
+                if (directories.TryGetValue(parent, out var existing))
+                {
+                    if (!parent.SequenceEqual(existing)) throw new InvalidDataException("Colliding checkout directories.");
+                    break;
+                }
+                if (names.ContainsKey(parent)) throw new InvalidDataException("A file blocks a checkout directory.");
+                directories.Add(parent);
             }
             if (file.Mode == GitFileMode.SymbolicLink && Path.GetFileName(path).ToLowerInvariant() is
                 ".gitmodules" or ".gitattributes" or ".gitignore")
@@ -199,17 +204,20 @@ internal sealed class WorktreePaths
         string path;
         try { path = Utf8.GetString(raw.Bytes); }
         catch (DecoderFallbackException e) { throw new NotSupportedException("Checkout paths require UTF-8.", e); }
-        foreach (var component in path.Split('/')) ValidateComponent(component, OperatingSystem.IsWindows());
+        var span = path.AsSpan();
+        foreach (var component in span.Split('/')) ValidateComponent(span[component], OperatingSystem.IsWindows());
         return path;
     }
 
-    internal static void ValidateComponent(string part, bool windows)
+    internal static void ValidateComponent(ReadOnlySpan<char> part, bool windows)
     {
-        if (part is "" or "." or ".." || part.AsSpan().ContainsAny('\\', ':', '\0') ||
-            part.TrimEnd('.', ' ').ToLowerInvariant() is ".git" or "git~1")
+        var name = part.TrimEnd(". ");
+        if (part is "" or "." or ".." || part.ContainsAny('\\', ':', '\0') ||
+            name.Equals(".git", StringComparison.OrdinalIgnoreCase) || name.Equals("git~1", StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException("Unsafe checkout path component.");
         if (!windows) return;
-        string stem = part.Split('.')[0].TrimEnd(' ').ToUpperInvariant();
+        int dot = part.IndexOf('.');
+        string stem = (dot < 0 ? part : part[..dot]).TrimEnd(' ').ToString().ToUpperInvariant();
         if (part.EndsWith(' ') || part.EndsWith('.') || part.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 ||
             stem is "CON" or "PRN" or "AUX" or "NUL" or "CONIN$" or "CONOUT$" ||
             stem.Length == 4 && stem[..3] is "COM" or "LPT" && "123456789¹²³".Contains(stem[3]))

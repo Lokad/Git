@@ -96,6 +96,8 @@ public sealed class WorkingCloneTests : IDisposable
         Assert.Throws<InvalidDataException>(() => paths.Validate([Entry("File"), Entry("file")], default));
         Assert.Throws<InvalidDataException>(() => paths.Validate([Entry("Dir/x"), Entry("dir/y")], default));
         Assert.Throws<InvalidDataException>(() => paths.Validate([Entry("DIR"), Entry("dir/file")], default));
+        Assert.Throws<InvalidDataException>(() => paths.Validate([Entry("dir/file"), Entry("DIR")], default));
+        Assert.Throws<InvalidDataException>(() => paths.Validate([Entry("dir/.Git. /config")], default));
     }
 
     [Fact]
