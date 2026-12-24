@@ -20,6 +20,66 @@ public sealed class ShallowFetchTests : IDisposable
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
+    public void SnapshotKeepsDeltasOnlyWithinTheSelection(bool sha256)
+    {
+        using var source = new ReaderFixture(sha256, false);
+        var omitted = PackFixture.Blob("a"u8.ToArray(), sha256);
+        var first = PackFixture.Blob("ab"u8.ToArray(), sha256);
+        var second = PackFixture.Blob("abc"u8.ToArray(), sha256);
+        var tree = source.Tree(("100644 a", first.Id), ("100644 b", second.Id));
+        var tip = ObjectId.Parse(source.Commit(tree, null, 1700000000, "snapshot\n"));
+        PackFixture.Write(Path.Combine(source.DirectoryPath, "objects", "pack"), sha256,
+            [omitted, first, second, source.Objects[^2], source.Objects[^1]], (stream, i) =>
+        {
+            if (i == 0) PackFixture.WriteEntry(stream, 3, omitted.Data);
+            if (i == 1) PackFixture.WriteEntry(stream, 7, [1, 2, 0x90, 1, 1, (byte)'b'], Convert.FromHexString(omitted.Id));
+            if (i == 2) PackFixture.WriteEntry(stream, 7, [2, 3, 0x90, 2, 1, (byte)'c'], Convert.FromHexString(first.Id));
+            if (i == 3) PackFixture.WriteEntry(stream, 2, source.Objects[^2].Data);
+            if (i == 4) PackFixture.WriteEntry(stream, 1, source.Objects[^1].Data);
+        });
+
+        var repo = Create(source);
+        var result = repo.Fetch("origin", Ada, new() { ExactCommit = tip, Depth = 1 });
+        Assert.Equal(4, result.ReceivedObjects);
+        Assert.Throws<GitObjectNotFoundException>(() => repo.ReadObject(ObjectId.Parse(omitted.Id)));
+        string path = Assert.Single(Directory.GetFiles(At(".git/objects/pack"), "*.idx"));
+        using var handle = RepositoryFile.OpenRead(path);
+        var index = new PackIndex(handle, repo.Format, PackStore.CacheLimit, default);
+        using var pack = File.OpenRead(Path.ChangeExtension(path, ".pack"));
+        pack.Position = index.FindOffset(ObjectId.Parse(second.Id));
+        Assert.Equal(7, (pack.ReadByte() >> 4) & 7);
+    }
+
+    [Fact]
+    public void OnlyFullVerificationRereadsSnapshotBlobsAlreadyOnTheReceiver()
+    {
+        using var source = new ReaderFixture(false, false);
+        var repo = Create(source);
+        var options = new GitFetchOptions { ExactCommit = ObjectId.Parse(source.TipId), Depth = 1 };
+        repo.Fetch("origin", Ada, options);
+        string id = source.BlobId;
+        File.Delete(Path.Combine(source.DirectoryPath, "objects", id[..2], id[2..]));
+        Assert.Equal(0, repo.Fetch("origin", Ada, options).ReceivedObjects);
+        var strict = Repository.Open(Target, new() { FullVerification = true });
+        Assert.Throws<GitObjectNotFoundException>(() => strict.Fetch("origin", Ada, options));
+    }
+
+    [Fact]
+    public void SnapshotRejectsATreeInPlaceOfABlobBeforePublication()
+    {
+        using var source = new ReaderFixture(false, false);
+        var tree = source.Tree(("100644 file", source.Tree()));
+        var tip = ObjectId.Parse(source.Commit(tree, null, 1700000000, "bad file\n"));
+        var repo = Create(source);
+        Assert.Throws<InvalidDataException>(() => repo.Fetch("origin", Ada, new() { ExactCommit = tip, Depth = 1 }));
+        Assert.False(File.Exists(At(".git/shallow")));
+        Assert.False(File.Exists(At(".git/FETCH_HEAD")));
+        Assert.Empty(Directory.GetFiles(At(".git/objects/pack"), "*.idx"));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
     public void FetchesExactlyOneCommitThenDeepensAndUnshallows(bool sha256)
     {
         using var source = new ReaderFixture(sha256, true);

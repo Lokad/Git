@@ -4,6 +4,7 @@ internal enum ObjectWalk
 {
     Targets,     // Direct objects and annotated tag chains.
     Snapshot,    // Include trees and blobs but stop before commit parents.
+    Selection,   // Select history, checking referenced blobs when staging the transfer.
     Reachable,   // Follow history to any supplied shallow boundaries.
     Advertised   // Exclude shared push history, ignoring unknown remote tips.
 }
@@ -67,8 +68,9 @@ public sealed partial class Repository
                     if (item.Expected is { } expected) kinds.Add(item.Id, expected);
                     continue;
                 }
-                // A shared tree already names the blobs the receiver owns.
-                if (tipsOnly && item.Expected == GitObjectKind.Blob)
+                // Push exclusions already belong to the receiver. For a local
+                // selection, check each blob on the receiver or in the staged pack.
+                if ((tipsOnly || walk == ObjectWalk.Selection) && item.Expected == GitObjectKind.Blob)
                 {
                     kinds.Add(item.Id, GitObjectKind.Blob);
                     continue;

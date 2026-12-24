@@ -378,6 +378,32 @@ internal sealed partial class PackStore(string objectsDirectory, GitObjectFormat
                 yield return id;
     }
 
+    internal bool TryCopySelection(HashSet<ObjectId> selected, IncomingPack output,
+        CancellationToken token)
+    {
+        if (selected.Count == 0) return true;
+        if (selected.Count > PackWriter.MaxMembers) throw new NotSupportedException("Too many objects in one pack.");
+        var first = selected.First();
+        foreach (var (index, pack, _) in OpenPacks(first, token, _indexes.Candidate(first, token).Path))
+        {
+            if (selected.Count > index.Count) return false;
+            var positions = new long[selected.Count];
+            int i = 0;
+            foreach (var id in selected)
+            {
+                token.ThrowIfCancellationRequested();
+                long offset = index.FindOffset(id);
+                if (offset < 0) return false;
+                positions[i++] = offset;
+            }
+            Array.Sort(positions);
+            output.ImportIndexed(pack, index, positions, selected.Contains,
+                id => Read(index, pack, index.FindOffset(id), token), token);
+            return true;
+        }
+        return false;
+    }
+
     // Always enumerate on a miss, including a stale suggestion. Retry a
     // race with an unlink once and retain the handle through extraction.
     private IEnumerable<(PackIndex Index, PackReader Pack, long Offset)> OpenPacks(

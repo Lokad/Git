@@ -9,6 +9,7 @@ namespace Lokad.Git;
 // once to checksum the exact compressed ranges and the patched header.
 internal sealed class PackWriter : IDisposable
 {
+    internal const int MaxMembers = 4_000_000;
     internal readonly record struct Member(ObjectId Id, long Offset, uint Crc);
     private readonly List<Member> _members = [];
     private readonly GitObjectFormat _format;
@@ -42,7 +43,7 @@ internal sealed class PackWriter : IDisposable
     {
         token.ThrowIfCancellationRequested();
         if (obj.Id.Format != _format) throw new InvalidDataException("Object format mismatch.");
-        if (_members.Count >= 4_000_000) throw new NotSupportedException("Too many objects in one pack.");
+        if (_members.Count >= MaxMembers) throw new NotSupportedException("Too many objects in one pack.");
         _members.Add(new(obj.Id, _stream.Position, 0));
         long length = obj.Length;
         int b = (int)obj.Kind << 4 | (int)(length & 15);
@@ -89,15 +90,34 @@ internal sealed class PackWriter : IDisposable
         _stream.Position = _start;
         output.Write(header);
 
+        CopyMembers(input, output, index, selected, count, read, token, source, null);
+        if (!source.GetHashAndReset().AsSpan().SequenceEqual(checksum))
+            throw new InvalidDataException("Source pack changed during clone.");
+        output.FlushFinalBlock();
+        _expected = hash.Hash;
+    }
+
+    // Selected offsets come from a local index. Verify every reconstructed
+    // object in the staged pack before publishing it.
+    internal void ImportIndexed(Stream input, PackIndex index, long[] positions,
+        Func<ObjectId, bool> selected, Func<ObjectId, GitObject?> read, CancellationToken token) =>
+        CopyMembers(input, _stream, index, selected, positions.Length, read, token, null, positions);
+
+    private void CopyMembers(Stream input, Stream output, PackIndex index, Func<ObjectId, bool> selected,
+        int count, Func<ObjectId, GitObject?> read, CancellationToken token, IncrementalHash? source, long[]? positions)
+    {
         var offsets = new Dictionary<long, long>(count);
         using var prefix = new MemoryStream(_buffer, writable: false);
         long length = input.Length;
-        while (input.Position < length - checksum.Length)
+        int width = _format.ByteLength();
+        int position = 0;
+        while (positions != null ? position < positions.Length : input.Position < length - width)
         {
             token.ThrowIfCancellationRequested();
+            if (positions != null) input.Position = positions[position++];
             long start = input.Position;
             var (id, end) = index.GetEntry(start, length);
-            bool keep = selected(id);
+            bool keep = positions != null || selected(id);
             var first = ReadChunk(end);
             if (keep)
             {
@@ -111,6 +131,7 @@ internal sealed class PackWriter : IDisposable
                     if (type == 6)
                     {
                         long distance = PackStore.ReadDistance(prefix);
+                        if (prefix.Position >= first.Length) throw new InvalidDataException("Truncated offset delta.");
                         keep = offsets.TryGetValue(start - distance, out long basis);
                         if (keep && destination - basis != distance)
                         {
@@ -119,7 +140,11 @@ internal sealed class PackWriter : IDisposable
                             first = first[(int)prefix.Position..];
                         }
                     }
-                    else keep = selected(new ObjectId(first.Slice(size, checksum.Length)));
+                    else
+                    {
+                        if (size + width >= first.Length) throw new InvalidDataException("Truncated reference delta.");
+                        keep = selected(new ObjectId(first.Slice(size, width)));
+                    }
                 }
 
                 offsets.Add(start, destination);
@@ -134,6 +159,7 @@ internal sealed class PackWriter : IDisposable
                     // whole object. Its descendants can still use their deltas.
                     using var obj = read(id) ?? throw new GitObjectNotFoundException(id);
                     Add(obj, output, token);
+                    if (positions != null) continue;
                 }
             }
             while (input.Position < end)
@@ -143,16 +169,12 @@ internal sealed class PackWriter : IDisposable
                 if (keep) output.Write(part);
             }
         }
-        if (!source.GetHashAndReset().AsSpan().SequenceEqual(checksum))
-            throw new InvalidDataException("Source pack changed during clone.");
-        output.FlushFinalBlock();
-        _expected = hash.Hash;
 
         ReadOnlySpan<byte> ReadChunk(long end)
         {
             var bytes = _buffer.AsSpan(0, (int)Math.Min(end - input.Position, _buffer.Length));
             input.ReadExactly(bytes);
-            source.AppendData(bytes);
+            source?.AppendData(bytes);
             return bytes;
         }
     }
@@ -286,7 +308,8 @@ internal sealed class PackWriter : IDisposable
         }
     }
 
-    internal void Verify(PackStore store, string path, CancellationToken token)
+    internal void Verify(PackStore store, string path, CancellationToken token,
+        IReadOnlyDictionary<ObjectId, GitObjectKind>? expected = null)
     {
         if (_expected != null)
         {
@@ -308,6 +331,8 @@ internal sealed class PackWriter : IDisposable
             token.ThrowIfCancellationRequested();
             using var obj = cursor.TryReadActiveOrCached(member.Id, token) ?? cursor.TryRead(member.Id, token) ??
                 throw new InvalidDataException("Missing object in new pack.");
+            if (expected != null && obj.Kind != expected[member.Id])
+                throw new InvalidDataException("Object type disagrees with referring object.");
         }
     }
 

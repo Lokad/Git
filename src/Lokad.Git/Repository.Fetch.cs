@@ -68,13 +68,15 @@ public sealed partial class Repository
         }
         using var pack = new IncomingPack(this);
         Func<ObjectId, bool>? present = incremental ? Present : null;
-        var kinds = CopyMissing(source, selection.Wants.Values, boundaries, pack, cancellationToken, present: present);
+        var kinds = !incremental && !_layout.FullVerification && selection.PendingTags.Count == 0
+            ? CopySelection(source, selection.Wants.Values, boundaries, pack, stored, cancellationToken)
+            : CopyMissing(source, selection.Wants.Values, boundaries, pack, cancellationToken, present: present);
         if (selection.PendingTags.Count != 0)
             CopyMissing(source, selection.FollowTags(kinds, complete ? Present : null), boundaries, pack,
                 cancellationToken, kinds, present);
 
         var changes = PlanFetch(source, selection, local, cancellationToken);
-        pack.Prepare(cancellationToken);
+        pack.Prepare(cancellationToken, kinds);
         pack.Publish(cancellationToken);
         afterPack?.Invoke();
         cancellationToken.ThrowIfCancellationRequested();
@@ -83,6 +85,36 @@ public sealed partial class Repository
         next.UnionWith(boundaries.Where(kinds.ContainsKey));
         return PublishFetch(transaction, selection, changes, options, committer, head, previous, next,
             pack.Count, pack.Bytes, cancellationToken);
+    }
+
+    private Dictionary<ObjectId, GitObjectKind> CopySelection(Repository source, IEnumerable<ObjectId> roots,
+        IReadOnlySet<ObjectId> boundaries, IncomingPack pack, PackStore.Cursor stored, CancellationToken token)
+    {
+        // Select by reachability first so a packed source can retain deltas
+        // between any two missing objects, including forward references.
+        var selected = source.VisitObjects(roots, ObjectWalk.Selection, null, token, boundaries);
+        var needed = new HashSet<ObjectId>(ObjectId.DigestComparer.Instance);
+        var objects = Path.Combine(CommonDirectory, "objects");
+        bool empty = !Directory.EnumerateDirectories(objects, "??").Any() &&
+            !Directory.EnumerateFiles(Path.Combine(objects, "pack"), "pack-*.idx").Any();
+        foreach (var (id, kind) in selected)
+        {
+            token.ThrowIfCancellationRequested();
+            using var existing = empty ? null : ReadForConnectivity(id, stored, token);
+            if (existing == null) needed.Add(id);
+            else if (existing.Kind != kind)
+                throw new InvalidDataException("Object type disagrees with referring object.");
+        }
+        if (!source._packs.TryCopySelection(needed, pack, token))
+        {
+            using var input = new PackStore.Cursor(source._packs);
+            foreach (var id in needed)
+            {
+                using var obj = source.ReadObject(id, token, input);
+                pack.Add(obj, token);
+            }
+        }
+        return selected;
     }
 
     private Dictionary<ObjectId, GitObjectKind> CopyMissing(Repository source, IEnumerable<ObjectId> roots,
