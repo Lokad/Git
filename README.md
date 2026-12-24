@@ -548,8 +548,9 @@ dotnet test Lokad.Git.slnx -c Release --no-build
 
 Tests use disposable repositories and loopback services. To compare with
 an installed Git supporting SHA-256, reftable and `git refs verify`, set
-`LOKAD_GIT_TEST_GIT=1` for the test command. Windows and Linux CI expose
-this as `git_interop`.
+`LOKAD_GIT_TEST_GIT=1` for the test command. Linux CI runs these checks
+on every push and pull request. Select `git_interop` on a manual run to
+include them on Windows too.
 
 ## Benchmarks
 

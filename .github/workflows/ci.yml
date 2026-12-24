@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       git_interop:
-        description: Compare against the runner's installed Git in disposable repositories
+        description: Also compare against Git on Windows
         type: boolean
         default: false
 
@@ -27,13 +27,16 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     env:
-      LOKAD_GIT_TEST_GIT: ${{ inputs.git_interop && '1' || '0' }}
+      LOKAD_GIT_TEST_GIT: ${{ (matrix.os == 'ubuntu-latest' || inputs.git_interop) && '1' || '0' }}
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: actions/setup-dotnet@v6.0.0
         with:
           global-json-file: global.json
           dotnet-version: '10.0.x'
+      - name: Show Git version for interoperability tests
+        if: env.LOKAD_GIT_TEST_GIT == '1'
+        run: git --version
       - name: Restore locked dependencies
         run: dotnet restore Lokad.Git.slnx --locked-mode
       - name: Build Release
