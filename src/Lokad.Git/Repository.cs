@@ -109,7 +109,7 @@ public sealed partial class Repository
             Interlocked.CompareExchange(ref _peeled, null, peeled);
             return ParseCommit(id, peeled.Data);
         }
-        using var standalone = cursor is null ? new PackStore.Cursor(_packs) : null;
+        using var standalone = cursor is null ? new PackStore.Cursor(_packs, PackStore.IndexLookup.ProbeLarge) : null;
         using var obj = ReadObject(id, cancellationToken, cursor ?? standalone);
         return ParseCommit(id, Metadata(obj, GitObjectKind.Commit, cancellationToken));
     }
@@ -327,7 +327,7 @@ public sealed partial class Repository
                 using var obj = commit is null && tag is null
                     ? incoming?.TryReadActiveOrCached(id, token) ?? incoming?.TryRead(id, token) ??
                         ReadObject(id, token, cursor ??= new PackStore.Cursor(_packs,
-                            probeIndex: target == GitObjectKind.Commit && !_layout.FullVerification))
+                            target == GitObjectKind.Commit ? PackStore.IndexLookup.Probe : PackStore.IndexLookup.Full))
                     : null;
                 var kind = obj?.Kind ?? (commit is null ? GitObjectKind.Tag : GitObjectKind.Commit);
                 if (declared.HasValue && kind != declared.Value)
@@ -368,7 +368,7 @@ public sealed partial class Repository
         ArgumentOutOfRangeException.ThrowIfNegative(limit);
         var boundaries = _refs.ReadShallow(cancellationToken);
         bool shallow = boundaries.Count != 0;
-        using var cursor = new PackStore.Cursor(_packs, probeIndex: !_layout.FullVerification && limit <= 1024);
+        using var cursor = new PackStore.Cursor(_packs, limit <= 1024 ? PackStore.IndexLookup.Probe : PackStore.IndexLookup.Full);
         while (limit > 0)
         {
             var commit = ReadCommit(tip, cancellationToken, cursor);

@@ -180,9 +180,11 @@ internal sealed partial class PackStore(string objectsDirectory, GitObjectFormat
 
     internal sealed record TreeBase(byte[] Bytes, int Depth);
 
+    internal enum IndexLookup { Full, Probe, ProbeLarge }
+
     // One operation owns the enumerator, and thus the open pack, until it
     // switches packs or finishes. Never share stream positions across readers.
-    internal sealed class Cursor(PackStore store, bool probeIndex = false,
+    internal sealed class Cursor(PackStore store, IndexLookup lookup = IndexLookup.Full,
         MetadataCache<ObjectId, TreeBase>? treeBases = null) : IDisposable
     {
         // Only ordinary tree comparisons share intermediate tree versions.
@@ -319,10 +321,10 @@ internal sealed partial class PackStore(string objectsDirectory, GitObjectFormat
         internal GitObject? TryRead(ObjectId id, CancellationToken token, bool retainSnapshot = true)
         {
             ClosePack();
-            if (probeIndex)
+            if (lookup != IndexLookup.Full)
             {
-                probeIndex = false;
-                _probe = store.TryProbe(id, token);
+                _probe = store.TryProbe(id, lookup, token);
+                lookup = IndexLookup.Full;
                 if (_probe?.TryRead(id, this, token) is { } obj) return obj;
                 ClosePack();
             }

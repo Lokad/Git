@@ -12,6 +12,8 @@ internal sealed class PackIndexCache(long capacity)
     private long _used, _protected;
     private Dictionary<ObjectId, string>? _locations;
 
+    internal bool IsEmpty => Volatile.Read(ref _used) == 0;
+
     internal PackIndex? Find(ReadOnlySpan<char> path)
     {
         lock (_gate)

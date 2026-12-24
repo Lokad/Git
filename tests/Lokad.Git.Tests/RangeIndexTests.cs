@@ -6,6 +6,35 @@ namespace Lokad.Git.Tests;
 
 public sealed class RangeIndexTests
 {
+    [Fact]
+    public void SmallComparisonsShareTheLimitOnColdIndexReads()
+    {
+        using var fixture = new ReaderFixture(true, false);
+        var tip = fixture.Objects.Single(x => x.Id == fixture.TipId);
+        // Fill a large name table without compressing thousands of blobs.
+        using var buffer = new MemoryStream();
+        PackFixture.WriteEntry(buffer, 3, []);
+        var empty = buffer.ToArray();
+        var rows = Enumerable.Range(1, 33000).Select(i => (i.ToString("x64"), "blob", Array.Empty<byte>())).ToList();
+        rows.Add(tip);
+        string pack = PackFixture.Write(Packs(fixture), true, rows, (stream, i) =>
+        {
+            if (i == rows.Count - 1) PackFixture.WriteEntry(stream, 1, tip.Data);
+            else stream.Write(empty);
+        });
+        var id = ObjectId.Parse(tip.Id);
+        var cache = new PackIndexCache(8 << 20);
+        var store = new PackStore(Path.Combine(fixture.DirectoryPath, "objects"), id.Format, cache, fullVerification: false);
+        for (int i = 0; i < 64; i++)
+        {
+            using var cursor = new PackStore.Cursor(store, PackStore.IndexLookup.ProbeLarge);
+            using var obj = cursor.TryRead(id, default);
+            Assert.Equal(id, obj!.Id);
+            if (i < 4) Assert.True(cache.IsEmpty);
+        }
+        Assert.NotNull(cache.Find(Path.ChangeExtension(pack, ".idx")));
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -99,7 +128,7 @@ public sealed class RangeIndexTests
         var cache = new PackIndexCache(1 << 20);
         var id = ObjectId.Parse(entry.Id);
         var store = new PackStore(Path.Combine(fixture.DirectoryPath, "objects"), id.Format, cache, fullVerification: false);
-        using var cursor = new PackStore.Cursor(store, probeIndex: true);
+        using var cursor = new PackStore.Cursor(store, PackStore.IndexLookup.Probe);
         using var obj = cursor.TryRead(id, default);
         Assert.NotNull(obj);
         Assert.Equal(entry.Data, ((MemoryStream)obj.Content).ToArray());
@@ -143,7 +172,7 @@ public sealed class RangeIndexTests
         });
         var cache = new PackIndexCache(1 << 20);
         var store = new PackStore(Path.Combine(fixture.DirectoryPath, "objects"), id.Format, cache, fullVerification: false);
-        using var cursor = new PackStore.Cursor(store, probeIndex: true);
+        using var cursor = new PackStore.Cursor(store, PackStore.IndexLookup.Probe);
         using var commit = cursor.TryRead(id, default);
         Assert.NotNull(commit);
         Assert.True(commit.Content.CanSeek);
@@ -204,7 +233,7 @@ public sealed class RangeIndexTests
         var id = ObjectId.Parse(rows[^1].Id);
         var cache = new PackIndexCache(1 << 20);
         var store = new PackStore(Path.Combine(fixture.DirectoryPath, "objects"), id.Format, cache, fullVerification: false);
-        using var cursor = new PackStore.Cursor(store, probeIndex: true);
+        using var cursor = new PackStore.Cursor(store, PackStore.IndexLookup.Probe);
         if (corrupt)
         {
             var error = Assert.Throws<InvalidDataException>(() => cursor.TryRead(id, default));
@@ -261,7 +290,7 @@ public sealed class RangeIndexTests
         var left = ObjectId.Parse(fixture.TaggedCommitId);
         var right = ObjectId.Parse(fixture.TipId);
         var store = new PackStore(Path.Combine(fixture.DirectoryPath, "objects"), left.Format, fullVerification: false);
-        using var cursor = new PackStore.Cursor(store, probeIndex: true);
+        using var cursor = new PackStore.Cursor(store, PackStore.IndexLookup.Probe);
         using var first = cursor.TryRead(left, default);
         Assert.NotNull(first);
         foreach (string file in Directory.GetFiles(Packs(fixture))) File.Move(file, file + ".old");

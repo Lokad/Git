@@ -95,12 +95,12 @@ can skip hashing intermediate versions. `FullVerification` checks tree
 ordering and IDs and hashes every version in the chain.
 
 By default, short ranges may skip excluded history. Lookups may inspect
-only relevant pack index entries and packed refs. Short first-parent walks
-and known-file reads can follow offsets directly in a pack. They verify
-requested object IDs and fall back to the full reader for large entries
-or deep delta chains. A fetch can check
-membership using object IDs and offsets without checking the whole
-index checksum or building the reverse index.
+only relevant pack index entries and packed refs. Short first-parent
+walks, known-file reads and one-off comparisons can follow offsets
+directly in a pack and verify requested IDs. Sustained comparisons
+reuse a full index. Large entries and deep delta chains can also require
+the full reader. A fetch can check membership using object IDs and offsets
+without checking the whole index checksum or building the reverse index.
 Ordinary reads check pack headers, offsets and the association between
 a pack and its index. Use `FullVerification` to check the index checksum
 and name ordering. Damage outside ordinary reads can go unnoticed. On Linux,

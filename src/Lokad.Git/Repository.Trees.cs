@@ -97,7 +97,7 @@ public sealed partial class Repository
     /// <summary>Looks up a path at a commit. Does not follow symlinks or enter submodules.</summary>
     public GitTreeEntry? FindEntry(ObjectId commitId, GitPath path, CancellationToken cancellationToken = default)
     {
-        using var cursor = new PackStore.Cursor(_packs, probeIndex: true);
+        using var cursor = new PackStore.Cursor(_packs, PackStore.IndexLookup.Probe);
         return FindEntry(commitId, path, cursor, cancellationToken);
     }
 
@@ -170,7 +170,7 @@ public sealed partial class Repository
     public Stream OpenFile(ObjectId commitId, GitPath path, CancellationToken cancellationToken = default)
     {
         // Keep one view of the pack for the commit, directories and file.
-        using var cursor = new PackStore.Cursor(_packs, probeIndex: true);
+        using var cursor = new PackStore.Cursor(_packs, PackStore.IndexLookup.Probe);
         var entry = FindEntry(commitId, path, cursor, cancellationToken) ?? throw new FileNotFoundException("No such Git path.");
         if (entry.Kind != GitObjectKind.Blob) throw new InvalidOperationException("Expected a file or symbolic link.");
         return OpenBlob(entry.Id, cursor, cancellationToken);
@@ -260,7 +260,8 @@ public sealed partial class Repository
     {
         // A recursive listing consumes trees once. Keep intermediate
         // versions only when comparing two snapshots.
-        using var cursor = new PackStore.Cursor(_packs, treeBases: before.HasValue && !_layout.FullVerification ? _treeBases : null);
+        using var cursor = new PackStore.Cursor(_packs, before.HasValue ? PackStore.IndexLookup.ProbeLarge : PackStore.IndexLookup.Full,
+            treeBases: before.HasValue && !_layout.FullVerification ? _treeBases : null);
         var stack = new Stack<DirectoryPair>();
         byte[] prefix = [];
         long activeBytes = 0;

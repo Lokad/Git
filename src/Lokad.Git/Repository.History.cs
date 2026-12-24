@@ -128,7 +128,7 @@ public sealed partial class Repository
     // that segment would invalidate the proof, regardless of timestamps.
     private List<GitCommit>? TryShortRange(ObjectId left, ObjectId right, CancellationToken token)
     {
-        using var cursor = new PackStore.Cursor(_packs, probeIndex: true);
+        using var cursor = new PackStore.Cursor(_packs, PackStore.IndexLookup.Probe);
         var boundary = ReadCommit(left, token, cursor);
         HashSet<ObjectId> seen = [left];
         var range = new List<GitCommit>();

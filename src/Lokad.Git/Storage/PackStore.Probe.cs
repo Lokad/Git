@@ -7,12 +7,19 @@ namespace Lokad.Git;
 
 internal sealed partial class PackStore
 {
-    // Short ranges usually touch a tiny fraction of a cold index. Keep
-    // both handles local to this cursor and never cache a partial index.
-    // A miss, a pack switch or an unsupported entry resumes normal lookup.
-    private Probe? TryProbe(ObjectId id, CancellationToken token)
+    private const int SmallIndexNames = 1 << 20;
+
+    // A one-off comparison should not pay for a full index. A history
+    // report can open hundreds of comparison cursors, so share the limit
+    // across them and switch to the cached index for sustained reads.
+    private int _remainingProbes = 32;
+
+    // A probe owns both handles. Never cache a partial index. A miss,
+    // a pack switch or an unsupported entry resumes normal lookup.
+    private Probe? TryProbe(ObjectId id, IndexLookup lookup, CancellationToken token)
     {
         if (fullVerification || id.Format != format) return null;
+        if (lookup == IndexLookup.ProbeLarge && (!_indexes.IsEmpty || Volatile.Read(ref _remainingProbes) <= 0)) return null;
         int width = format.ByteLength();
         var header = new byte[PackIndex.NamesStart];
         Span<byte> expected = stackalloc byte[width];
@@ -31,7 +38,9 @@ internal sealed partial class PackStore
                 try
                 {
                     int count = Probe.ReadHeader(index, header, width);
-                    if (count < 0) break;
+                    // Ordinary commit and tree reads keep the shared small
+                    // index and pack snapshot instead of reopening per lookup.
+                    if (count < 0 || lookup == IndexLookup.ProbeLarge && count * width <= SmallIndexNames) break;
                     int ordinal = Probe.Find(index, header, width, id);
                     if (ordinal < 0) continue;
                     pack = TryOpen(Path.ChangeExtension(path, ".pack"));
@@ -39,7 +48,8 @@ internal sealed partial class PackStore
                     index.ReadExactly(expected, PackIndex.NamesStart + count * (width + 8));
                     reader = new PackReader(pack, RandomAccess.GetLength(pack));
                     PackIndex.ValidatePack(reader, count, 12, expected);
-                    var probe = new Probe(index, pack, reader, header, width, count, ordinal);
+                    var probe = new Probe(index, pack, reader, header, width, count, ordinal,
+                        this, lookup);
                     index = pack = null; // Ownership passes to the cursor.
                     reader = null;
                     return probe;
@@ -58,7 +68,7 @@ internal sealed partial class PackStore
     }
 
     private sealed class Probe(SafeFileHandle index, SafeFileHandle file, PackReader pack,
-        byte[] header, int width, int count, int firstOrdinal) : IDisposable
+        byte[] header, int width, int count, int firstOrdinal, PackStore store, IndexLookup lookup) : IDisposable
     {
         internal static int ReadHeader(SafeFileHandle index, byte[] header, int width)
         {
@@ -116,7 +126,7 @@ internal sealed partial class PackStore
 
         // Read small indexes in one pass. Probe larger ones by column
         // so the cost of a few reads stays independent of index size.
-        private readonly int _nameBytes = count * width <= 1 << 20 ? count * width : 0;
+        private readonly int _nameBytes = count * width <= SmallIndexNames ? count * width : 0;
         private byte[]? _columns;
 
         private uint ReadNumber(int position)
@@ -135,6 +145,8 @@ internal sealed partial class PackStore
             try
             {
                 token.ThrowIfCancellationRequested();
+                if (Volatile.Read(ref store._remainingProbes) > 0) Interlocked.Decrement(ref store._remainingProbes);
+                else if (lookup == IndexLookup.ProbeLarge) return null;
                 int ordinal = firstOrdinal;
                 if (ordinal >= 0)
                 {
