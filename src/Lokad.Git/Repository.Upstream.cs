@@ -16,13 +16,8 @@ public sealed partial class Repository
         if (!RefName.IsValid("refs/heads/" + branch))
             throw new ArgumentException("Expected a branch name.", nameof(branch));
         var config = Configuration;
-        string? remote = null, merge = null;
-        foreach (var entry in config)
-        {
-            if (entry.Section != "branch" || entry.Subsection != branch) continue;
-            if (entry.Name == "remote") remote = RequiredValue(entry);
-            if (entry.Name == "merge") merge ??= RequiredValue(entry);
-        }
+        var (remote, merges) = BranchTracking(config, branch);
+        string? merge = merges.FirstOrDefault();
         if (remote is null || merge is null) return null;
         if (!RefName.IsValid(merge) || remote.Length == 0)
             throw new InvalidDataException("Invalid branch tracking configuration.");
@@ -43,6 +38,24 @@ public sealed partial class Repository
         }
         if (destination != null) RefName.FromStorage(destination);
         return new GitUpstream(branch, remote, merge, destination, null);
+    }
+
+    internal (string? Remote, List<string> Sources) FetchTracking() =>
+        BranchTracking(Configuration, _refs.HeadBranch());
+
+    private static (string? Remote, List<string> Sources) BranchTracking(
+        IReadOnlyList<GitConfigEntry> config, string? branch)
+    {
+        string? remote = null;
+        List<string> sources = [];
+        if (branch != null)
+            foreach (var entry in config)
+            {
+                if (entry.Section != "branch" || entry.Subsection != branch) continue;
+                if (entry.Name == "remote") remote = RequiredValue(entry);
+                if (entry.Name == "merge") sources.Add(RequiredValue(entry));
+            }
+        return (remote, sources);
     }
 
     private string LookupName(string name, ref string? headBranch)

@@ -6,6 +6,7 @@ internal sealed class FetchSelection
     internal sealed record Target(string Source, ObjectId Id, bool Forced);
     internal Dictionary<string, Target> Destinations { get; } = new(StringComparer.Ordinal);
     internal Dictionary<string, ObjectId> Wants { get; } = new(StringComparer.Ordinal);
+    internal HashSet<string> MergeSources { get; } = new(StringComparer.Ordinal);
     private readonly FetchRefSpec[] _specs;
     private readonly Dictionary<string, ObjectId> _advertised;
     private readonly GitFetchOptions _options;
@@ -20,20 +21,28 @@ internal sealed class FetchSelection
         if (tip.HasValue) Wants.Add("HEAD", tip.Value);
     }
 
-    internal FetchSelection(GitRemote remote, GitFetchOptions options, Dictionary<string, ObjectId> advertised,
+    internal FetchSelection(Repository repo, GitRemote remote, GitFetchOptions options, Dictionary<string, ObjectId> advertised,
         ObjectId? head, CancellationToken token)
     {
         _advertised = advertised;
         _options = options;
         if (options.ExactCommit is { } exact)
         {
-            Wants.Add(exact.ToString(), exact);
+            string source = exact.ToString();
+            Wants.Add(source, exact);
+            MergeSources.Add(source);
             _specs = [];
             return;
         }
         _specs = (options.RefSpecs ?? remote.FetchRefSpecs).Select(FetchRefSpec.Parse).ToArray();
-        if (_specs.Length == 0) _specs = [FetchRefSpec.Parse("HEAD")];
-        if (!_specs.Any(s => !s.Negative)) throw new ArgumentException("Expected a positive fetch refspec.");
+        var (trackedRemote, merges) = options.RefSpecs == null ? repo.FetchTracking() : (null, []);
+        bool tracking = merges.Count > 0 && trackedRemote == remote.Name;
+        if (_specs.Length == 0 && !tracking)
+        {
+            _specs = [FetchRefSpec.Parse("HEAD")];
+            MergeSources.Add("HEAD");
+        }
+        if (_specs.Length != 0 && !_specs.Any(s => !s.Negative)) throw new ArgumentException("Expected a positive fetch refspec.");
         foreach (var spec in _specs)
         {
             token.ThrowIfCancellationRequested();
@@ -58,6 +67,22 @@ internal sealed class FetchSelection
                 }
             }
         }
+        // Merge eligibility belongs to the source name, even when aliases and
+        // tags point at the same commit. Auto-followed tags are added later.
+        if (options.RefSpecs != null) MergeSources.UnionWith(Wants.Keys);
+        else if (tracking)
+        {
+            foreach (string source in merges)
+            {
+                if (Excluded(source) || !advertised.TryGetValue(source, out var id)) continue;
+                // The upstream may fall outside the configured ref mappings.
+                Wants.TryAdd(source, id);
+                MergeSources.Add(source);
+            }
+        }
+        else if (merges.Count == 0 && !_specs[0].Source.Contains('*'))
+            MergeSources.Add(_specs[0].Source);
+
         if (options.Tags == GitFetchTags.All)
             foreach (var (name, id) in advertised)
                 if (name.StartsWith("refs/tags/", StringComparison.Ordinal)) AddTag(name, id);

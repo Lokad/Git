@@ -45,7 +45,7 @@ public sealed partial class Repository
             .Where(r => r.Id != null && !new RefName(r.Name).IsPrivate)
             .ToDictionary(r => r.Name, r => r.Id!.Value, StringComparer.Ordinal);
         var head = options.ExactCommit ?? source.FindReference("HEAD", cancellationToken)?.Id;
-        var selection = new FetchSelection(settings, options, advertised, head, cancellationToken);
+        var selection = new FetchSelection(this, settings, options, advertised, head, cancellationToken);
         var local = EnumerateReferences(cancellationToken).ToDictionary(r => r.Name, StringComparer.Ordinal);
         using var transaction = new MetadataTransaction(before);
         string shallowPath = Path.Combine(CommonDirectory, "shallow");
@@ -63,7 +63,7 @@ public sealed partial class Repository
             var updates = PlanFetch(source, selection, local, cancellationToken);
             afterPack?.Invoke();
             cancellationToken.ThrowIfCancellationRequested();
-            return PublishFetch(transaction, selection, updates, options, committer, head,
+            return PublishFetch(transaction, selection, updates, options, committer,
                 previous, previous, 0, 0, cancellationToken);
         }
         using var pack = new IncomingPack(this);
@@ -83,7 +83,7 @@ public sealed partial class Repository
 
         var next = previous.Where(id => !kinds.ContainsKey(id)).ToHashSet();
         next.UnionWith(boundaries.Where(kinds.ContainsKey));
-        return PublishFetch(transaction, selection, changes, options, committer, head, previous, next,
+        return PublishFetch(transaction, selection, changes, options, committer, previous, next,
             pack.Count, pack.Bytes, cancellationToken);
     }
 
@@ -133,12 +133,12 @@ public sealed partial class Repository
     }
 
     private GitFetchResult PublishFetch(MetadataTransaction transaction, FetchSelection selection,
-        List<GitReferenceUpdate> changes, GitFetchOptions options, GitIdentity? committer, ObjectId? head,
+        List<GitReferenceUpdate> changes, GitFetchOptions options, GitIdentity? committer,
         IReadOnlySet<ObjectId> previous, IReadOnlySet<ObjectId> next, int objects, long bytes, CancellationToken token)
     {
         if (!previous.SetEquals(next))
             StageBoundaries(transaction, Path.Combine(CommonDirectory, "shallow"), next, token);
-        var primary = StageFetchHead(transaction, selection, options.WriteFetchHead, head, token);
+        var primary = StageFetchHead(transaction, selection, options.WriteFetchHead, token);
         _refs.StageUpdates(transaction, this, changes, committer, "fetch", token, boundaries: next);
         if (UpdatesCheckedOutBranch(changes, token))
             throw new GitFetchRejectedException("Cannot fetch into a checked-out branch.");
@@ -182,24 +182,41 @@ public sealed partial class Repository
     }
 
     private ObjectId? StageFetchHead(MetadataTransaction transaction, FetchSelection selection, bool write,
-        ObjectId? preferred, CancellationToken token)
+        CancellationToken token)
     {
-        var wants = selection.Wants.OrderByDescending(r => r.Value == preferred).ToArray();
+        // Git readers resolve FETCH_HEAD to the first line. Keep refspec
+        // order within the merge and not-for-merge groups.
+        using var cursor = new PackStore.Cursor(_packs);
+        var wants = selection.Wants.Select(r => (r.Key, r.Value, Merge: ForMerge(r.Key, r.Value)))
+            .OrderByDescending(r => r.Merge).ToArray();
         if (write)
         {
             string path = Path.Combine(GitDirectory, "FETCH_HEAD");
             transaction.Reserve(path);
             transaction.Stage(path, stream =>
             {
-                for (int i = 0; i < wants.Length; i++)
+                foreach (var (name, id, merge) in wants)
                 {
                     token.ThrowIfCancellationRequested();
-                    var (name, id) = wants[i];
-                    string status = i == 0 ? "" : "not-for-merge";
+                    string status = merge ? "" : "not-for-merge";
                     stream.Write(Encoding.UTF8.GetBytes($"{id}\t{status}\t{name}\n"));
                 }
             }, token);
         }
         return wants.Length == 0 ? null : wants[0].Value;
+
+        bool ForMerge(string name, ObjectId id)
+        {
+            if (!selection.MergeSources.Contains(name)) return false;
+            if (!name.StartsWith("refs/", StringComparison.Ordinal) ||
+                name.StartsWith(HeadsPrefix, StringComparison.Ordinal)) return true;
+            // Like Git's gentle lookup, demote tags that do not resolve to a
+            // commit. Incoming objects are checked separately during transfer.
+            try { return PeelWithInfo(id, null, token, cursor).Kind == GitObjectKind.Commit; }
+            catch (Exception e) when (!_layout.FullVerification && e is GitObjectNotFoundException or InvalidDataException)
+            {
+                return false;
+            }
+        }
     }
 }

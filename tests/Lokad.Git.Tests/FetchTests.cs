@@ -28,6 +28,66 @@ public sealed class FetchTests : IDisposable
         else File.WriteAllText(path, id + "\n");
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void FetchHeadMarksSourcesForMergeIndependentlyOfTheirIds(bool sha256)
+    {
+        using var source = new ReaderFixture(sha256, false);
+        Put(source, "tags/data", source.BlobId);
+        Put(source, "heads/alias", source.TaggedCommitId);
+        Put(source, "heads/topic", source.TaggedCommitId);
+        var repo = Mirror(source);
+        var topic = ObjectId.Parse(source.TaggedCommitId);
+        repo.SetConfigValues("branch", "main", "remote", ["origin"]);
+        repo.SetConfigValues("branch", "main", "merge", ["refs/heads/topic"]);
+
+        string[] Candidates() => File.ReadLines(At("FETCH_HEAD")).Select(line => line.Split('\t'))
+            .Where(fields => fields[1] == "").Select(fields => fields[2]).ToArray();
+
+        Assert.Equal(topic, repo.Fetch("origin", Ada, new() { Tags = GitFetchTags.All }).FetchHead);
+        Assert.Equal(topic, repo.Resolve("FETCH_HEAD"));
+        Assert.Equal(["refs/heads/topic"], Candidates());
+        string[] sources = ["refs/heads/topic", "refs/heads/main", "refs/tags/light"];
+        var result = repo.Fetch("origin", Ada, new() { RefSpecs = ["refs/tags/data", .. sources], Tags = GitFetchTags.All });
+        Assert.Equal(topic, result.FetchHead);
+        Assert.Equal(sources, Candidates());
+
+        repo.SetConfigValues("branch", "main", "merge", []);
+        repo.Fetch("origin", Ada);
+        Assert.Empty(Candidates());
+        repo.SetConfigValues("remote", "origin", "fetch", ["refs/heads/main", "refs/heads/topic"]);
+        repo.Fetch("origin", Ada);
+        Assert.Equal(["refs/heads/main"], Candidates());
+    }
+
+    [GitTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GitMergesTheTrackedBranchAfterFetch(bool sha256)
+    {
+        using var source = new ReaderFixture(sha256, false);
+        Put(source, "heads/topic", source.FirstCommitId);
+        await GitCli.RunAsync(_root.FullName, "clone", "-q", "--no-local", "-b", "topic", source.DirectoryPath, Target);
+        var repo = Repository.Open(Target);
+        var file = At(".git/FETCH_HEAD");
+        string[] Candidates() => File.ReadLines(file).Where(s => s.Contains("\t\t")).Select(s => s.Split('\t')[0]).ToArray();
+        await GitCli.RunAsync(Target, "fetch", "origin");
+        var expected = Candidates();
+        foreach (bool protocol in new[] { false, true })
+        {
+            File.Delete(file);
+            var result = protocol
+                ? await repo.FetchOverProtocolAsync(new GitCliConnection(source.DirectoryPath, "upload-pack"),
+                    repo.FindRemote("origin")!, Ada, new(), null, default)
+                : repo.Fetch("origin", Ada);
+            Assert.Equal(expected, Candidates());
+            Assert.Equal(ObjectId.Parse(source.FirstCommitId), result.FetchHead);
+            await GitCli.RunAsync(Target, "merge", "--ff-only", "FETCH_HEAD");
+            Assert.Equal(result.FetchHead, repo.Resolve("HEAD"));
+        }
+    }
+
     [GitTheory]
     [MemberData(nameof(BranchPruning.Cases), MemberType = typeof(BranchPruning))]
     public async Task PrunesTrackingRefsAcrossBranchHierarchyChanges(bool expand, bool initial, bool separate, bool reftable)

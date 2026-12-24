@@ -301,8 +301,10 @@ Use `Deepen` to extend shallow history or `Unshallow` to fetch the
 remaining ancestors. For a dedicated bare mirror, set
 `GitFetchOptions.RefSpecs` to `["+refs/*:refs/*"]`, `Prune` to `true`
 and `Tags` to `GitFetchTags.All` to mirror every advertised ref under `refs/`.
-Explicit mappings replace configured ones. Pruning stays within mapped
-destinations. To isolate one namespace, use `["+refs/heads/*:refs/builds/*"]`,
+Explicit mappings replace configured ones. `FETCH_HEAD` lists merge candidates
+first, using the requested sources or the current branch's upstream. An
+untracked wildcard fetch can have no candidates even when `FetchHead` has
+a value. Pruning stays within mapped destinations. To isolate one namespace, use `["+refs/heads/*:refs/builds/*"]`,
 `Tags = GitFetchTags.None` and `WriteFetchHead = false`.
 
 ### Network transfers

@@ -23,7 +23,7 @@ public sealed partial class Repository
         {
             var protocol = new UploadPack(connection);
             var refs = await protocol.DiscoverAsync(token).ConfigureAwait(false);
-            var selection = new FetchSelection(remote, options, refs.Refs, refs.Head, token);
+            var selection = new FetchSelection(this, remote, options, refs.Refs, refs.Head, token);
             return await ReceiveFetchAsync(connection, protocol, refs, selection, committer, options, progress, token)
                 .ConfigureAwait(false);
         }
@@ -55,7 +55,7 @@ public sealed partial class Repository
         {
             await connection.CompleteAsync(token).ConfigureAwait(false);
             var updates = PlanFetch(this, selection, local, token);
-            return PublishFetch(transaction, selection, updates, options, committer, refs.Head,
+            return PublishFetch(transaction, selection, updates, options, committer,
                 previous, previous, 0, 0, token);
         }
         using var pack = new IncomingPack(this);
@@ -127,7 +127,7 @@ public sealed partial class Repository
         }
         pack.Publish(token);
         var changes = PlanFetch(this, selection, local, token);
-        return PublishFetch(transaction, selection, changes, options, committer, options.ExactCommit ?? refs.Head,
+        return PublishFetch(transaction, selection, changes, options, committer,
             previous, next, pack.Count, bytes, token);
 
         bool IsCommit(ObjectId id)

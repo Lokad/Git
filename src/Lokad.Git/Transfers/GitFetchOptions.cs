@@ -44,7 +44,9 @@ public sealed class GitFetchOptions
     }
 }
 
-/// <summary>Outcome of a single successful transfer. Received bytes count compressed pack bytes.</summary>
+/// <summary>Outcome of a single successful transfer. FetchHead is the first FETCH_HEAD
+/// entry, preferring merge candidates, even when writing the file is disabled.
+/// Received bytes count compressed pack bytes.</summary>
 public sealed record GitFetchResult(IReadOnlyList<GitReferenceUpdate> Updates, ObjectId? FetchHead,
     int ReceivedObjects, long ReceivedBytes);
 
