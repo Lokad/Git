@@ -29,11 +29,19 @@ public sealed partial class Repository
         return WriteVerifiedTree(files.OrderBy(f => f.Path).ToArray(), cancellationToken);
     }
 
-    private ObjectId WriteVerifiedTree(GitTreeEntry[] ordered, CancellationToken cancellationToken)
+    private ObjectId WriteVerifiedTree(GitTreeEntry[] ordered, CancellationToken cancellationToken,
+        Dictionary<ObjectId, GitObjectKind>? verified = null)
     {
-        var root = BuildTree(ordered, cancellationToken);
-        VisitObjects([root], ObjectWalk.Snapshot, null, cancellationToken);
+        var root = BuildTree(ordered, cancellationToken, verified is { Count: > 0 } ? WriteNewTree : null);
+        VisitObjects([root], ObjectWalk.Snapshot, null, cancellationToken, visited: verified);
         return root;
+
+        ObjectId WriteNewTree(ReadOnlySpan<byte> body)
+        {
+            var id = GitObject.HashPayload(Format, GitObjectKind.Tree, body);
+            return verified!.GetValueOrDefault(id) == GitObjectKind.Tree ? id
+                : WriteObject(GitObjectKind.Tree, body, id, cancellationToken);
+        }
     }
 
     // A checkout can carry staged edits. Reconstruct the tree ID from the

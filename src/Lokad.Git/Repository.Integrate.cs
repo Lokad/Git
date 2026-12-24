@@ -107,7 +107,7 @@ public sealed partial class Repository
         var next = paths.Validate(plan.Snapshot.Files, token);
         using var changes = new WorktreeChanges(repo, paths, token);
         changes.PrepareFiles(staged, next, abort);
-        files.Stage(IndexPath, stream => index.Write(stream, plan.Snapshot.Index, token),
+        files.Stage(IndexPath, stream => index.Write(stream, plan.Snapshot.CreateIndex(), token),
             token, repo.SyncIndex);
         var updates = HeadUpdates(head, plan.Head);
         if (start != null) repo.SaveOriginalHead(files, updates, head, token);
@@ -151,11 +151,8 @@ public sealed partial class Repository
         }
     }
 
-    private MergeSnapshot Snapshot(ObjectId commit, CancellationToken token)
-    {
-        var entries = EnumerateFiles(commit, token).ToArray();
-        return new(entries, entries.Select(e => new GitIndexEntry(e)).ToArray(), []);
-    }
+    private MergeSnapshot Snapshot(ObjectId commit, CancellationToken token) =>
+        new(EnumerateFiles(commit, token).ToArray(), []);
 
     private enum TipRelation { UpToDate, FastForward, Diverged }
 
@@ -237,7 +234,7 @@ public sealed partial class Repository
     {
         if (snapshot.Conflicts.Length != 0)
             return new(GitIntegrationStatus.Conflicts, state.Original, snapshot, state, message);
-        return FinishStep(state, actor, WriteTree(snapshot.Files, token), message, token, snapshot);
+        return FinishStep(state, actor, WriteVerifiedTree(snapshot.Files, token), message, token, snapshot);
     }
 
     private Transition FinishStep(IntegrationState state, GitIdentity actor, ObjectId tree, byte[] message,
@@ -270,21 +267,27 @@ public sealed partial class Repository
     private Transition Replay(ObjectId original, string? branch, ObjectId onto, ObjectId current,
         ObjectId[] todo, GitIdentity actor, CancellationToken token)
     {
+        // Each published intermediate commit needs a connected tree, even
+        // if a later commit deletes a file. Reuse verified IDs and kinds
+        // only within this locked replay, never across a conflict stop.
+        var verified = FullVerification || todo.Length < 2 ? null
+            : new Dictionary<ObjectId, GitObjectKind>(ObjectId.DigestComparer.Instance);
+        MergeSnapshot? snapshot = null;
         for (int i = 0; i < todo.Length; i++)
         {
             token.ThrowIfCancellationRequested();
             var source = ReadCommit(todo[i], token);
-            var snapshot = CombineTrees(source.Parents.Count == 0 ? null : source.Parents[0], current, source.Id, token);
+            snapshot = CombineTrees(source.Parents.Count == 0 ? null : source.Parents[0], current, source.Id, token);
             if (snapshot.Conflicts.Length != 0)
             {
                 var state = new IntegrationState(IntegrationKind.Rebase, original, branch, current, source.Id, todo[(i + 1)..], onto);
                 return new(GitIntegrationStatus.Conflicts, original, snapshot, state, source.RawMessage.ToArray());
             }
-            var tree = WriteTree(snapshot.Files, token);
+            var tree = WriteVerifiedTree(snapshot.Files, token, verified);
             if (tree != ReadCommit(current, token).TreeId)
                 current = WriteCommit(tree, [current], source.Author, actor, source.RawMessage.Span, source.EncodingName, token);
         }
         var status = current == onto ? GitIntegrationStatus.RebasedWithoutCommits : GitIntegrationStatus.Committed;
-        return new(status, current, Snapshot(current, token));
+        return new(status, current, snapshot ?? Snapshot(current, token));
     }
 }

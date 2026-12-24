@@ -332,6 +332,28 @@ public sealed class IntegrationTests : IDisposable
     }
 
     [Theory]
+    [InlineData(GitObjectFormat.Sha1)]
+    [InlineData(GitObjectFormat.Sha256)]
+    public void RebaseChecksBlobsThatOnlyExistInIntermediateTrees(GitObjectFormat format)
+    {
+        var repo = Repository.Init(Root, new() { Format = format });
+        var root = Commit(repo, [], ("a", "base"));
+        var upstream = Commit(repo, [root], ("a", "base"), ("b", "new"));
+        var first = Commit(repo, [root], ("a", "base"), ("temp", "transient"));
+        var last = Commit(repo, [first], ("a", "local"));
+        repo.HardReset(last, Actor);
+        string id = repo.FindEntry(first, new("temp"))!.Value.Id.ToString();
+        File.Delete(At($".git/objects/{id[..2]}/{id[2..]}"));
+        foreach (bool strict in new[] { false, true })
+        {
+            var reader = Repository.Open(Root, new() { FullVerification = strict });
+            Assert.Throws<GitObjectNotFoundException>(() => reader.Rebase(upstream, Actor));
+            Assert.Equal(last, reader.Resolve("HEAD"));
+            Assert.Empty(reader.Status());
+        }
+    }
+
+    [Theory]
     [InlineData(GitReferenceStorage.Files)]
     [InlineData(GitReferenceStorage.Reftable)]
     public void RebaseContinuesThroughAConflictWithoutPublishingIntermediateTips(GitReferenceStorage storage)

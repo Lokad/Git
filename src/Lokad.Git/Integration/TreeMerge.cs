@@ -2,7 +2,14 @@ namespace Lokad.Git;
 
 public sealed partial class Repository
 {
-    internal sealed record MergeSnapshot(GitTreeEntry[] Files, GitIndexEntry[] Index, GitMergeConflict[] Conflicts);
+    // Clean intermediate merges need only the sorted files. Materialize
+    // resolved index entries when the final checkout is actually staged.
+    internal sealed record MergeSnapshot(GitTreeEntry[] Files, GitMergeConflict[] Conflicts,
+        IReadOnlyList<GitIndexEntry>? ConflictIndex = null)
+    {
+        internal IReadOnlyList<GitIndexEntry> CreateIndex() =>
+            ConflictIndex ?? Array.ConvertAll(Files, e => new GitIndexEntry(e));
+    }
 
     private sealed record MergePath(GitTreeEntry? Base, GitTreeEntry? Ours, GitTreeEntry? Theirs,
         GitTreeEntry? Working, GitConflictKind? Conflict);
@@ -26,7 +33,7 @@ public sealed partial class Repository
                 var other = bases[i];
                 var parent = Common(result, other, depth + 1);
                 var merged = CombineTrees(parent, result, other, token);
-                result = WriteCommit(WriteTree(merged.Files, token), [result, other], actor, actor,
+                result = WriteCommit(WriteVerifiedTree(merged.Files, token), [result, other], actor, actor,
                     "virtual merge base\n"u8, cancellationToken: token);
             }
             return result;
@@ -115,22 +122,23 @@ public sealed partial class Repository
         }
 
         var working = new List<GitTreeEntry>();
-        var index = new List<GitIndexEntry>();
+        List<GitIndexEntry>? index = null;
         var conflicts = new List<GitMergeConflict>();
         foreach (var (path, file) in paths.OrderBy(pair => pair.Key))
         {
             token.ThrowIfCancellationRequested();
-            if (file.Working is { } entry) working.Add(entry);
             if (file.Conflict is { } kind)
             {
+                index ??= working.Select(e => new GitIndexEntry(e)).ToList();
                 conflicts.Add(new(path, kind, file.Base, file.Ours, file.Theirs));
                 if (file.Base.HasValue) index.Add(new(file.Base.Value, GitIndexStage.Base));
                 if (file.Ours.HasValue) index.Add(new(file.Ours.Value, GitIndexStage.Ours));
                 if (file.Theirs.HasValue) index.Add(new(file.Theirs.Value, GitIndexStage.Theirs));
             }
-            else index.Add(new(file.Working!.Value));
+            else index?.Add(new(file.Working!.Value));
+            if (file.Working is { } entry) working.Add(entry);
         }
-        return new(working.ToArray(), index.ToArray(), conflicts.ToArray());
+        return new(working.ToArray(), conflicts.ToArray(), index);
 
         static GitTreeEntry? At(GitTreeEntry? entry, GitPath name) => entry is { } e ? e with { Path = name } : null;
 
