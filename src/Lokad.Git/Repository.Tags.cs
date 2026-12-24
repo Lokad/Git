@@ -75,10 +75,14 @@ public sealed partial class Repository
             }
             if (!complete && missing.Count > 0)
             {
-                if (shallow.Count == 0 && GraphAncestors(tip.Id, cancellationToken) is { } graph)
-                    missing.RemoveWhere(graph.Contains);
-                else
-                    FindAncestors(new Stack<ObjectId>(tip.Parents), missing, cancellationToken, shallow);
+                var graph = shallow.Count == 0 && UseCommitGraph
+                    ? CommitGraph.Load(CommonDirectory, Format, cancellationToken) : null;
+                FindAncestors(new Stack<ObjectId>(tip.Parents), missing, cancellationToken, shallow, graph);
+                if (graph != null && missing.Count > 0)
+                {
+                    if (graph.Walk(cancellationToken)) missing.RemoveWhere(graph.Contains);
+                    else FindAncestors(new Stack<ObjectId>(tip.Parents), missing, cancellationToken, shallow, null);
+                }
             }
             if (cacheable && !(sameTip && complete))
             {
@@ -96,7 +100,7 @@ public sealed partial class Repository
     }
 
     private void FindAncestors(Stack<ObjectId> pending, HashSet<ObjectId> missing,
-        CancellationToken token, IReadOnlySet<ObjectId> shallow)
+        CancellationToken token, IReadOnlySet<ObjectId> shallow, CommitGraph? graph)
     {
         using var cursor = new PackStore.Cursor(_packs);
         var seen = new HashSet<ObjectId>(ObjectId.DigestComparer.Instance);
@@ -108,6 +112,8 @@ public sealed partial class Repository
             token.ThrowIfCancellationRequested();
             if (!seen.Add(id)) continue;
             if (missing.Remove(id) && missing.Count == 0) break;
+            // The graph can end at a different ancestor on each merge arm.
+            if (graph?.Include(id) == true) continue;
             if (shallow.Contains(id))
             {
                 boundary ??= id;

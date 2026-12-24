@@ -288,13 +288,12 @@ public sealed partial class Repository
         return hidden;
     }
 
-    private CommitGraph? GraphAncestors(ObjectId tip, CancellationToken token)
-    {
-        if (_layout.FullVerification || Configuration.LastOrDefault(e =>
-                e.Section == "core" && e.Subsection == null && e.Name == "commitgraph") is { } option &&
-            !RepositoryLayout.Boolean(option.Value)) return null;
-        return CommitGraph.Ancestors(CommonDirectory, tip, token);
-    }
+    private bool UseCommitGraph => !_layout.FullVerification &&
+        (Configuration.LastOrDefault(e => e.Section == "core" && e.Subsection == null &&
+            e.Name == "commitgraph") is not { } option || RepositoryLayout.Boolean(option.Value));
+
+    private CommitGraph? GraphAncestors(ObjectId tip, CancellationToken token) =>
+        UseCommitGraph ? CommitGraph.Ancestors(CommonDirectory, tip, token) : null;
 
     /// <summary>
     /// Returns true for identical commits and for any path from descendant to ancestor.

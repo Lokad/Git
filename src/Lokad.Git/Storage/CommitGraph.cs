@@ -4,25 +4,46 @@ using System.Security.Cryptography;
 
 namespace Lokad.Git;
 
-// A single query's reachability bitmap over Git's sorted object names.
-// Split graphs, missing tips and invalid accelerators fall back to objects.
+// A query owns a bitmap for each graph layer. Parent positions span
+// the chain in oldest-first order. Edges can only stay put or go back.
 internal sealed class CommitGraph
 {
-    private readonly ReadOnlyMemory<byte> _names;
-    private readonly int _width;
+    private readonly CommitGraph? _previous;
+    private readonly ReadOnlyMemory<byte> _names, _commits, _edges;
+    private readonly int _width, _start;
     private readonly BitArray _reachable;
+    private readonly Stack<int> _pending = new();
 
-    private CommitGraph(ReadOnlyMemory<byte> names, int width)
+    private CommitGraph(CommitGraph? previous, int width, ReadOnlyMemory<byte> names,
+        ReadOnlyMemory<byte> commits, ReadOnlyMemory<byte> edges)
     {
+        _previous = previous;
+        _start = previous == null ? 0 : previous._start + previous._reachable.Length;
         _names = names;
+        _commits = commits;
+        _edges = edges;
         _width = width;
         _reachable = new BitArray(names.Length / width);
     }
 
     internal bool Contains(ObjectId id)
     {
-        int position = Find(id);
-        return position >= 0 && _reachable[position];
+        var layer = Locate(id, out int position);
+        return layer != null && layer._reachable[position];
+    }
+
+    internal bool Include(ObjectId id)
+    {
+        var layer = Locate(id, out int position);
+        return layer != null && layer.Push(layer._start + position);
+    }
+
+    private CommitGraph? Locate(ObjectId id, out int position)
+    {
+        position = -1;
+        for (var layer = this; layer != null; layer = layer._previous)
+            if ((position = layer.Find(id)) >= 0) return layer;
+        return null;
     }
 
     private int Find(ObjectId id)
@@ -42,26 +63,61 @@ internal sealed class CommitGraph
 
     internal static CommitGraph? Ancestors(string directory, ObjectId tip, CancellationToken token)
     {
-        string path = Path.Combine(directory, "objects", "info", "commit-graph");
-        byte[]? data;
+        var graph = Load(directory, tip.Format, token);
+        return graph != null && graph.Include(tip) && graph.Walk(token) ? graph : null;
+    }
+
+    internal static CommitGraph? Load(string directory, GitObjectFormat format, CancellationToken token)
+    {
+        string info = Path.Combine(directory, "objects", "info");
+        int remaining = 64 << 20;
         try
         {
-            if (!File.Exists(path) || new FileInfo(path).LinkTarget != null) return null;
-            data = MetadataFile.ReadSnapshot(path, 64 << 20, null, token);
+            string path = Path.Combine(info, "commit-graph");
+            if (File.Exists(path))
+                return Read(path, ref remaining, format, null, [], default, token);
+
+            string folder = Path.Combine(info, "commit-graphs");
+            path = Path.Combine(folder, "commit-graph-chain");
+            if (!File.Exists(path) || new DirectoryInfo(folder).LinkTarget != null ||
+                new FileInfo(path).LinkTarget != null) return null;
+            int width = format.ByteLength();
+            int line = width * 2 + 1;
+            var chain = MetadataFile.ReadSnapshot(path, 256 * line, null, token);
+            if (chain == null || chain.Length % line != 0) return null;
+            var hashes = new byte[chain.Length / line * width];
+            CommitGraph? graph = null;
+            for (int i = 0; i < chain.Length / line; i++)
+            {
+                token.ThrowIfCancellationRequested();
+                var text = System.Text.Encoding.ASCII.GetString(chain, i * line, line - 1);
+                if (chain[(i + 1) * line - 1] != '\n' || !ObjectId.TryParse(text, out var hash)) return null;
+                hash.CopyTo(hashes.AsSpan(i * width, width));
+                path = Path.Combine(folder, $"graph-{hash}.graph");
+                graph = Read(path, ref remaining, format, graph, hashes.AsSpan(0, i * width), hash, token);
+                if (graph == null) return null;
+            }
+            return graph;
         }
         catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException) { return null; }
+    }
 
-        int width = tip.Format.ByteLength();
+    private static CommitGraph? Read(string path, ref int remaining, GitObjectFormat format, CommitGraph? previous,
+        ReadOnlySpan<byte> bases, ObjectId? expected, CancellationToken token)
+    {
+        if (new FileInfo(path).LinkTarget != null) return null;
+        var data = MetadataFile.ReadSnapshot(path, remaining, null, token);
+        int width = format.ByteLength();
         if (data == null || data.Length < 20 + width || !data.AsSpan(0, 5).SequenceEqual("CGPH\x01"u8) ||
-            data[5] != (width == 20 ? 1 : 2) || data[7] != 0) return null;
+            data[5] != (width == 20 ? 1 : 2) || data[7] != bases.Length / width ||
+            expected is { } hash && new ObjectId(data.AsSpan(^width)) != hash) return null;
         var body = data.AsSpan(..^width);
         int chunks = data[6];
         int start = 8 + 12 * (chunks + 1);
-        if (body.Length < start || !CryptographicOperations.HashData(tip.Format.HashAlgorithm(), body)
+        if (body.Length < start || !CryptographicOperations.HashData(format.HashAlgorithm(), body)
             .AsSpan().SequenceEqual(data.AsSpan(^width))) return null;
 
-        ReadOnlyMemory<byte> names = default;
-        ReadOnlySpan<byte> commits = default, edges = default;
+        ReadOnlyMemory<byte> names = default, commits = default, edges = default, chain = default;
         int count = -1;
         for (int i = 0; i < chunks; i++)
         {
@@ -73,11 +129,12 @@ internal sealed class CommitGraph
             if (row[..4].SequenceEqual("OIDF"u8) && chunk.Length == 1024)
                 count = BinaryPrimitives.ReadInt32BigEndian(chunk.Span[^4..]);
             else if (row[..4].SequenceEqual("OIDL"u8)) names = chunk;
-            else if (row[..4].SequenceEqual("CDAT"u8)) commits = chunk.Span;
-            else if (row[..4].SequenceEqual("EDGE"u8)) edges = chunk.Span;
+            else if (row[..4].SequenceEqual("CDAT"u8)) commits = chunk;
+            else if (row[..4].SequenceEqual("EDGE"u8)) edges = chunk;
+            else if (row[..4].SequenceEqual("BASE"u8)) chain = chunk;
             start = (int)end;
         }
-        if (start != body.Length || BinaryPrimitives.ReadUInt32BigEndian(body[(8 + chunks * 12)..]) != 0 ||
+        if (!chain.Span.SequenceEqual(bases) || start != body.Length || BinaryPrimitives.ReadUInt32BigEndian(body[(8 + chunks * 12)..]) != 0 ||
             count <= 0 || names.Length != (long)count * width ||
             commits.Length != (long)count * (width + 16) || edges.Length % 4 != 0) return null;
 
@@ -88,17 +145,24 @@ internal sealed class CommitGraph
                 return null;
         }
 
-        var graph = new CommitGraph(names, width);
-        return graph.Walk(tip, commits, edges, token) ? graph : null;
+        remaining -= data.Length;
+        return new CommitGraph(previous, width, names, commits, edges);
     }
 
-    private bool Walk(ObjectId tip, ReadOnlySpan<byte> commits, ReadOnlySpan<byte> edges, CancellationToken token)
+    internal bool Walk(CancellationToken token)
+    {
+        for (var layer = this; layer != null; layer = layer._previous)
+            if (!layer.WalkLayer(token)) return false;
+        return true;
+    }
+
+    private bool WalkLayer(CancellationToken token)
     {
         const int noParent = 0x70000000;
-        var pending = new Stack<int>();
-        if (!Push(Find(tip))) return false;
+        var commits = _commits.Span;
+        var edges = _edges.Span;
         int remaining = edges.Length / 4;
-        while (pending.TryPop(out int position))
+        while (_pending.TryPop(out int position))
         {
             token.ThrowIfCancellationRequested();
             var parents = commits[(position * (_width + 16) + _width)..];
@@ -130,16 +194,19 @@ internal sealed class CommitGraph
             } while (edge >= 0);
         }
         return true;
+    }
 
-        bool Push(int index)
+    private bool Push(int index)
+    {
+        var layer = this;
+        while (index < layer._start && layer._previous != null) layer = layer._previous;
+        index -= layer._start;
+        if ((uint)index >= (uint)layer._reachable.Length) return false;
+        if (!layer._reachable[index])
         {
-            if ((uint)index >= (uint)_reachable.Length) return false;
-            if (!_reachable[index])
-            {
-                _reachable[index] = true;
-                pending.Push(index);
-            }
-            return true;
+            layer._reachable[index] = true;
+            layer._pending.Push(index);
         }
+        return true;
     }
 }

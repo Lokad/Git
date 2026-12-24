@@ -8,6 +8,38 @@ public sealed class TagTests
     [GitTheory]
     [InlineData(false)]
     [InlineData(true)]
+    public async Task MergedTagsReachDifferentLayersBeyondAnUncoveredMerge(bool sha256)
+    {
+        using var fixture = new ReaderFixture(sha256, false);
+        string root = fixture.DirectoryPath;
+        await GitCli.RunAsync(root, "commit-graph", "write", "--reachable", "--split=replace");
+        var side = Commit(fixture, 510);
+        Tag(fixture, "side", side);
+        var middle = Commit(fixture, 520, side);
+        var covered = Commit(fixture, 530, middle, fixture.TipId);
+        Tag(fixture, "covered", covered);
+        await GitCli.RunAsync(root, "commit-graph", "write", "--reachable", "--split=no-merge");
+        var graph = Assert.IsType<CommitGraph>(CommitGraph.Ancestors(root, ObjectId.Parse(covered), default));
+        Assert.True(graph.Contains(ObjectId.Parse(fixture.FirstCommitId)));
+        var tip = ObjectId.Parse(Commit(fixture, 550, Commit(fixture, 540, covered), fixture.TipId));
+        string[] patterns = ["light", "side"];
+        File.Delete(Path.Combine(root, "objects", middle[..2], middle[2..]));
+        Assert.Equal(["light", "side"], Names(Repository.Open(root).EnumerateTags(patterns, tip)));
+
+        var strict = Repository.Open(root, new() { FullVerification = true });
+        Assert.Throws<GitObjectNotFoundException>(() => strict.EnumerateTags(patterns, tip).ToArray());
+        var chain = Path.Combine(root, "objects", "info", "commit-graphs", "commit-graph-chain");
+        var layers = File.ReadAllLines(chain);
+        Assert.Equal(2, layers.Length);
+        File.SetAttributes(chain, FileAttributes.Normal);
+        File.WriteAllText(chain, $"{layers[1]}\n{layers[0]}\n");
+        Assert.Null(CommitGraph.Ancestors(root, ObjectId.Parse(covered), default));
+        Assert.Throws<GitObjectNotFoundException>(() => Repository.Open(root).EnumerateTags(patterns, tip).ToArray());
+    }
+
+    [GitTheory]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task CommitGraphCoversOctopusParentsAndFallsBackForNewTipsAndBadChecksums(bool sha256)
     {
         using var fixture = new ReaderFixture(sha256, false);
