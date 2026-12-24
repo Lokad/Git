@@ -14,7 +14,7 @@ public sealed partial class Repository
     private readonly MetadataCache<ObjectId, GitTag> _tags = new(1024 * 1024, ObjectId.DigestComparer.Instance);
     private readonly MetadataCache<ObjectId, TreeData> _trees;
     // Intermediate versions in a long delta chain must not evict requested trees.
-    private readonly MetadataCache<ObjectId, byte[]> _treeBases = new(4 * 1024 * 1024, ObjectId.DigestComparer.Instance);
+    private readonly MetadataCache<ObjectId, PackStore.TreeBase> _treeBases = new(4 * 1024 * 1024, ObjectId.DigestComparer.Instance);
     private readonly MetadataCache<ObjectId, byte[]> _blobs = new(4 * 1024 * 1024, ObjectId.DigestComparer.Instance);
     private sealed record CommitBytes(ObjectId Id, byte[] Data, ObjectId Source);
     private CommitBytes? _peeled;

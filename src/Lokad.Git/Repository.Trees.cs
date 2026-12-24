@@ -79,7 +79,7 @@ public sealed partial class Repository
         token.ThrowIfCancellationRequested();
         bool check = cursor?.ComparingTrees != true;
         if (_trees.Find(id) is { } cached) return new GitTree(cached, Format, check);
-        if (_treeBases.Find(id) is not { } bytes)
+        if (_treeBases.Find(id) is not { Bytes: var bytes })
         {
             using var tree = ReadObject(id, token, cursor);
             bytes = Metadata(tree, GitObjectKind.Tree, token);

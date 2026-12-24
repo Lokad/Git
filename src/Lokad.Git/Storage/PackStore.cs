@@ -178,10 +178,12 @@ internal sealed partial class PackStore(string objectsDirectory, GitObjectFormat
         }
     }
 
+    internal sealed record TreeBase(byte[] Bytes, int Depth);
+
     // One operation owns the enumerator, and thus the open pack, until it
     // switches packs or finishes. Never share stream positions across readers.
     internal sealed class Cursor(PackStore store, bool probeIndex = false,
-        MetadataCache<ObjectId, byte[]>? treeBases = null) : IDisposable
+        MetadataCache<ObjectId, TreeBase>? treeBases = null) : IDisposable
     {
         // Only ordinary tree comparisons share intermediate tree versions.
         // Object reads, transfers and full verification never use this cache.
@@ -197,7 +199,9 @@ internal sealed partial class PackStore(string objectsDirectory, GitObjectFormat
         internal GitObject? FindBase(ObjectId id, int pending, out int depth)
         {
             depth = 0;
-            if (_bases is null || !_bases.TryGetValue(id, out var saved)) return null;
+            (GitObjectKind Kind, byte[] Bytes, int Depth) saved;
+            if (treeBases?.Find(id) is { } tree) saved = (GitObjectKind.Tree, tree.Bytes, tree.Depth);
+            else if (_bases is null || !_bases.TryGetValue(id, out saved)) return null;
             depth = saved.Depth;
             if (pending + depth >= MaxChainLength)
                 throw new NotSupportedException("Pack delta chain exceeds 4096 objects.");
@@ -208,19 +212,22 @@ internal sealed partial class PackStore(string objectsDirectory, GitObjectFormat
         internal void RememberBase(GitObject basis, int depth)
         {
             if (basis.Length > GitObject.BufferedLimit || basis.Content is not MemoryStream bytes) return;
+            int cost = (int)basis.Length + 256;
+            // Each comparison opens its own cursor. Share tree bases so
+            // adjacent comparisons can also stop partway through a chain.
+            if (treeBases != null && basis.Kind == GitObjectKind.Tree)
+            {
+                treeBases.Remember(basis.Id, new(bytes.ToArray(), depth), cost);
+                return;
+            }
             _bases ??= new(ObjectId.DigestComparer.Instance);
             if (_bases.ContainsKey(basis.Id)) return;
-            int cost = (int)basis.Length + 256;
             if (_baseCost + cost > 32 * 1024 * 1024)
             {
                 _bases.Clear();
                 _baseCost = 0;
             }
-            var data = bytes.ToArray();
-            _bases.Add(basis.Id, (basis.Kind, data, depth));
-            // Adjacent comparisons often request the trees just reconstructed
-            // as intermediate bases. Share the private copy across cursors.
-            if (basis.Kind == GitObjectKind.Tree) treeBases?.Remember(basis.Id, data, cost);
+            _bases.Add(basis.Id, (basis.Kind, bytes.ToArray(), depth));
             _baseCost += cost;
         }
 
@@ -732,7 +739,10 @@ internal sealed partial class PackStore(string objectsDirectory, GitObjectFormat
         {
             using var basis = current;
             token.ThrowIfCancellationRequested();
-            traversal?.RememberBase(basis, depth++);
+            // Keep the immediate predecessor and every fourth version behind it.
+            // Copying every tree crowds out other chains in the shared cache.
+            if (!comparing || deltas.Count % 4 == 0) traversal?.RememberBase(basis, depth);
+            depth++;
             // The final tree must own its bytes even if no hash is required.
             current = Extract(pack, entry, basis.Kind, basis.Content, token, Role(deltas.Count != 0),
                 deltas.Count == 0 && comparing ? null : verifier);

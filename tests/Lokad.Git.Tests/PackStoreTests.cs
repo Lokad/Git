@@ -349,10 +349,12 @@ public sealed class PackStoreTests : IDisposable
     [InlineData(true, GitObjectKind.Commit)]
     [InlineData(false, GitObjectKind.Blob)]
     [InlineData(true, GitObjectKind.Blob)]
+    [InlineData(false, GitObjectKind.Tree)]
+    [InlineData(true, GitObjectKind.Tree)]
     public void ReusedBasesStillCountTowardTheChainLimit(bool sha256, GitObjectKind kind)
     {
         // Each delta replaces two bytes with its sequence number.
-        var type = kind == GitObjectKind.Commit ? "commit" : "blob";
+        var type = kind.ToString().ToLowerInvariant();
         var rows = Enumerable.Range(0, 4097).Select(i =>
         {
             byte[] data = [(byte)(i >> 8), (byte)i];
@@ -369,7 +371,8 @@ public sealed class PackStoreTests : IDisposable
                 i == 4095 ? CompressionLevel.NoCompression : CompressionLevel.Fastest);
         });
         var store = new PackStore(_objects.FullName, sha256 ? GitObjectFormat.Sha256 : GitObjectFormat.Sha1);
-        using var cursor = new PackStore.Cursor(store);
+        var trees = kind == GitObjectKind.Tree ? new MetadataCache<ObjectId, PackStore.TreeBase>(4 * 1024 * 1024) : null;
+        using var cursor = new PackStore.Cursor(store, treeBases: trees);
         using var root = cursor.TryRead(ObjectId.Parse(rows[0].Id), default);
         Assert.NotNull(root);
         using var limit = cursor.TryReadActiveOrCached(ObjectId.Parse(rows[4095].Id), default);
@@ -377,7 +380,13 @@ public sealed class PackStoreTests : IDisposable
         Assert.Equal(kind, limit.Kind);
         Assert.Equal(rows[4095].Data, Assert.IsType<MemoryStream>(limit.Content).ToArray());
         var tooLong = ObjectId.Parse(rows[4096].Id);
-        Assert.Throws<NotSupportedException>(() => cursor.TryReadActiveOrCached(tooLong, default));
+        if (trees != null)
+        {
+            Assert.False(trees.IsEmpty);
+            using var next = new PackStore.Cursor(store, treeBases: trees);
+            Assert.Throws<NotSupportedException>(() => next.TryRead(tooLong, default));
+        }
+        else Assert.Throws<NotSupportedException>(() => cursor.TryReadActiveOrCached(tooLong, default));
         Assert.Throws<NotSupportedException>(() => store.TryRead(tooLong, default));
     }
 
