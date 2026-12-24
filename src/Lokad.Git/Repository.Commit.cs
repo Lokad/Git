@@ -184,12 +184,13 @@ public sealed partial class Repository
         var head = repo.RequireHead(cancellationToken);
         var previous = head.Id is { } id ? repo.ReadCommit(id, cancellationToken) : null;
         if (options.Amend && previous == null) throw new InvalidOperationException("No commit to amend.");
-        var (entries, version) = repo.ReadIndexForUpdate(cancellationToken);
+        var update = repo.ReadIndexForUpdate(cancellationToken, options.IncludeTracked);
+        var entries = update.Entries;
         if (entries.Any(e => e.Stage != GitIndexStage.Resolved)) throw new InvalidOperationException("The index contains unresolved conflicts.");
         if (options.IncludeTracked)
         {
             entries = repo.StageFiles(entries, null, null, false, true, cancellationToken);
-            transaction.Stage(IndexPath, s => WorktreeIndex.Write(s, Format, entries, cancellationToken, version),
+            transaction.Stage(IndexPath, s => update.Write(s, entries, cancellationToken),
                 cancellationToken, repo.SyncIndex);
         }
         // The index is already sorted and resolved.

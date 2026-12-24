@@ -13,7 +13,8 @@ public sealed partial class Repository
         var repo = WorkingCopy(!staged, expectedOrigin);
         var paths = new WorktreePaths(repo);
         using var index = new GitLockFile(IndexPath);
-        var (entries, version) = repo.ReadIndexForUpdate(cancellationToken);
+        var update = repo.ReadIndexForUpdate(cancellationToken, preserveStats: staged);
+        var entries = update.Entries;
         if (staged)
         {
             var original = repo.HeadEntry(path, cancellationToken);
@@ -30,7 +31,7 @@ public sealed partial class Repository
             }
             else if (original is { } entry) next.Add(new(entry));
             else if (next.Count == entries.Length) throw new FileNotFoundException();
-            repo.PrepareEditedIndex(index, paths, version, next, cancellationToken);
+            repo.PrepareEditedIndex(index, paths, update, next, cancellationToken);
             index.Commit(overwrite: true);
             return;
         }
@@ -58,7 +59,8 @@ public sealed partial class Repository
         var repo = WorkingCopy(!cached, expectedOrigin);
         var paths = new WorktreePaths(repo);
         using var index = new GitLockFile(IndexPath);
-        var (entries, version) = repo.ReadIndexForUpdate(cancellationToken);
+        var update = repo.ReadIndexForUpdate(cancellationToken);
+        var entries = update.Entries;
         var files = paths.Validate(entries.Where(e => e.Stage == GitIndexStage.Resolved).Select(e => e.File), cancellationToken);
         if (!files.TryGetValue(name, out var file) || file.Path != path)
             throw new InvalidOperationException("Remove requires a resolved index entry.");
@@ -70,7 +72,7 @@ public sealed partial class Repository
         bool dirty = reader.Read(name, file, write: false) != file;
         if (cached ? modified && dirty : modified || dirty && kind != DiskKind.Missing)
             throw new GitWorktreeConflictException(name);
-        repo.ReplaceIndexEntry(index, paths, version, entries, path, null, cancellationToken);
+        repo.ReplaceIndexEntry(index, paths, update, path, null, cancellationToken);
         bool delete = !cached && kind != DiskKind.Missing;
         if (delete)
         {
@@ -91,7 +93,8 @@ public sealed partial class Repository
         var repo = WorkingCopy(false, null);
         var paths = new WorktreePaths(repo);
         using var index = new GitLockFile(IndexPath);
-        var (entries, version) = repo.ReadIndexForUpdate(cancellationToken);
+        var update = repo.ReadIndexForUpdate(cancellationToken);
+        var entries = update.Entries;
         var files = paths.Validate(entries.DistinctBy(e => e.Path).Select(e => e.File), cancellationToken);
         paths.CheckParents(from);
         paths.CheckParents(to);
@@ -99,7 +102,7 @@ public sealed partial class Repository
             entries.Any(e => e.Path == source && e.Stage != GitIndexStage.Resolved) || paths.Kind(from) is DiskKind.Directory or DiskKind.Missing)
             throw new GitWorktreeConflictException(from);
         if (files.ContainsKey(to) || paths.Kind(to) != DiskKind.Missing) throw new GitWorktreeConflictException(to);
-        repo.ReplaceIndexEntry(index, paths, version, entries, source, file with { Path = destination }, cancellationToken);
+        repo.ReplaceIndexEntry(index, paths, update, source, file with { Path = destination }, cancellationToken);
         paths.CheckParents(from);
         paths.CheckParents(to);
         File.Move(paths.Full(from), paths.Full(to));
@@ -113,19 +116,19 @@ public sealed partial class Repository
         return head.Id is { } id ? FindEntry(id, path, token) : null;
     }
 
-    private void ReplaceIndexEntry(GitLockFile index, WorktreePaths paths, int version, IReadOnlyList<GitIndexEntry> entries,
+    private void ReplaceIndexEntry(GitLockFile index, WorktreePaths paths, IndexUpdate update,
         GitPath path, GitTreeEntry? replacement, CancellationToken token)
     {
-        var next = entries.Where(e => e.Path != path).ToList();
+        var next = update.Entries.Where(e => e.Path != path).ToList();
         if (replacement is { } file) next.Add(new(file));
-        PrepareEditedIndex(index, paths, version, next, token);
+        PrepareEditedIndex(index, paths, update, next, token);
     }
 
-    private void PrepareEditedIndex(GitLockFile index, WorktreePaths paths, int version,
+    private void PrepareEditedIndex(GitLockFile index, WorktreePaths paths, IndexUpdate update,
         List<GitIndexEntry> next, CancellationToken token)
     {
         paths.Validate(next.DistinctBy(e => e.Path).Select(e => e.File), token);
-        WorktreeIndex.Write(index.Content, Format, next.OrderBy(e => e.Path).ThenBy(e => e.Stage).ToArray(), token, version);
+        update.Write(index.Content, next.OrderBy(e => e.Path).ThenBy(e => e.Stage).ToArray(), token);
         index.Prepare(SyncIndex);
         token.ThrowIfCancellationRequested();
     }

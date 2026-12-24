@@ -22,33 +22,52 @@ public sealed class WorktreeIndexTests
             var actor = TestCommits.Actor;
             var repo = Repository.Init(root.FullName, new() { Format = format });
             var path = Path.Combine(repo.GitDirectory, "index");
-            void CheckVersion() => Assert.Equal(version, GitChecks.IndexVersion(path));
+            string keep = Path.Combine(root.FullName, "keep");
+            File.WriteAllText(keep, "keep\n");
+            var stamp = DateTime.UnixEpoch.AddDays(10000);
+            File.SetLastWriteTimeUtc(keep, stamp);
+            void CheckIndex()
+            {
+                var stats = new Dictionary<GitTreeEntry, IndexStat>();
+                Assert.Equal(version, WorktreeIndex.Read(path, format, default, stats: stats).Version);
+                Assert.Equal(stamp, stats.Single(p => p.Key.Path == new GitPath("keep")).Value.Modified);
+            }
             string file = Path.Combine(root.FullName, "one");
             File.WriteAllText(file, "initial\n");
             repo.SetConfigValues("index", null, "version", [version.ToString()]);
             repo.StageAll();
-            CheckVersion();
             var basis = repo.Commit(actor, actor, "initial\n"u8);
+            repo.HardReset(basis, actor);
+            CheckIndex();
             repo.SetConfigValues("index", null, "version", [version == 2 ? "4" : "2"]);
             File.WriteAllText(file, "updated\n");
             var tip = repo.Commit(actor, actor, "tracked\n"u8, new() { IncludeTracked = true });
-            CheckVersion();
+            CheckIndex();
             repo.Move(new("one"), new("two"));
-            CheckVersion();
+            CheckIndex();
             repo.Restore(new("one"), staged: true);
-            CheckVersion();
+            CheckIndex();
             repo.Remove(new("two"), cached: true);
-            CheckVersion();
+            CheckIndex();
             repo.MixedReset(basis, actor);
-            CheckVersion();
+            CheckIndex();
             repo.HardReset(basis, actor);
-            CheckVersion();
+            CheckIndex();
             Assert.Equal(GitIntegrationStatus.FastForwarded, repo.Merge(tip, actor).Status);
-            CheckVersion();
+            CheckIndex();
             Assert.Equal("updated\n", File.ReadAllText(file));
             repo.CheckoutDetached(basis, actor);
-            CheckVersion();
+            CheckIndex();
             Assert.Equal("initial\n", File.ReadAllText(file));
+
+            File.WriteAllText(file, "change\n");
+            repo.Stage(new("one"));
+            CheckIndex();
+            File.WriteAllText(Path.Combine(root.FullName, ".gitattributes"), "keep text eol=crlf\n");
+            repo.Stage(new(".gitattributes"));
+            var stats = new Dictionary<GitTreeEntry, IndexStat>();
+            WorktreeIndex.Read(path, format, default, stats: stats);
+            Assert.DoesNotContain(stats.Keys, e => e.Path == new GitPath("keep"));
         }
         finally { root.DeleteFixture(); }
     }

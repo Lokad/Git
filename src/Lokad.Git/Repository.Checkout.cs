@@ -53,10 +53,10 @@ public sealed partial class Repository
         var head = repo.RequireHead(token);
         if (mixed)
         {
-            int version = repo.ReadIndexForUpdate(token).Version;
+            var index = repo.ReadIndexForUpdate(token);
             var files = repo.EnumerateFiles(target, token).Select(e => new GitIndexEntry(e)).ToArray();
             new WorktreePaths(repo).Validate(files.Select(e => e.File), token);
-            transaction.Stage(IndexPath, s => WorktreeIndex.Write(s, Format, files, token, version), token, repo.SyncIndex);
+            transaction.Stage(IndexPath, s => index.Write(s, files, token), token, repo.SyncIndex);
         }
         else if (repo.ReadIndex(token).Any(e => e.Stage != GitIndexStage.Resolved))
             throw new InvalidOperationException("Resolve conflicts before a soft reset.");

@@ -349,7 +349,8 @@ internal static class WorktreeIndex
             token.ThrowIfCancellationRequested();
             Check(previous, item, format);
             header.Clear();
-            if (stats != null && stats.TryGetValue(item.File, out var stat)) stat.Write(header);
+            if (stats != null && item.Stage == GitIndexStage.Resolved && stats.TryGetValue(item.File, out var stat))
+                stat.Write(header);
             BinaryPrimitives.WriteInt32BigEndian(header[24..], (int)item.File.Mode);
             item.File.Id.CopyTo(header[40..]);
             var name = item.Path.Bytes;

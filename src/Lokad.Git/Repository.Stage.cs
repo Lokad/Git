@@ -23,12 +23,29 @@ public sealed partial class Repository
         return WorktreeIndex.Read(IndexPath, Format, token, stats: stats).Entries;
     }
 
-    // Read the version from the same validated snapshot as the entries.
-    // A Git writer can change the encoding between operations on this reader.
-    private (GitIndexEntry[] Entries, int Version) ReadIndexForUpdate(CancellationToken token)
+    // Keep the encoding and valid stats from the same locked index snapshot.
+    private IndexUpdate ReadIndexForUpdate(CancellationToken token, bool preserveStats = true)
     {
-        var (entries, version, _) = WorktreeIndex.Read(IndexPath, Format, token);
-        return (entries, version ?? InitialIndexVersion());
+        Dictionary<GitTreeEntry, IndexStat>? stats = preserveStats ? new() : null;
+        var (entries, version, _) = WorktreeIndex.Read(IndexPath, Format, token, stats: stats);
+        return new IndexUpdate(entries, Format, version ?? InitialIndexVersion(), stats);
+    }
+
+    private sealed class IndexUpdate(GitIndexEntry[] entries, GitObjectFormat format, int version,
+        Dictionary<GitTreeEntry, IndexStat>? stats)
+    {
+        internal GitIndexEntry[] Entries => entries;
+
+        internal void Write(Stream output, IReadOnlyList<GitIndexEntry> next, CancellationToken token)
+        {
+            // The writer matches path, mode and object ID. An attribute edit
+            // can also change the on-disk representation of identical entries.
+            static bool Attributes(GitIndexEntry e) =>
+                System.Text.Ascii.EqualsIgnoreCase(e.Path.FileName.Bytes, ".gitattributes"u8);
+            bool invalidate = stats is { Count: > 0 } &&
+                !entries.Where(Attributes).SequenceEqual(next.Where(Attributes));
+            WorktreeIndex.Write(output, format, next, token, version, invalidate ? null : stats);
+        }
     }
 
     internal int InitialIndexVersion()
@@ -159,9 +176,9 @@ public sealed partial class Repository
         token.ThrowIfCancellationRequested();
         var repo = WorkingCopy(false, null);
         using var index = new GitLockFile(IndexPath);
-        var (entries, version) = repo.ReadIndexForUpdate(token);
-        var selected = repo.StageFiles(entries, exact, pattern, force, false, token);
-        WorktreeIndex.Write(index.Content, Format, selected, token, version);
+        var update = repo.ReadIndexForUpdate(token);
+        var selected = repo.StageFiles(update.Entries, exact, pattern, force, false, token);
+        update.Write(index.Content, selected, token);
         token.ThrowIfCancellationRequested();
         index.Prepare(repo.SyncIndex);
         index.Commit(overwrite: true);
