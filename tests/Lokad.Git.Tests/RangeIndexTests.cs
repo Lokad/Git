@@ -7,7 +7,7 @@ namespace Lokad.Git.Tests;
 public sealed class RangeIndexTests
 {
     [Fact]
-    public void SmallComparisonsShareTheLimitOnColdIndexReads()
+    public void FirstParentWalkPreservesTheColdLookupLimitForComparisons()
     {
         using var fixture = new ReaderFixture(true, false);
         var tip = fixture.Objects.Single(x => x.Id == fixture.TipId);
@@ -25,6 +25,17 @@ public sealed class RangeIndexTests
         var id = ObjectId.Parse(tip.Id);
         var cache = new PackIndexCache(8 << 20);
         var store = new PackStore(Path.Combine(fixture.DirectoryPath, "objects"), id.Format, cache, fullVerification: false);
+        // A first-parent walk uses its own cursor. Its reads should not
+        // force the following one-off comparison to load the index.
+        using (var walk = new PackStore.Cursor(store, PackStore.IndexLookup.Probe))
+        {
+            using var first = walk.TryRead(id, default);
+            for (int i = 1; i < 101; i++)
+            {
+                using var commit = walk.TryReadActiveOrCached(id, default);
+                Assert.Equal(id, commit!.Id);
+            }
+        }
         for (int i = 0; i < 64; i++)
         {
             using var cursor = new PackStore.Cursor(store, PackStore.IndexLookup.ProbeLarge);

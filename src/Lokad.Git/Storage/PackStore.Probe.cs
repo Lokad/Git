@@ -11,8 +11,8 @@ internal sealed partial class PackStore
 
     // A one-off comparison should not pay for a full index. A history
     // report can open hundreds of comparison cursors, so share the limit
-    // across them and switch to the cached index for sustained reads.
-    private int _remainingProbes = 32;
+    // across them. Short walks and known-file reads have their own bounds.
+    private int _remainingProbes = 16;
 
     // A probe owns both handles. Never cache a partial index. A miss,
     // a pack switch or an unsupported entry resumes normal lookup.
@@ -145,8 +145,8 @@ internal sealed partial class PackStore
             try
             {
                 token.ThrowIfCancellationRequested();
-                if (Volatile.Read(ref store._remainingProbes) > 0) Interlocked.Decrement(ref store._remainingProbes);
-                else if (lookup == IndexLookup.ProbeLarge) return null;
+                if (lookup == IndexLookup.ProbeLarge && Interlocked.Decrement(ref store._remainingProbes) < 0)
+                    return null;
                 int ordinal = firstOrdinal;
                 if (ordinal >= 0)
                 {
