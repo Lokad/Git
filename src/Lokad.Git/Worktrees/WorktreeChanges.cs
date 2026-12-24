@@ -145,8 +145,6 @@ internal sealed class WorktreeChanges(Repository repo, WorktreePaths paths, Canc
             token.ThrowIfCancellationRequested();
             var incoming = staged == next ? entry : next.GetValueOrDefault(name);
             if (!hard && incoming == entry) continue;
-            // Only reset can trust metadata. Checkout must not overwrite
-            // edits that preserve size and mtime.
             if (hard && recheck == null && entry == incoming && stats != null &&
                 stats.TryGetValue(entry, out var cached) && cached.Size > 0 &&
                 paths.MatchesIndex(name, entry, cached, ref checkedParent))

@@ -505,6 +505,50 @@ public sealed class CheckoutTests : IDisposable
     }
 
     [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void RefreshRestoresUnchangedPathsWithPreciseRestoredTimestamps(bool sha256, bool verify)
+    {
+        var source = Path.Combine(_root.FullName, "source");
+        var origin = Repository.Init(source, new() { Format = sha256 ? GitObjectFormat.Sha256 : GitObjectFormat.Sha1 });
+        var tip = Commit(origin, [], ("file", "one\n"));
+        origin.HardReset(tip, Ada);
+        Repository.Clone(source, Target);
+        var path = At("file");
+        var index = At(".git/index");
+        // Put both timestamps outside the racy window without sleeping.
+        var created = File.GetCreationTimeUtc(path);
+        File.SetLastWriteTimeUtc(path, created.AddTicks(-created.Ticks % TimeSpan.TicksPerSecond)
+            .AddSeconds(2).AddMilliseconds(123));
+        var stamp = File.GetLastWriteTimeUtc(path);
+        Repository.Open(Target).HardReset(tip, Ada, source);
+        File.SetLastWriteTimeUtc(index, stamp.AddSeconds(2));
+        var stats = new Dictionary<GitTreeEntry, IndexStat>();
+        var tracked = Assert.Single(WorktreeIndex.Read(index, origin.Format, default, stats: stats).Entries);
+        Assert.Equal(stamp, stats[tracked.File].Modified);
+        File.WriteAllText(path, "bad\n");
+        File.SetLastWriteTimeUtc(path, stamp);
+
+        var repo = Repository.Open(Target, new() { VerifyWorktreeContent = verify });
+        Assert.Equal(tracked.Path, Assert.Single(repo.CompareUnstaged(ignoreCrAtEol: true)).Path);
+        Assert.Single(repo.Status());
+        Assert.Single(repo.DiffUnstaged());
+        var next = Commit(origin, [tip], ("file", "one\n"), ("other", "two\n"));
+        origin.HardReset(next, Ada);
+        repo.HardReset(tip, Ada, source);
+        Assert.Equal("one\n", File.ReadAllText(path));
+        repo.Clean(new() { Delete = true, Directories = true, IncludeIgnored = true, ExpectedOrigin = source });
+        repo.Fetch("origin", Ada, new() { Prune = true });
+        repo.CheckoutDetached(next, Ada);
+        Assert.Equal(next, repo.Resolve("HEAD"));
+        Assert.Equal("one\n"u8.ToArray(), File.ReadAllBytes(path));
+        Assert.Equal("two\n"u8.ToArray(), File.ReadAllBytes(At("other")));
+        Assert.Empty(repo.CompareUnstaged());
+    }
+
+    [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public void CheckoutChecksContentBeforeDeletionOrReplacement(bool delete)

@@ -54,49 +54,25 @@ internal sealed class WorktreePaths
         Kind(directory + "/HEAD") == DiskKind.File && Kind(directory + "/objects") == DiskKind.Directory &&
         Kind(directory + "/refs") == DiskKind.Directory && readIndex?.ContainsKey(directory + "/HEAD") != true;
 
-    // Like Git's index preload, probe disjoint ranges of a large index.
-    // Keep path order and all content reads and writes on the caller's thread.
     internal IEnumerable<KeyValuePair<string, GitTreeEntry>> Unmatched(Dictionary<string, GitTreeEntry> files,
         Dictionary<GitTreeEntry, IndexStat>? stats, bool reading, CancellationToken token)
     {
         if (stats == null || stats.Count == 0) return files;
-        int workers = Math.Min(Math.Min(Environment.ProcessorCount, 16), files.Count / 1000);
-        if (workers < 2)
-        {
-            string? parent = null;
-            return files.Where(file => !Matches(file, ref parent));
-        }
-
-        var entries = files.ToArray();
-        try
-        {
-            Parallel.For(0, workers, part =>
-            {
-                string? parent = null;
-                int end = entries.Length * (part + 1) / workers;
-                for (int i = entries.Length * part / workers; i < end; i++)
-                    if (Matches(entries[i], ref parent)) entries[i] = default;
-            });
-        }
-        catch (AggregateException error)
-        {
-            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(error.InnerExceptions[0]);
-        }
-        return entries.Where(file => file.Key != null);
-
-        bool Matches(KeyValuePair<string, GitTreeEntry> file, ref string? parent)
+        string? parent = null;
+        return files.Where(file =>
         {
             token.ThrowIfCancellationRequested();
-            return stats.TryGetValue(file.Value, out var cached) && cached.Size > 0 &&
-                MatchesIndex(file.Key, file.Value, cached, ref parent, reading ? files : null);
-        }
+            return !stats.TryGetValue(file.Value, out var cached) || cached.Size == 0 ||
+                !MatchesIndex(file.Key, file.Value, cached, ref parent, reading ? files : null);
+        });
     }
 
-    // Only reuse a checked parent for consecutive metadata probes. Content
-    // reads and mutations still inspect the entire path independently.
+    // .NET has no portable equivalent of Git's ctime check. A matching stat
+    // permits a direct blob comparison, never a content-blind cache hit.
     internal bool MatchesIndex(string name, GitTreeEntry entry, IndexStat cached, ref string? checkedParent,
         Dictionary<string, GitTreeEntry>? readIndex = null)
     {
+        if (cached.Size > GitObject.BufferedLimit) return false;
         int slash = name.LastIndexOf('/');
         if (slash >= 0 && !name.AsSpan(0, slash).SequenceEqual(checkedParent))
         {
@@ -104,13 +80,18 @@ internal sealed class WorktreePaths
             checkedParent = name[..slash];
         }
         var file = new FileInfo(Full(name));
-        return file.Exists && (file.Attributes & FileAttributes.ReparsePoint) == 0 &&
-            file.Length == cached.Size && file.LastWriteTimeUtc == cached.Modified &&
-            // .NET doesn't expose Unix ctime. Treat coarse or backdated
-            // timestamps as suspect even outside the index race window.
-            cached.Modified.Ticks % TimeSpan.TicksPerSecond != 0 && cached.Modified >= file.CreationTimeUtc &&
-            (!FileMode || OperatingSystem.IsWindows() ||
-                file.UnixFileMode.HasFlag(UnixFileMode.UserExecute) == (entry.Mode == GitFileMode.Executable));
+        if (!file.Exists || (file.Attributes & FileAttributes.ReparsePoint) != 0 ||
+            file.Length != cached.Size || file.LastWriteTimeUtc != cached.Modified ||
+            FileMode && !OperatingSystem.IsWindows() &&
+                file.UnixFileMode.HasFlag(UnixFileMode.UserExecute) != (entry.Mode == GitFileMode.Executable))
+            return false;
+
+        // A short read, an edit or a newline conversion takes the ordinary
+        // path, which applies attributes and handles changes of file type.
+        using var handle = File.OpenHandle(file.FullName, System.IO.FileMode.Open, FileAccess.Read, FileShare.Read);
+        Span<byte> data = stackalloc byte[(int)cached.Size + 1];
+        return RandomAccess.Read(handle, data, 0) == cached.Size &&
+            GitObject.HashPayload(entry.Id.Format, GitObjectKind.Blob, data[..^1]) == entry.Id;
     }
 
     // A symlink or file replacing a directory hides the old indexed

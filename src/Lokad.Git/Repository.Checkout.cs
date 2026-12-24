@@ -23,9 +23,8 @@ public sealed partial class Repository
     /// <summary>Resets the current branch or detached HEAD, index and tracked files to an exact commit.
     /// Matching tracked files remain in place. Requires the effective origin URL in a clone.
     /// Untracked collisions must be cleaned separately.</summary>
-    /// <remarks>Enable <see cref="RepositoryOptions.VerifyWorktreeContent"/> to restore edits that
-    /// preserve file size, modification time and mode. Set core.fsync to index,reference
-    /// for explicit disk flushes of the index and file refs.</remarks>
+    /// <remarks>Checks tracked bytes even when timestamps match. Set core.fsync to
+    /// index,reference for explicit disk flushes of the index and file refs.</remarks>
     public void HardReset(ObjectId target, GitIdentity committer, string? expectedOrigin = null,
         CancellationToken cancellationToken = default)
     {

@@ -88,16 +88,13 @@ internal sealed class WorktreeReader(Repository repo, WorktreePaths paths,
         byte[]? captured = null)
     {
         long length = content.Length;
-        Span<byte> digest = stackalloc byte[32];
         if (captured == null && length <= GitObject.BufferedLimit)
         {
-            Span<byte> bytes = stackalloc byte[32 + (int)length];
-            int header = GitObject.WriteHeader(bytes, GitObjectKind.Blob, length);
-            bytes = bytes[..(header + (int)length)];
-            content.ReadExactly(bytes[header..]);
-            int size = CryptographicOperations.HashData(format.HashAlgorithm(), bytes, digest);
-            return new ObjectId(digest[..size]);
+            Span<byte> bytes = stackalloc byte[(int)length];
+            content.ReadExactly(bytes);
+            return GitObject.HashPayload(format, GitObjectKind.Blob, bytes);
         }
+        Span<byte> digest = stackalloc byte[32];
         using var hash = IncrementalHash.CreateHash(format.HashAlgorithm());
         Span<byte> prefix = stackalloc byte[32];
         hash.AppendData(prefix[..GitObject.WriteHeader(prefix, GitObjectKind.Blob, length)]);

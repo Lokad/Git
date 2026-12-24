@@ -89,19 +89,24 @@ public sealed class GitObject : IDisposable
 
     internal static void VerifyPayload(ObjectId id, GitObjectKind kind, ReadOnlySpan<byte> bytes)
     {
+        if (id != HashPayload(id.Format, kind, bytes)) throw new InvalidDataException("Git object hash mismatch.");
+    }
+
+    internal static ObjectId HashPayload(GitObjectFormat format, GitObjectKind kind, ReadOnlySpan<byte> bytes)
+    {
         if (bytes.Length > BufferedLimit) throw new ArgumentOutOfRangeException(nameof(bytes));
         Span<byte> canonical = stackalloc byte[32 + bytes.Length];
         int header = WriteHeader(canonical, kind, bytes.Length);
         bytes.CopyTo(canonical[header..]);
         canonical = canonical[..(header + bytes.Length)];
         Span<byte> digest = stackalloc byte[32];
-        int size = id.Format switch
+        int size = format switch
         {
             GitObjectFormat.Sha1 => SHA1.HashData(canonical, digest),
             GitObjectFormat.Sha256 => SHA256.HashData(canonical, digest),
-            _ => throw new ArgumentException("Expected a complete object ID.", nameof(id))
+            _ => throw new ArgumentOutOfRangeException(nameof(format))
         };
-        if (id != new ObjectId(digest[..size])) throw new InvalidDataException("Git object hash mismatch.");
+        return new ObjectId(digest[..size]);
     }
 
     private static GitObject Verified(ObjectId id, GitObjectKind kind, ArraySegment<byte> bytes, ReadOnlySpan<byte> digest)

@@ -31,8 +31,7 @@ else
 }
 ```
 
-Status, unstaged comparisons and hard reset can check file metadata in
-parallel on large indexes. Other local operations run on one thread.
+Local operations run on one thread.
 You can run [independent reads in parallel](docs/libgit2-performance.md#scaling-reads-across-cores)
 on the same `Repository`. Network transfers use asynchronous I/O.
 
@@ -212,15 +211,15 @@ compatible edits and raises `GitWorktreeConflictException` on conflicts.
 Checkout and hard reset refuse to overwrite untracked files. Hard reset
 leaves matching files in place.
 
-Checkout checks tracked file contents before replacement or removal.
-Status, unstaged diff and hard reset can reuse index entries when size,
-modification time and executable mode match. They recheck files as new as
-the index, timestamps with whole-second precision and modification times
-earlier than file creation. .NET does not expose Unix change time. An edit
-that restores a precise modification time can still escape these checks.
-Set `RepositoryOptions.VerifyWorktreeContent` to compare file contents
-regardless of timestamps while keeping ordinary history checks.
-`FullVerification` includes this check.
+Checkout checks tracked files before replacement or removal. Status,
+unstaged diff and hard reset read tracked files even when size, mode
+and modification time match. .NET lacks a portable Unix change-time
+check, so clean scans can cost more than Git on large working copies.
+
+By default, matching index metadata lets small files compare directly
+against their blob IDs. Differences go through the normal attribute and
+line-ending rules. `RepositoryOptions.VerifyWorktreeContent` bypasses
+this shortcut. `FullVerification` includes that option.
 
 By default, checkout and reset close the index, file refs and reflogs before
 renaming them. A power loss can lose recent changes. Set `core.fsync` to
