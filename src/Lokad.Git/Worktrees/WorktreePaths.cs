@@ -139,6 +139,14 @@ internal sealed class WorktreePaths
         }
     }
 
+    internal void RemoveTracked(string name, DiskKind kind, List<GitPath> changed)
+    {
+        CheckParents(name);
+        if (Kind(name) != kind) throw new GitWorktreeConflictException(name);
+        Delete(name, kind);
+        changed.Add(new GitPath(name));
+    }
+
     internal void Delete(string name, DiskKind kind)
     {
         string path = Full(name);

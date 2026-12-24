@@ -20,7 +20,7 @@ public sealed class GitWorktreeException : IOException
         : base("The working tree was partially updated. Inspect changed paths before retrying.", cause) =>
         ChangedPaths = changed.AsReadOnly();
 
-    /// <summary>Paths modified before the failure, in operation order.</summary>
+    /// <summary>Paths modified in operation order. The last write may be incomplete.</summary>
     public IReadOnlyList<GitPath> ChangedPaths { get; }
 }
 

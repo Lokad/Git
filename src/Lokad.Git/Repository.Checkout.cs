@@ -152,17 +152,18 @@ public sealed partial class Repository
         using var plan = new WorktreeChanges(repo, paths, token, stats);
         var next = plan.Prepare(head.Id, target, entries, hardReset, _validatedIndex);
         ObjectId checksum = default;
-        if (next == entries && refresh != null)
-            checksum = refresh.Stage(transaction, indexPath, token, repo.SyncIndex);
-        else
-            transaction.Stage(indexPath, stream =>
-                checksum = WorktreeIndex.Write(stream, Format, next, token, version, stats), token, repo.SyncIndex);
         repo._refs.StageUpdates(transaction, repo, updates, committer,
             hardReset ? $"reset: moving to {target}" : $"checkout: moving to {revision ?? target.ToString()}", token, allowRootRefs: true);
         var changed = new List<GitPath>();
         try
         {
             plan.Apply(changed, beforeWrite);
+            // Record the actual timestamps of files written in place.
+            if (next == entries && refresh != null)
+                checksum = refresh.Stage(transaction, indexPath, token, repo.SyncIndex);
+            else
+                transaction.Stage(indexPath, stream =>
+                    checksum = WorktreeIndex.Write(stream, Format, next, token, version, stats), token, repo.SyncIndex);
             transaction.Publish(token);
             // The dictionaries are read-only after publication. Bound retained
             // stat storage even when the new tree deleted most of the index.

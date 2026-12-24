@@ -142,6 +142,37 @@ public sealed class CheckoutTests : IDisposable
         Assert.Empty(Directory.GetDirectories(At(".git"), "checkout-*"));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ReplacementChecksCancellationAndReadsTheBlobBeforeUnlinking(bool cancel)
+    {
+        var repo = Repository.Init(Target);
+        var first = Commit(repo, [], ("a", "old"), ("b", "old"));
+        var next = Commit(repo, [first], ("a", "one"), ("b", "two"));
+        repo.HardReset(first, Ada);
+        var id = repo.EnumerateFiles(next).Single(e => e.Path == new GitPath("b")).Id.ToString();
+        var index = File.ReadAllBytes(At(".git/index"));
+        using var stop = new CancellationTokenSource();
+
+        var failure = Assert.Throws<GitWorktreeException>(() => repo.ChangeWorktree(null, next, Ada, null,
+            stop.Token, name =>
+            {
+                if (name != "b") return;
+                if (cancel) stop.Cancel();
+                else File.Delete(At($".git/objects/{id[..2]}/{id[2..]}"));
+            }));
+
+        if (cancel) Assert.IsType<OperationCanceledException>(failure.InnerException);
+        else Assert.IsType<GitObjectNotFoundException>(failure.InnerException);
+        Assert.Equal(new GitPath("a"), Assert.Single(failure.ChangedPaths));
+        Assert.Equal("one", File.ReadAllText(At("a")));
+        Assert.Equal("old", File.ReadAllText(At("b")));
+        Assert.Equal(index, File.ReadAllBytes(At(".git/index")));
+        Assert.Equal(first, repo.Resolve("HEAD"));
+        Assert.Empty(Directory.GetFiles(At(".git"), "*.lock", SearchOption.AllDirectories));
+    }
+
     [Fact]
     public void InterruptionsReportChangedPathsAndKeepPreviousHeadAndIndex()
     {

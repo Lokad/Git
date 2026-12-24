@@ -28,7 +28,8 @@ internal sealed class WorktreeWriter(Repository repo, WorktreePaths paths, Workt
         index.Commit(overwrite: false);
     }
 
-    internal void Create(string name, GitTreeEntry entry, string destination, CancellationToken token)
+    internal void Create(string name, GitTreeEntry entry, string destination, CancellationToken token,
+        List<GitPath>? replacing = null)
     {
         token.ThrowIfCancellationRequested();
         if (entry.Mode == GitFileMode.GitLink)
@@ -50,6 +51,13 @@ internal sealed class WorktreeWriter(Repository repo, WorktreePaths paths, Workt
         if (!conversion.Crlf) options.BufferSize = 1;
         if (!OperatingSystem.IsWindows() && entry.Mode == GitFileMode.Executable)
             options.UnixCreateMode = (UnixFileMode)0x1ff;
+        // Resolve the blob and attributes before unlinking the old file.
+        // CreateNew also refuses a link or file inserted after removal.
+        if (replacing != null)
+        {
+            token.ThrowIfCancellationRequested();
+            paths.RemoveTracked(name, DiskKind.File, replacing);
+        }
         using var output = new FileStream(destination, options);
         conversion.Checkout(stream, output, token);
     }

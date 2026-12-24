@@ -10,16 +10,18 @@ public sealed class GitWorktreeConflictException : InvalidOperationException
     public GitPath Path { get; }
 }
 
-// Prepare all replacement files in private storage and inspect every affected
-// path before touching the visible tree. Never recursively delete a directory.
+// Inspect every affected path before touching the visible tree. Stage new
+// paths privately and write regular replacements directly.
 internal sealed class WorktreeChanges(Repository repo, WorktreePaths paths, CancellationToken token,
     Dictionary<GitTreeEntry, IndexStat>? stats = null) : IDisposable
 {
     private readonly string _stage = Path.Combine(repo.GitDirectory, "checkout-" + Guid.NewGuid().ToString("N"));
-    private readonly Dictionary<string, (DiskKind Kind, string? Replacement)> _remove = new(paths.Comparer);
+    private readonly Dictionary<string, (DiskKind Kind, GitTreeEntry? Replacement)> _remove = new(paths.Comparer);
     private readonly HashSet<string> _prune = new(paths.Comparer);
     private sealed record Installation(string Name, string? Source, List<GitPath>? Children = null);
     private readonly List<Installation> _put = [];
+    private readonly PackStore.Cursor _cursor = repo.OpenCursor();
+    private WorktreeWriter? _writer;
     private bool _created;
 
     internal IndexSnapshot? ValidatedIndex { get; private set; }
@@ -119,11 +121,10 @@ internal sealed class WorktreeChanges(Repository repo, WorktreePaths paths, Canc
             Dictionary<string, GitTreeEntry> files, IReadOnlyList<string>? names) =>
             names == null ? files : names.Select(name => new KeyValuePair<string, GitTreeEntry>(name, files[name]));
 
-        using var cursor = repo.OpenCursor();
         var oldAttributes = hard ? null : new WorktreeAttributes(repo, paths, staged, token);
-        var old = oldAttributes == null ? null : new WorktreeWriter(repo, paths, oldAttributes, cursor);
+        var old = oldAttributes == null ? null : new WorktreeWriter(repo, paths, oldAttributes, _cursor);
         var attributes = new WorktreeAttributes(repo, paths, next, token);
-        var writer = new WorktreeWriter(repo, paths, attributes, cursor);
+        _writer = new WorktreeWriter(repo, paths, attributes, _cursor);
         if (stats is { Count: > 0 } && staged != next)
         {
             var edits = (only ?? staged.Keys.Concat(next.Keys)).Where(name =>
@@ -162,7 +163,7 @@ internal sealed class WorktreeChanges(Repository repo, WorktreePaths paths, Canc
                 if (incoming == default && !Directory.EnumerateFileSystemEntries(paths.Full(name)).Any()) _prune.Add(name);
                 continue;
             }
-            if (hard && incoming.Path == entry.Path && writer.Matches(name, incoming, kind, token, stats))
+            if (hard && incoming.Path == entry.Path && _writer.Matches(name, incoming, kind, token, stats))
             {
                 keep.Add(name);
                 continue;
@@ -174,9 +175,7 @@ internal sealed class WorktreeChanges(Repository repo, WorktreePaths paths, Canc
             if (kind == DiskKind.File && incoming.Path == entry.Path &&
                 incoming.Mode is GitFileMode.Regular or GitFileMode.Executable)
             {
-                string replacement = StagePath();
-                Write(name, incoming, replacement);
-                _remove.Add(name, (kind, replacement));
+                _remove.Add(name, (kind, incoming));
                 continue;
             }
             _remove.Add(name, (kind, null));
@@ -243,13 +242,13 @@ internal sealed class WorktreeChanges(Repository repo, WorktreePaths paths, Canc
             }
             return Path.Combine(_stage, Path.GetRandomFileName());
         }
+    }
 
-        void Write(string name, GitTreeEntry entry, string source)
-        {
-            writer.Create(name, entry, source, token);
-            if (stats != null && entry.Mode is GitFileMode.Regular or GitFileMode.Executable)
-                IndexStat.Record(stats, entry, IndexStat.FromFile(source));
-        }
+    private void Write(string name, GitTreeEntry entry, string path, List<GitPath>? replacing = null)
+    {
+        _writer!.Create(name, entry, path, token, replacing);
+        if (stats != null && entry.Mode is GitFileMode.Regular or GitFileMode.Executable)
+            IndexStat.Record(stats, entry, IndexStat.FromFile(path));
     }
 
     private DiskKind Inspect(string name, out string? missing)
@@ -286,11 +285,8 @@ internal sealed class WorktreeChanges(Repository repo, WorktreePaths paths, Canc
         {
             token.ThrowIfCancellationRequested();
             before?.Invoke(name);
-            paths.CheckParents(name);
-            if (paths.Kind(name) != kind) throw new GitWorktreeConflictException(name);
-            paths.Delete(name, kind);
-            changed.Add(new GitPath(name));
-            if (replacement != null) File.Move(replacement, paths.Full(name));
+            if (replacement is { } entry) Write(name, entry, paths.Full(name), changed);
+            else paths.RemoveTracked(name, kind, changed);
         }
         foreach (string name in _prune.OrderByDescending(n => n.Length))
         {
@@ -328,6 +324,7 @@ internal sealed class WorktreeChanges(Repository repo, WorktreePaths paths, Canc
 
     public void Dispose()
     {
+        _cursor.Dispose();
         if (_created) Directory.Delete(_stage, recursive: true);
     }
 }

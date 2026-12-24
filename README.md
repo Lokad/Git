@@ -266,9 +266,12 @@ protected.
 Status and diff can inspect a tracked bare repository if the enclosing
 index tracks its `HEAD`. Staging and worktree writes refuse to enter it.
 
-Keep other writers out of the worktree until the operation ends. Files
-change individually before index and ref publication. If a write fails or
-is cancelled, `GitWorktreeException.ChangedPaths` identifies completed changes.
+Keep other writers out of the worktree until the operation ends.
+Checkout and hard reset check for conflicts before updating files.
+They read each regular replacement blob before removing the old file,
+then write the new file directly. If a write fails or is cancelled,
+inspect `GitWorktreeException.ChangedPaths`. The last path can be
+missing or partially written. Index and ref publication follows the writes.
 
 ## Fetch from a remote
 
