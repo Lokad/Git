@@ -405,7 +405,9 @@ present on the receiver. A poll can succeed despite damage or missing
 objects deeper in local history, even after reopening or repacking.
 Shallow operations and exact requests can require a longer walk.
 For local shallow and exact fetches, a verified blob on the receiver can
-satisfy a tree entry even if the source copy is missing.
+satisfy a tree entry even if the source copy is missing. The fetch can
+reuse compressed entries across source packs. It writes loose objects
+and deltas whose bases fall outside the selected pack entries in full.
 
 With `FullVerification`, fetch walks selected history even on an unchanged
 poll. Ref updates check every reachable object under lock, including

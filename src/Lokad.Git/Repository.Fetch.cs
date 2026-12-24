@@ -105,7 +105,8 @@ public sealed partial class Repository
             else if (existing.Kind != kind)
                 throw new InvalidDataException("Object type disagrees with referring object.");
         }
-        if (!source._packs.TryCopySelection(needed, pack, token))
+        source._packs.CopySelection(needed, pack, token);
+        if (needed.Count != 0)
         {
             using var input = new PackStore.Cursor(source._packs);
             foreach (var id in needed)

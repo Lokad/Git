@@ -381,30 +381,36 @@ internal sealed partial class PackStore(string objectsDirectory, GitObjectFormat
                 yield return id;
     }
 
-    internal bool TryCopySelection(HashSet<ObjectId> selected, IncomingPack output,
-        CancellationToken token)
+    // Claim each requested ID once, leaving only loose objects to the caller.
+    internal void CopySelection(HashSet<ObjectId> remaining, IncomingPack output, CancellationToken token)
     {
-        if (selected.Count == 0) return true;
-        if (selected.Count > PackWriter.MaxMembers) throw new NotSupportedException("Too many objects in one pack.");
-        var first = selected.First();
-        foreach (var (index, pack, _) in OpenPacks(first, token, _indexes.Candidate(first, token).Path))
+        if (remaining.Count == 0) return;
+        if (remaining.Count > PackWriter.MaxMembers) throw new NotSupportedException("Too many objects in one pack.");
+        foreach (var (index, pack, _) in OpenPacks(null, token, null))
         {
-            if (selected.Count > index.Count) return false;
-            var positions = new long[selected.Count];
-            int i = 0;
-            foreach (var id in selected)
+            var positions = new long[Math.Min(remaining.Count, index.Count)];
+            // Search the smaller set. Removing an ID while enumerating a
+            // HashSet leaves the remaining entries in place.
+            var candidates = index.Count < remaining.Count ? index.Find("", token).Where(remaining.Contains) : remaining;
+            int count = 0;
+            foreach (var id in candidates)
             {
                 token.ThrowIfCancellationRequested();
                 long offset = index.FindOffset(id);
-                if (offset < 0) return false;
-                positions[i++] = offset;
+                if (offset < 0) continue;
+                positions[count++] = offset;
+                remaining.Remove(id);
             }
+            if (count == 0) continue;
+            Array.Resize(ref positions, count);
             Array.Sort(positions);
-            output.ImportIndexed(pack, index, positions, selected.Contains,
+            // Keep reference deltas only when their base was chosen from
+            // this pack. Mixing duplicate representations can create cycles.
+            output.ImportIndexed(pack, index, positions,
+                id => Array.BinarySearch(positions, index.FindOffset(id)) >= 0,
                 id => Read(index, pack, index.FindOffset(id), token), token);
-            return true;
+            if (remaining.Count == 0) return;
         }
-        return false;
     }
 
     // Always enumerate on a miss, including a stale suggestion. Retry a

@@ -17,10 +17,16 @@ public sealed class ShallowFetchTests : IDisposable
         return repo;
     }
 
+    public enum SnapshotLayout { LooseMetadata, SinglePack, TwoPacks }
+
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void SnapshotKeepsDeltasOnlyWithinTheSelection(bool sha256)
+    [InlineData(false, SnapshotLayout.LooseMetadata)]
+    [InlineData(true, SnapshotLayout.LooseMetadata)]
+    [InlineData(false, SnapshotLayout.SinglePack)]
+    [InlineData(true, SnapshotLayout.SinglePack)]
+    [InlineData(false, SnapshotLayout.TwoPacks)]
+    [InlineData(true, SnapshotLayout.TwoPacks)]
+    public void SnapshotKeepsDeltasOnlyWithinTheSelection(bool sha256, SnapshotLayout layout)
     {
         using var source = new ReaderFixture(sha256, false);
         var omitted = PackFixture.Blob("a"u8.ToArray(), sha256);
@@ -28,8 +34,14 @@ public sealed class ShallowFetchTests : IDisposable
         var second = PackFixture.Blob("abc"u8.ToArray(), sha256);
         var tree = source.Tree(("100644 a", first.Id), ("100644 b", second.Id));
         var tip = ObjectId.Parse(source.Commit(tree, null, 1700000000, "snapshot\n"));
-        PackFixture.Write(Path.Combine(source.DirectoryPath, "objects", "pack"), sha256,
-            [omitted, first, second, source.Objects[^2], source.Objects[^1]], (stream, i) =>
+        string packs = Path.Combine(source.DirectoryPath, "objects", "pack");
+        // The commit and tree can be loose, co-located with the blobs, or
+        // in another pack. Duplicate the tree to exercise ID deduplication.
+        if (layout == SnapshotLayout.TwoPacks) PackFixture.Write(packs, sha256, [source.Objects[^2], source.Objects[^1]]);
+        List<(string Id, string Type, byte[] Data)> objects = [omitted, first, second];
+        if (layout != SnapshotLayout.LooseMetadata) objects.Add(source.Objects[^2]);
+        if (layout == SnapshotLayout.SinglePack) objects.Add(source.Objects[^1]);
+        PackFixture.Write(packs, sha256, objects, (stream, i) =>
         {
             if (i == 0) PackFixture.WriteEntry(stream, 3, omitted.Data);
             if (i == 1) PackFixture.WriteEntry(stream, 7, [1, 2, 0x90, 1, 1, (byte)'b'], Convert.FromHexString(omitted.Id));
