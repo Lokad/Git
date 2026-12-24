@@ -129,13 +129,24 @@ public sealed class WorktreeIndexTests
         File.SetLastWriteTimeUtc(path, stamp); // First entry is racily clean.
 
         var stats = new Dictionary<GitTreeEntry, IndexStat>();
-        var index = WorktreeIndex.Read(path, id.Format, default, stats: stats, retainEncoding: true);
-        IndexStat.Record(stats, entries[1].File, expected[entries[1].File]);
-        using var refreshed = new MemoryStream();
-        index.Refresh!.Write(refreshed, default);
+        using (var transaction = new MetadataTransaction())
+        {
+            transaction.Reserve(path);
+            var index = WorktreeIndex.Read(path, id.Format, default, stats: stats, retainEncoding: true);
+            IndexStat.Record(stats, entries[1].File, expected[entries[1].File]);
+            index.Refresh!.Stage(transaction, path, default);
+            transaction.Publish(default);
+        }
         using var full = new MemoryStream();
-        WorktreeIndex.Write(full, id.Format, entries, default, version, expected);
-        Assert.Equal(full.ToArray(), refreshed.ToArray());
+        var checksum = WorktreeIndex.Write(full, id.Format, entries, default, version, expected);
+        Assert.Equal(full.ToArray(), File.ReadAllBytes(path));
+
+        // The next refresh should only take the lock.
+        using var repeat = new MetadataTransaction((step, _) => Assert.Equal(MetadataWriteStep.Lock, step));
+        repeat.Reserve(path);
+        var clean = WorktreeIndex.Read(path, id.Format, default, stats: new(), retainEncoding: true);
+        Assert.Equal(checksum, clean.Refresh!.Stage(repeat, path, default));
+        repeat.Publish(default);
     }
 
     [Fact]

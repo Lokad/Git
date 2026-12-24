@@ -151,11 +151,11 @@ public sealed partial class Repository
         using var plan = new WorktreeChanges(repo, paths, token, stats);
         var next = plan.Prepare(head.Id, target, entries, hardReset, _validatedIndex);
         ObjectId checksum = default;
-        transaction.Stage(indexPath, stream =>
-        {
-            checksum = next == entries && refresh != null ? refresh.Write(stream, token)
-                : WorktreeIndex.Write(stream, Format, next, token, version, stats);
-        }, token);
+        if (next == entries && refresh != null)
+            checksum = refresh.Stage(transaction, indexPath, token);
+        else
+            transaction.Stage(indexPath, stream =>
+                checksum = WorktreeIndex.Write(stream, Format, next, token, version, stats), token);
         repo._refs.StageUpdates(transaction, repo, updates, committer,
             hardReset ? $"reset: moving to {target}" : $"checkout: moving to {revision ?? target.ToString()}", token, allowRootRefs: true);
         var changed = new List<GitPath>();

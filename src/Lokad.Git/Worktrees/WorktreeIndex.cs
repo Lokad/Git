@@ -99,9 +99,9 @@ internal static class WorktreeIndex
 
     // Only the stat fields can change when reset returns the original
     // entries. Reuse their validated encoding and omit optional extensions.
-    internal sealed class StatRefresh(Memory<byte> body, GitObjectFormat format, Dictionary<GitTreeEntry, IndexStat> stats)
+    internal sealed class StatRefresh(Memory<byte> body, ObjectId original, Dictionary<GitTreeEntry, IndexStat> stats)
     {
-        internal ObjectId Write(Stream output, CancellationToken token)
+        internal ObjectId Stage(MetadataTransaction transaction, string path, CancellationToken token)
         {
             foreach (var stat in stats.Values)
             {
@@ -109,10 +109,17 @@ internal static class WorktreeIndex
                 if (stat.Offset < 12) throw Invalid();
                 stat.Write(body.Span.Slice(stat.Offset, 40));
             }
-            output.Write(body.Span);
-            var digest = CryptographicOperations.HashData(format.HashAlgorithm(), body.Span);
-            output.Write(digest);
-            return new ObjectId(digest);
+            // The index lock still covers the verified input. A clean reset
+            // can leave it in place without backing it up and flushing a copy.
+            var digest = CryptographicOperations.HashData(original.Format.HashAlgorithm(), body.Span);
+            var checksum = new ObjectId(digest);
+            if (checksum != original)
+                transaction.Stage(path, output =>
+                {
+                    output.Write(body.Span);
+                    output.Write(digest);
+                }, token);
+            return checksum;
         }
     }
 
@@ -225,7 +232,7 @@ internal static class WorktreeIndex
         }
 
         var refresh = refreshStats == null ? null
-            : new StatRefresh(buffer[..(data.Length - size - body.Length)], format, refreshStats);
+            : new StatRefresh(buffer[..(data.Length - size - body.Length)], new ObjectId(data[^size..]), refreshStats);
         // Uppercase extensions are optional caches. Lowercase signatures
         // change the meaning of the index (for example split or sparse).
         while (!body.IsEmpty)
