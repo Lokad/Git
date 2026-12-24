@@ -84,7 +84,7 @@ internal sealed class WorktreeReader(Repository repo, WorktreePaths paths,
         }
     }
 
-    private static ObjectId HashBlob(Stream content, GitObjectFormat format, CancellationToken token,
+    internal static ObjectId HashBlob(Stream content, GitObjectFormat format, CancellationToken token,
         byte[]? captured = null)
     {
         long length = content.Length;

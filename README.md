@@ -212,11 +212,12 @@ compatible edits and raises `GitWorktreeConflictException` on conflicts.
 Checkout and hard reset refuse to overwrite untracked files. Hard reset
 leaves matching files in place.
 
-By default, status, unstaged diff, checkout and hard reset trust the index when
-a regular file's size, modification time and applicable executable mode
-match. Files as new as the index are read again. If a tool restores an
-older timestamp after a same-size edit, checkout can overwrite the edit
-and hard reset can leave it in place.
+Checkout checks tracked file contents before replacement or removal.
+Status, unstaged diff and hard reset can reuse index entries when size,
+modification time and executable mode match. They recheck files as new as
+the index, timestamps with whole-second precision and modification times
+earlier than file creation. .NET does not expose Unix change time. An edit
+that restores a precise modification time can still escape these checks.
 Set `RepositoryOptions.VerifyWorktreeContent` to compare file contents
 regardless of timestamps while keeping ordinary history checks.
 `FullVerification` includes this check.

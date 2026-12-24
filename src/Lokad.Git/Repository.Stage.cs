@@ -6,6 +6,7 @@ public sealed record GitStatusEntry(GitPath Path, GitChange? Staged, GitChange? 
 
 public sealed partial class Repository
 {
+    internal bool FullVerification => _layout.FullVerification;
     internal bool SyncIndex => _layout.MetadataFsync.Index;
     private string IndexPath => Path.Combine(GitDirectory, "index");
 

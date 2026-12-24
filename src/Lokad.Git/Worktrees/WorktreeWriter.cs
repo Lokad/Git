@@ -69,12 +69,21 @@ internal sealed class WorktreeWriter(Repository repo, WorktreePaths paths, Workt
             File.GetUnixFileMode(path).HasFlag(UnixFileMode.UserExecute) != (entry.Mode == GitFileMode.Executable))
             return false;
         var current = stats == null || entry.Mode == GitFileMode.SymbolicLink ? default : IndexStat.FromFile(path);
-        using var blob = repo.ReadBlob(entry.Id, token, cursor);
-        using var disk = File.OpenRead(path);
-        using var compare = new Comparison(disk);
         var conversion = entry.Mode == GitFileMode.SymbolicLink ? default : attributes.For(name, token);
-        conversion.Checkout(blob.Content, compare, token);
-        if (!compare.Equal || disk.ReadByte() != -1) return false;
+        using var disk = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, bufferSize: 1);
+        // Without newline conversion the index ID already describes the
+        // expected bytes. Only strict verification needs the stored blob too.
+        if (!conversion.Crlf && !repo.FullVerification)
+        {
+            if (WorktreeReader.HashBlob(disk, repo.Format, token) != entry.Id || disk.ReadByte() != -1) return false;
+        }
+        else
+        {
+            using var blob = repo.ReadBlob(entry.Id, token, cursor);
+            using var compare = new Comparison(disk);
+            conversion.Checkout(blob.Content, compare, token);
+            if (!compare.Equal || disk.ReadByte() != -1) return false;
+        }
         if (current != default) IndexStat.Record(stats!, entry, current);
         return true;
     }

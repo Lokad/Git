@@ -106,6 +106,9 @@ internal sealed class WorktreePaths
         var file = new FileInfo(Full(name));
         return file.Exists && (file.Attributes & FileAttributes.ReparsePoint) == 0 &&
             file.Length == cached.Size && file.LastWriteTimeUtc == cached.Modified &&
+            // .NET doesn't expose Unix ctime. Treat coarse or backdated
+            // timestamps as suspect even outside the index race window.
+            cached.Modified.Ticks % TimeSpan.TicksPerSecond != 0 && cached.Modified >= file.CreationTimeUtc &&
             (!FileMode || OperatingSystem.IsWindows() ||
                 file.UnixFileMode.HasFlag(UnixFileMode.UserExecute) == (entry.Mode == GitFileMode.Executable));
     }

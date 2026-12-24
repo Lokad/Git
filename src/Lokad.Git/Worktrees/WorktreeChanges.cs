@@ -144,18 +144,17 @@ internal sealed class WorktreeChanges(Repository repo, WorktreePaths paths, Canc
             token.ThrowIfCancellationRequested();
             var incoming = staged == next ? entry : next.GetValueOrDefault(name);
             if (!hard && incoming == entry) continue;
-            // Checkout checks the old file for edits. Reset can keep a clean
-            // file only if it also matches the target. Apply rechecks paths.
-            bool clean = recheck == null && (!hard || entry == incoming) &&
-                stats != null && stats.TryGetValue(entry, out var cached) && cached.Size > 0 &&
-                paths.MatchesIndex(name, entry, cached, ref checkedParent);
-            if (hard && clean)
+            // Only reset can trust metadata. Checkout must not overwrite
+            // edits that preserve size and mtime.
+            if (hard && recheck == null && entry == incoming && stats != null &&
+                stats.TryGetValue(entry, out var cached) && cached.Size > 0 &&
+                paths.MatchesIndex(name, entry, cached, ref checkedParent))
             {
                 keep.Add(name);
                 continue;
             }
             recheck?.Add(name);
-            var kind = clean ? DiskKind.File : Inspect(name, out _);
+            var kind = Inspect(name, out _);
             if (kind == DiskKind.Missing) continue;
             if (kind == DiskKind.Directory)
             {
@@ -168,7 +167,7 @@ internal sealed class WorktreeChanges(Repository repo, WorktreePaths paths, Canc
                 keep.Add(name);
                 continue;
             }
-            if (!clean && old != null && !old.Matches(name, entry, kind, token))
+            if (old != null && !old.Matches(name, entry, kind, token))
                 throw new GitWorktreeConflictException(name);
             // An in-place edit needs neither an empty-directory pass nor a
             // second walk of the same parents to install the staged file.

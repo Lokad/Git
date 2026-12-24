@@ -434,9 +434,9 @@ public sealed class CheckoutTests : IDisposable
         Assert.Equal(new GitPath("b"), Assert.Single(repo.CompareUnstaged()).Path);
     }
 
-    private (Repository Repo, ObjectId Tip) EditWithRestoredTimestamp(bool racy)
+    private (Repository Repo, ObjectId Tip) EditWithRestoredTimestamp(bool racy, bool sha256)
     {
-        var repo = Repository.Init(Target);
+        var repo = Repository.Init(Target, new() { Format = sha256 ? GitObjectFormat.Sha256 : GitObjectFormat.Sha1 });
         var tip = Commit(repo, [], ("file", "good"));
         repo.HardReset(tip, Ada);
         var stamp = new DateTime(2010, 1, 1, 0, 0, 0, DateTimeKind.Utc);
@@ -449,49 +449,46 @@ public sealed class CheckoutTests : IDisposable
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void CheckoutRechecksRacyOrStrictFilesBeforeReplacingThem(bool racy)
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void RechecksRacyOrBackdatedFilesBeforeReplacingThem(bool racy, bool sha256)
     {
-        var (repo, tip) = EditWithRestoredTimestamp(racy);
+        var (repo, tip) = EditWithRestoredTimestamp(racy, sha256);
         var next = Commit(repo, [tip], ("file", "next"));
-        RepositoryOptions[] strict = [new() { VerifyWorktreeContent = true }, new() { FullVerification = true }];
-        foreach (var options in strict)
+        RepositoryOptions[] modes = [new(), new() { VerifyWorktreeContent = true }, new() { FullVerification = true }];
+        foreach (var options in modes)
         {
             var reader = Repository.Open(Target, options);
+            Assert.Single(reader.Status());
+            Assert.Single(reader.CompareUnstaged(ignoreCrAtEol: true));
+            Assert.Single(reader.DiffUnstaged());
             Assert.Throws<GitWorktreeConflictException>(() => reader.CheckoutDetached(next, Ada));
+            Assert.Equal("oops", File.ReadAllText(At("file")));
+            Assert.Equal(tip, reader.Resolve("HEAD"));
         }
-        Assert.Equal("oops", File.ReadAllText(At("file")));
+        repo.HardReset(tip, Ada);
+        Assert.Equal("good", File.ReadAllText(At("file")));
         Assert.Equal(tip, repo.Resolve("HEAD"));
-
-        if (racy)
-            Assert.Throws<GitWorktreeConflictException>(() => repo.CheckoutDetached(next, Ada));
-        else
-            Assert.Equal(next, repo.CheckoutDetached(next, Ada));
-        Assert.Equal(racy ? "oops" : "next", File.ReadAllText(At("file")));
     }
 
     [Theory]
-    [InlineData(false)]
     [InlineData(true)]
-    public void TrustsMatchingFileMetadataOnlyWhenOlderThanTheIndex(bool racy)
+    [InlineData(false)]
+    public void CheckoutChecksContentBeforeDeletionOrReplacement(bool delete)
     {
-        var (repo, tip) = EditWithRestoredTimestamp(racy);
-        Assert.Equal(racy, repo.CompareUnstaged().Count != 0);
-        repo = Repository.Open(Target);
-        Assert.Equal(racy, repo.Status().Count != 0);
-        Assert.Equal(racy, repo.CompareUnstaged().Count != 0);
-        Assert.Equal(racy, repo.DiffUnstaged().Any());
-        var global = At(".git/global");
-        File.WriteAllText(global, "");
-        var strict = Repository.Open(Target, new() { VerifyWorktreeContent = true, GlobalConfigPath = global });
-        Assert.Single(Repository.Open(Target, new() { FullVerification = true, GlobalConfigPath = global }).Status());
-        Assert.Single(strict.Status());
-        Assert.Single(strict.CompareUnstaged());
+        var repo = Repository.Init(Target);
+        var tip = Commit(repo, [], ("file", "good"));
+        var next = delete ? Commit(repo, [tip]) : Commit(repo, [tip], ("file", "next"));
         repo.HardReset(tip, Ada);
-        Assert.Equal(racy ? "good" : "oops", File.ReadAllText(At("file")));
-        strict.HardReset(tip, Ada);
-        Assert.Equal("good", File.ReadAllText(At("file")));
+        var stamp = File.GetLastWriteTimeUtc(At("file"));
+        File.SetLastWriteTimeUtc(At(".git/index"), stamp.AddSeconds(2));
+        File.WriteAllText(At("file"), "oops");
+        File.SetLastWriteTimeUtc(At("file"), stamp);
+        Assert.Throws<GitWorktreeConflictException>(() => repo.CheckoutDetached(next, Ada));
+        Assert.Equal("oops", File.ReadAllText(At("file")));
+        Assert.Equal(tip, repo.Resolve("HEAD"));
     }
 
     [Fact]
