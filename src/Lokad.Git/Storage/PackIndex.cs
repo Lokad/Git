@@ -7,6 +7,8 @@ using Microsoft.Win32.SafeHandles;
 
 namespace Lokad.Git;
 
+internal enum PackIndexMode { Membership, Read, Verify }
+
 // One immutable v2 index. Keep names in Git's search order and build the reverse
 // mapping once for OFS_DELTA and for the exact compressed extent of each entry.
 internal sealed class PackIndex
@@ -22,7 +24,7 @@ internal sealed class PackIndex
     private readonly long[] _offsets = [];
     private readonly int[] _ordinals = [];
 
-    // After checking the index checksum, we no longer need its CRC32 table.
+    // After loading the index, we no longer need its CRC32 table.
     // For dense packs, reuse those four bytes per object to keep adjacent
     // offsets together in pack order. The original offsets stay in ID order.
     private Span<int> StartsByRank => MemoryMarshal.Cast<byte, int>(_positions.AsSpan(0, _count * 4));
@@ -34,7 +36,7 @@ internal sealed class PackIndex
     internal bool MembershipOnly { get; }
 
     internal PackIndex(SafeFileHandle file, GitObjectFormat format, long byteLimit, CancellationToken token,
-        bool membershipOnly = false)
+        PackIndexMode mode = PackIndexMode.Verify)
     {
         LastWriteTimeUtc = File.GetLastWriteTimeUtc(file);
         _hashSize = format.ByteLength();
@@ -57,21 +59,25 @@ internal sealed class PackIndex
         header.CopyTo(_data);
         // An unchanged fetch only needs exact name lookups. Keep this
         // immutable view in the normal cache until a reader needs the pack.
-        MembershipOnly = membershipOnly;
-        using var checksum = MembershipOnly ? null : IncrementalHash.CreateHash(format.HashAlgorithm());
+        MembershipOnly = mode == PackIndexMode.Membership;
+        using var checksum = mode == PackIndexMode.Verify ? IncrementalHash.CreateHash(format.HashAlgorithm()) : null;
         checksum?.AppendData(header);
         ReadTable(file, NamesStart, _data.AsSpan(NamesStart), checksum, token);
         ReadTable(file, _data.Length, _positions, checksum, token, _hashSize);
-        if (checksum == null)
+        if (MembershipOnly)
         {
             _last = 12;
             return;
         }
-        Span<byte> digest = stackalloc byte[32];
-        if (!_positions.AsSpan(^_hashSize).SequenceEqual(digest[..checksum.GetHashAndReset(digest)]))
-            throw new InvalidDataException("Invalid pack index checksum.");
-
-        ValidateNames(token);
+        // Ordinary reads check the fanout, pack association and offsets.
+        // Audit the entire name table and checksum only for explicit verification.
+        if (checksum != null)
+        {
+            Span<byte> digest = stackalloc byte[32];
+            if (!_positions.AsSpan(^_hashSize).SequenceEqual(digest[..checksum.GetHashAndReset(digest)]))
+                throw new InvalidDataException("Invalid pack index checksum.");
+            ValidateNames(token);
+        }
         // Map each 16-byte bucket to an ordinal in dense packs. Fall back
         // to sorted offsets if a collision, sparse pack or size limit makes
         // this representation unsuitable.

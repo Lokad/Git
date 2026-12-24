@@ -6,7 +6,7 @@ public sealed class RepositoryOptions
     /// <summary>
     /// Use commit objects for ancestry checks, walk the entire excluded
     /// history on a fresh two-dot range,
-    /// validate whole pack indexes, hash every version in a delta chain
+    /// verify pack index checksums and name ordering, hash every version in a delta chain
     /// and compare every packed reference byte before reusing a parsed table.
     /// By default a short range can probe only the required index entries
     /// and stop at the excluded tip. Lookups can check just the packed

@@ -9,7 +9,7 @@ public sealed class RangeIndexTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void ShortRangesCanSkipTheIndexChecksumWithoutPublishingAPartialIndex(bool sha256)
+    public void OnlyStrictRangesRequireTheFullIndexChecksum(bool sha256)
     {
         using var fixture = new ReaderFixture(sha256, true);
         string index = Directory.GetFiles(Packs(fixture), "*.idx").Single();
@@ -20,11 +20,12 @@ public sealed class RangeIndexTests
         var right = ObjectId.Parse(fixture.TipId);
         var repo = Repository.Open(fixture.DirectoryPath);
         Assert.Equal([right, ObjectId.Parse(fixture.TaggedCommitId)], repo.WalkRange(left, right).Select(c => c.Id));
-        Assert.Throws<InvalidDataException>(() => repo.ReadObject(right));
+        using var commit = repo.ReadObject(right);
+        Assert.Equal(GitObjectKind.Commit, commit.Kind);
+        Assert.Equal(right, repo.WalkRange(left, right, symmetric: true).First().Id);
         var strict = Repository.Open(fixture.DirectoryPath, new RepositoryOptions { FullVerification = true });
         Assert.Throws<InvalidDataException>(() => strict.WalkRange(left, right).First());
-        Assert.Throws<InvalidDataException>(() =>
-            Repository.Open(fixture.DirectoryPath).WalkRange(left, right, symmetric: true).First());
+        Assert.Throws<InvalidDataException>(() => strict.WalkRange(left, right, symmetric: true).First());
     }
 
     [Theory]
@@ -34,7 +35,6 @@ public sealed class RangeIndexTests
     [InlineData("pack count")]
     [InlineData("pack trailer")]
     [InlineData("offset")]
-    [InlineData("bad crc")]
     [InlineData("payload")]
     public void ShortWalkChecksThePackAndTheRequestedEntry(string damage)
     {
@@ -56,7 +56,6 @@ public sealed class RangeIndexTests
             case "pack count": data[11]--; break;
             case "pack trailer": data[^1] ^= 1; break;
             case "offset": BinaryPrimitives.WriteInt32BigEndian(table.AsSpan(position), 11); break;
-            case "bad crc": table[crc] ^= 1; break;
             case "payload": data[offset + 8] ^= 1; break;
         }
         File.WriteAllBytes(index, table);

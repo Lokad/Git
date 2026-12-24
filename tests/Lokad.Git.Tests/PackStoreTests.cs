@@ -17,7 +17,7 @@ public sealed class PackStoreTests : IDisposable
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void MembershipChecksDeferFullIndexValidationUntilReading(bool sha256)
+    public void OnlyFullVerificationRequiresThePackIndexChecksum(bool sha256)
     {
         var format = sha256 ? GitObjectFormat.Sha256 : GitObjectFormat.Sha1;
         var row = PackFixture.Blob("content"u8.ToArray(), sha256);
@@ -32,10 +32,13 @@ public sealed class PackStoreTests : IDisposable
         using var cursor = new PackStore.Cursor(store);
         Assert.True(cursor.Contains(id, default, loose));
         Assert.Null(cursor.TryReadActiveOrCached(id, default));
-        Assert.Throws<InvalidDataException>(() => cursor.TryRead(id, default));
-        Assert.Throws<InvalidDataException>(() => store.TryRead(id, default));
+        using var viaCursor = cursor.TryRead(id, default);
+        using var direct = store.TryRead(id, default);
+        Assert.Equal(id, viaCursor!.Id);
+        Assert.Equal(id, direct!.Id);
         using var strict = new PackStore.Cursor(new PackStore(_objects.FullName, format));
         Assert.Throws<InvalidDataException>(() => strict.Contains(id, default, loose));
+        Assert.Throws<InvalidDataException>(() => strict.TryRead(id, default));
     }
 
     [Fact]
@@ -1106,7 +1109,8 @@ public sealed class PackStoreTests : IDisposable
         });
 
         byte[] bytes = File.ReadAllBytes(index);
-        bytes[^1] ^= 1;
+        // The trailer must still bind the index to the open pack.
+        bytes[^(format.ByteLength() + 1)] ^= 1;
         File.WriteAllBytes(index, bytes);
         File.SetLastWriteTimeUtc(index, DateTime.UtcNow.AddMinutes(-2));
         Assert.Throws<InvalidDataException>(() => store.TryRead(id, default));

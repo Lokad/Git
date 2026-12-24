@@ -628,7 +628,9 @@ internal sealed partial class PackStore(string objectsDirectory, GitObjectFormat
             PackIndex index;
             try
             {
-                index = new PackIndex(file, format, CacheLimit, token, membershipOnly);
+                var mode = fullVerification ? PackIndexMode.Verify :
+                    membershipOnly ? PackIndexMode.Membership : PackIndexMode.Read;
+                index = new PackIndex(file, format, CacheLimit, token, mode);
             }
             catch (EndOfStreamException error)
             {

@@ -99,8 +99,9 @@ By default, short ranges may skip excluded history. Lookups may inspect
 only relevant pack index entries and packed refs. A fetch can check
 membership using object IDs and offsets without checking the whole
 index checksum or building the reverse index.
-An ordinary object read loads the complete index when needed. Damage
-outside those reads can go unnoticed. On Linux,
+Ordinary reads check pack headers, offsets and the association between
+a pack and its index. Use `FullVerification` to check the index checksum
+and name ordering. Damage outside ordinary reads can go unnoticed. On Linux,
 packed ref lookups and known pack misses can reuse unchanged metadata
 for up to one second. In-place edits that preserve that metadata can go
 unnoticed until expiry. Loose refs are checked on each lookup.
