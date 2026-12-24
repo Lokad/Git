@@ -566,19 +566,6 @@ internal sealed partial class PackStore(string objectsDirectory, GitObjectFormat
         return file.Exists && file.Length == cached.IndexLength && file.LastWriteTimeUtc == cached.LastWriteTimeUtc;
     }
 
-    internal void VerifyPack(string path, CancellationToken token)
-    {
-        using var file = RepositoryFile.OpenRead(path);
-        var index = new PackIndex(file, format, CacheLimit, token);
-        using var data = RepositoryFile.OpenRead(Path.ChangeExtension(path, ".pack"));
-        using var pack = new PackReader(data, RandomAccess.GetLength(data));
-        index.ValidatePack(pack);
-        foreach (var id in index.Find("", token))
-        {
-            using var obj = Read(index, pack, index.FindOffset(id), token);
-        }
-    }
-
     private static SafeFileHandle? TryOpen(string path)
     {
         try
