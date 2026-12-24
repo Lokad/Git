@@ -298,6 +298,19 @@ public sealed class StagingTests : IDisposable
     }
 
     [Fact]
+    public void StagingRejectsReplacingATrackedControlFileWithALink()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        var repo = Repository.Init(Root);
+        Put(".gitmodules", "");
+        repo.StageAll();
+        File.Delete(At(".gitmodules"));
+        File.CreateSymbolicLink(At(".gitmodules"), "target");
+        Assert.Throws<InvalidDataException>(() => repo.Stage(new(".gitmodules")));
+        Assert.Equal(GitFileMode.Regular, Assert.Single(repo.ReadIndex()).File.Mode);
+    }
+
+    [Fact]
     public void StagingOnePathResolvesOnlyItsConflict()
     {
         var repo = Repository.Init(Root);

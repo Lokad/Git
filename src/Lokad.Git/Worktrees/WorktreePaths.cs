@@ -56,15 +56,15 @@ internal sealed class WorktreePaths
         Kind(directory + "/refs") == DiskKind.Directory && readIndex?.ContainsKey(directory + "/HEAD") != true;
 
     // Only the bytes can establish a match. Hard reset compares checkout
-    // bytes, while status and unstaged diffs compare canonical content.
+    // bytes, while staging, status and diffs compare canonical content.
     internal bool MatchesIndex(string name, GitTreeEntry entry, Dictionary<GitTreeEntry, IndexStat>? stats,
         WorktreeAttributes attributes, ref string? checkedParent, CancellationToken token,
-        Dictionary<string, GitTreeEntry>? readIndex = null)
+        bool exact, Dictionary<string, GitTreeEntry>? readIndex = null)
     {
         if (entry.Mode is not (GitFileMode.Regular or GitFileMode.Executable)) return false;
         var cached = stats?.GetValueOrDefault(entry) ?? default;
         // A reset also fills in missing index metadata.
-        if (readIndex == null && stats != null && cached.Size == 0) return false;
+        if (exact && stats != null && cached.Size == 0) return false;
         int slash = name.LastIndexOf('/');
         if (slash >= 0 && !name.AsSpan(0, slash).SequenceEqual(checkedParent))
         {
@@ -90,7 +90,6 @@ internal sealed class WorktreePaths
             data = data[..length];
             // On a canonical comparison with no CRLF, conversion cannot
             // change any bytes. Hard reset always honors the current rules.
-            bool exact = readIndex == null;
             bool crlf = !exact && data.IndexOf("\r\n"u8) >= 0;
             if (exact || crlf || cached.Size is not (> 0 and <= GitObject.BufferedLimit))
             {

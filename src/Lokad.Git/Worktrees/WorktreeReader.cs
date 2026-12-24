@@ -9,6 +9,8 @@ internal sealed class WorktreeReader(Repository repo, WorktreePaths paths,
 {
     private readonly WorktreeAttributes _attributes = new(repo, paths, index, token, preferWorking: true);
 
+    private string? _stagingParent;
+
     internal IEnumerable<GitChange> Changes(HashSet<GitPath>? conflicts = null,
         Func<Stream, byte[]>? inspect = null)
     {
@@ -17,7 +19,7 @@ internal sealed class WorktreeReader(Repository repo, WorktreePaths paths,
         {
             token.ThrowIfCancellationRequested();
             if (conflicts?.Contains(entry.Path) == true ||
-                paths.MatchesIndex(name, entry, stats, _attributes, ref checkedParent, token, index)) continue;
+                paths.MatchesIndex(name, entry, stats, _attributes, ref checkedParent, token, exact: false, index)) continue;
             var disk = Read(name, entry, false, inspect);
             if (disk != entry) yield return new GitChange(entry, disk);
         }
@@ -27,6 +29,10 @@ internal sealed class WorktreeReader(Repository repo, WorktreePaths paths,
         Func<Stream, byte[]>? inspect = null)
     {
         token.ThrowIfCancellationRequested();
+        // Staging must protect nested repositories even when tracked.
+        // Recheck changed files through the normal write and verification path.
+        if (write && previous is { } staged &&
+            paths.MatchesIndex(name, staged, stats, _attributes, ref _stagingParent, token, exact: false)) return staged;
         var kind = paths.Inspect(name, !write && previous.HasValue ? index : null);
         if (kind == DiskKind.Missing) return null;
         if (kind == DiskKind.Directory)

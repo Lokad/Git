@@ -145,7 +145,8 @@ internal sealed class WorktreeChanges(Repository repo, WorktreePaths paths, Canc
             token.ThrowIfCancellationRequested();
             var incoming = staged == next ? entry : next.GetValueOrDefault(name);
             if (!hard && incoming == entry) continue;
-            if (scan && entry == incoming && paths.MatchesIndex(name, entry, stats, attributes, ref checkedParent, token))
+            if (scan && entry == incoming &&
+                paths.MatchesIndex(name, entry, stats, attributes, ref checkedParent, token, exact: true))
             {
                 if (recheck == null) keep.Add(name);
                 continue;

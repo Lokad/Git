@@ -202,14 +202,32 @@ public sealed partial class Repository
             }
         if (names.Count == 0 && (exact != null || pattern != null))
             throw new FileNotFoundException("No eligible path matched the staging request.");
-        var result = entries.Where(e => !names.Contains(e.Path.ToString())).ToList();
-        foreach (var name in names)
+
+        // A tracked path keeps its position even when resolving multiple stages.
+        // Deletions and content edits cannot introduce path collisions.
+        var result = new List<GitIndexEntry>(entries.Count);
+        bool newLink = false;
+        for (int i = 0; i < entries.Count; i++)
         {
-            GitTreeEntry? previous = tracked.TryGetValue(name, out var old) ? old : null;
-            if (reader.Read(name, previous, write: true) is { } file) result.Add(new(file));
+            var entry = entries[i];
+            string name = entry.Path.ToString();
+            if (!names.Remove(name))
+            {
+                result.Add(entry);
+                continue;
+            }
+            if (reader.Read(name, entry.File, write: true) is { } file)
+            {
+                result.Add(new(file));
+                newLink |= file.Mode == GitFileMode.SymbolicLink && entry.File.Mode != file.Mode;
+            }
+            while (i + 1 < entries.Count && entries[i + 1].Path == entry.Path) i++;
         }
-        paths.Validate(result.DistinctBy(e => e.Path).Select(e => e.File), token);
-        return result.OrderBy(e => e.Path).ThenBy(e => e.Stage).ToArray();
+        foreach (string name in names)
+            if (reader.Read(name, null, write: true) is { } file) result.Add(new(file));
+        if (newLink || names.Count != 0)
+            paths.Validate(result.DistinctBy(e => e.Path).Select(e => e.File), token);
+        return names.Count == 0 ? result.ToArray() : result.OrderBy(e => e.Path).ThenBy(e => e.Stage).ToArray();
 
         bool Matches(string name)
         {
