@@ -380,6 +380,10 @@ to the upstream tip and the status is `RebasedWithoutCommits`.
 `PullAsync(actor, mode)` fetches the configured upstream and
 applies `FastForwardOnly`, `Merge` or `Rebase`.
 
+Merge and rebase can stop at a visible fork in linear history, even in a
+shallow clone. Divergent histories with `FullVerification` and explicit
+`MergeBases` queries require complete ancestry.
+
 Content merges honor the built-in `text`, `binary` and `union` drivers.
 `-merge` and the `binary` attribute leave competing edits for resolution.
 Custom drivers are never executed. Selecting one for a content merge

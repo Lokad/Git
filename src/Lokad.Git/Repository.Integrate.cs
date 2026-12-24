@@ -161,9 +161,11 @@ public sealed partial class Repository
 
     // Explore both tips breadth first. A shallow boundary on one side
     // cannot invalidate a positive ancestry proof from the other side.
-    private TipRelation CompareTips(ObjectId current, ObjectId incoming, CancellationToken token)
+    private (TipRelation Relation, ObjectId? Fork) CompareTips(ObjectId current, ObjectId incoming,
+        CancellationToken token)
     {
-        if (current == incoming) return TipRelation.UpToDate;
+        if (current == incoming) return (TipRelation.UpToDate, null);
+        bool linear = !FullVerification;
         var shallow = _refs.ReadShallow(token);
         ObjectId? incomplete = null;
         HashSet<ObjectId> local = [current], remote = [incoming];
@@ -179,30 +181,36 @@ public sealed partial class Repository
                 incomplete ??= item.Id;
                 continue;
             }
+            // Before either side branches there is a unique path from
+            // each tip. Their first intersection dominates all older bases.
+            if (commit.Parents.Count > 1) linear = false;
             foreach (var parent in commit.Parents)
             {
                 if (parent == (item.Incoming ? current : incoming))
-                    return item.Incoming ? TipRelation.FastForward : TipRelation.UpToDate;
+                    return (item.Incoming ? TipRelation.FastForward : TipRelation.UpToDate, null);
+                if (linear && (item.Incoming ? local : remote).Contains(parent))
+                    return (TipRelation.Diverged, parent);
                 if ((item.Incoming ? remote : local).Add(parent)) pending.Enqueue((parent, item.Incoming));
             }
         }
         if (incomplete.HasValue) throw new ShallowHistoryException(incomplete.Value);
-        return TipRelation.Diverged;
+        return (TipRelation.Diverged, null);
     }
 
     private Transition? PlanMerge(GitReference head, ObjectId target, GitIdentity actor, GitMergeMode mode,
         ReadOnlyMemory<byte>? message, CancellationToken token)
     {
         var current = head.Id!.Value;
-        var relation = CompareTips(current, target, token);
+        var (relation, fork) = CompareTips(current, target, token);
         if (relation == TipRelation.UpToDate) return null;
         CheckSigning("merge", "verifysignatures");
         if (mode != GitMergeMode.NoFastForward && relation == TipRelation.FastForward)
             return new(GitIntegrationStatus.FastForwarded, target, Snapshot(target, token));
         if (mode == GitMergeMode.FastForwardOnly) throw new InvalidOperationException("A fast-forward is impossible.");
         CheckSigning("commit");
-        var snapshot = relation == TipRelation.FastForward
-            ? Snapshot(target, token) : CombineHeads(current, target, actor, token);
+        var snapshot = relation == TipRelation.FastForward ? Snapshot(target, token)
+            : fork.HasValue ? CombineTrees(fork, current, target, token)
+            : CombineHeads(current, target, actor, token);
         var state = new IntegrationState(IntegrationKind.Merge, current, head.SymbolicTarget, current, target, []);
         var bytes = message?.ToArray() ?? HeaderEncoding.GetBytes($"Merge commit '{target}'\n");
         return CompleteOrStop(state, snapshot, actor, bytes, token);
@@ -248,12 +256,14 @@ public sealed partial class Repository
     private Transition? PlanRebase(GitReference head, ObjectId onto, GitIdentity actor, CancellationToken token)
     {
         var original = head.Id!.Value;
-        var relation = CompareTips(original, onto, token);
+        var (relation, fork) = CompareTips(original, onto, token);
         if (relation == TipRelation.UpToDate) return null;
         if (relation == TipRelation.FastForward)
             return new(GitIntegrationStatus.FastForwarded, onto, Snapshot(onto, token));
-        var todo = WalkRange(onto, original, order: GitHistoryOrder.Topological, cancellationToken: token)
-            .Where(c => c.Parents.Count < 2).Select(c => c.Id).Reverse().ToArray();
+        var commits = fork.HasValue
+            ? WalkFirstParent(original, int.MaxValue, token).TakeWhile(c => c.Id != fork)
+            : WalkRange(onto, original, order: GitHistoryOrder.Topological, cancellationToken: token);
+        var todo = commits.Where(c => c.Parents.Count < 2).Select(c => c.Id).Reverse().ToArray();
         return Replay(original, head.SymbolicTarget, onto, onto, todo, actor, token);
     }
 

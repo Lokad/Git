@@ -13,6 +13,34 @@ public sealed class IntegrationTests : IDisposable
     public void Dispose() => _root.DeleteFixture();
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void IntegrationCanProveALinearForkAboveAShallowBoundary(bool rebase)
+    {
+        var repo = Repository.Init(Root);
+        var root = Commit(repo, [], ("a", "base"));
+        var fork = Commit(repo, [root], ("a", "visible"));
+        var one = Commit(repo, [fork], ("a", "visible"), ("b", "first"));
+        var left = Commit(repo, [one], ("a", "visible"), ("b", "last"));
+        var right = Commit(repo, [fork], ("a", "incoming"));
+        repo.HardReset(left, Actor);
+        Put(".git/shallow", root + "\n");
+        Assert.Throws<ShallowHistoryException>(() => repo.MergeBases(left, right));
+        var strict = Repository.Open(Root, new() { FullVerification = true });
+        Assert.Throws<ShallowHistoryException>(() => strict.Merge(right, Actor));
+        Assert.Equal(left, repo.Resolve("HEAD"));
+
+        var result = rebase ? repo.Rebase(right, Actor) : repo.Merge(right, Actor);
+        Assert.Equal(GitIntegrationStatus.Committed, result.Status);
+        Assert.Equal("incoming", File.ReadAllText(At("a")));
+        Assert.Equal("last", File.ReadAllText(At("b")));
+        var parents = repo.ReadCommit(result.Head).Parents;
+        if (rebase) Assert.Equal([right], repo.ReadCommit(Assert.Single(parents)).Parents);
+        else Assert.Equal([left, right], parents);
+    }
+
+
+    [Theory]
     [InlineData("-merge")]
     [InlineData("binary")]
     [InlineData("merge=binary")]
