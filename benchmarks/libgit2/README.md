@@ -126,6 +126,7 @@ python3 benchmarks/libgit2/summarize.py "$work/selected.txt" "$work/pairs.csv" >
 
 The summary rejects missing, duplicate, unexpected, unverified or
 incomplete cases. It reports medians and the middle nine paired ratios.
-Ratios above 1 mean Lokad.Git took longer. `--gaps` checks the 1.10 limit
-independently in each run, lists the largest ratios and flags cases that
-met the limit in only one run.
+Ratios above 1 mean Lokad.Git took longer. `--gaps` uses a 1.10× diagnostic
+cutoff. It lists the five largest gaps and every case that exceeds the
+cutoff in just one run. The [performance review](../../docs/libgit2-performance.md)
+focuses on workloads above 1.30× in both runs.

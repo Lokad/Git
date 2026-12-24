@@ -11,7 +11,7 @@ detection and fresh reads.
   Checking the whole table rejects malformed entries and unsupported
   replacement refs at open time. libgit2 loads packed refs on demand.
   Reuse an open repository when possible.
-- **Repeated 4 KiB reads at delta depths 1 and 32** cost about 2 µs extra.
+- **Repeated raw 4 KiB reads at delta depths 1 and 32** cost about 2 µs extra.
   Each read reopens the pack and checks the encoded bytes to detect
   replacement or damage even when timestamps match. The application
   retains control of .NET's process-wide file locking policy.
@@ -53,16 +53,20 @@ parents. The Git-repacked inputs use default compression and delta search.
 | Find a file 32 directories deep, fresh | 113.1–114.1 | 108.7–110.6 | 1.03–1.04 | 167,493 |
 | 100 changes among 10,000 files, warm | 1,210–1,240 | 3,175–3,187 | 0.38–0.39 | 22,352 |
 | 64 blobs of 2 KiB across 64 packs, warm | 608.7–612.5 | 688.8–690.6 | 0.88 | 171,906 |
-| Open a 4 KiB blob after 32 deltas, fresh | 69.9–70.6 | 85.5–88.4 | 0.80–0.82 | 38,233 |
-| Raw read of that blob, warm | 7.65–7.68 | 5.78–5.79 | 1.32–1.33 | 4,392 |
-| Raw 4 KiB blob after one delta, warm | 7.61–7.62 | 5.54–5.56 | 1.37 | 4,392 |
-| Raw 2 MiB blob after eight deltas, warm | 2,510–2,542 | 4,713–6,093 | 0.42–0.53 | 1,168 |
+| `OpenBlob`, 4 KiB after 32 REF deltas, fresh | 69.9–70.6 | 85.5–88.4 | 0.80–0.82 | 38,233 |
+| `ReadObject`, 4 KiB after 32 mixed REF and OFS deltas, warm | 7.65–7.68 | 5.78–5.79 | 1.32–1.33 | 4,392 |
+| `ReadObject`, 4 KiB after one OFS delta, warm | 7.61–7.62 | 5.54–5.56 | 1.37 | 4,392 |
+| `ReadObject`, 2 MiB after eight mixed REF and OFS deltas, warm | 2,510–2,542 | 4,713–6,093 | 0.42–0.53 | 1,168 |
 
 For full walks the managed API decodes commits while libgit2’s revwalk
-returns IDs. Both write the same IDs to the output. Blob calls include
-copying every byte. libgit2 retains mapped pack windows. For a second pass
-over the same verified snapshot, keep the `GitObject` alive and set
-`obj.Content.Position = 0`. Call `ReadObject` again to check current storage.
+returns IDs. Both write the same IDs to the output.
+
+Blob calls copy every byte. The two depth-32 cases use different packs.
+REF deltas identify the base by object ID and OFS deltas by offset.
+Warm `OpenBlob` can reuse a verified snapshot of a small blob. Warm
+`ReadObject` checks current storage. libgit2 retains mapped pack windows.
+To reread the same snapshot, keep the `GitObject` alive and rewind
+`obj.Content.Position` to zero.
 
 ## References
 
