@@ -120,6 +120,29 @@ public sealed class CheckoutTests : IDisposable
     }
 
     [Fact]
+    public void ReplacementsRecheckParentsAndReportOnlyAppliedEdits()
+    {
+        var repo = Repository.Init(Target);
+        var first = Commit(repo, [], ("a", "old"), ("dir/b", "old"));
+        var next = Commit(repo, [first], ("a", "new"), ("dir/b", "new"));
+        repo.HardReset(first, Ada);
+        var index = File.ReadAllBytes(At(".git/index"));
+
+        var error = Assert.Throws<GitWorktreeException>(() => repo.ChangeWorktree(
+            null, next, Ada, null, default, name =>
+            {
+                if (name == "dir/b") Directory.CreateDirectory(At("dir/.git"));
+            }));
+
+        Assert.Equal(new GitPath("a"), Assert.Single(error.ChangedPaths));
+        Assert.Equal("new", File.ReadAllText(At("a")));
+        Assert.Equal("old", File.ReadAllText(At("dir/b")));
+        Assert.Equal(first, repo.Resolve("HEAD"));
+        Assert.Equal(index, File.ReadAllBytes(At(".git/index")));
+        Assert.Empty(Directory.GetDirectories(At(".git"), "checkout-*"));
+    }
+
+    [Fact]
     public void InterruptionsReportChangedPathsAndKeepPreviousHeadAndIndex()
     {
         using var source = new ReaderFixture(false, false);

@@ -16,7 +16,7 @@ internal sealed class WorktreeChanges(Repository repo, WorktreePaths paths, Canc
     Dictionary<GitTreeEntry, IndexStat>? stats = null) : IDisposable
 {
     private readonly string _stage = Path.Combine(repo.GitDirectory, "checkout-" + Guid.NewGuid().ToString("N"));
-    private readonly Dictionary<string, DiskKind> _remove = new(paths.Comparer);
+    private readonly Dictionary<string, (DiskKind Kind, string? Replacement)> _remove = new(paths.Comparer);
     private readonly HashSet<string> _prune = new(paths.Comparer);
     private sealed record Installation(string Name, string? Source, List<GitPath>? Children = null);
     private readonly List<Installation> _put = [];
@@ -170,7 +170,17 @@ internal sealed class WorktreeChanges(Repository repo, WorktreePaths paths, Canc
             }
             if (!clean && old != null && !old.Matches(name, entry, kind, token))
                 throw new GitWorktreeConflictException(name);
-            _remove.Add(name, kind);
+            // An in-place edit needs neither an empty-directory pass nor a
+            // second walk of the same parents to install the staged file.
+            if (kind == DiskKind.File && incoming.Path == entry.Path &&
+                incoming.Mode is GitFileMode.Regular or GitFileMode.Executable)
+            {
+                string replacement = StagePath();
+                Write(name, incoming, replacement);
+                _remove.Add(name, (kind, replacement));
+                continue;
+            }
+            _remove.Add(name, (kind, null));
             for (int i = name.LastIndexOf('/'); i > 0; i = name.LastIndexOf('/', i - 1))
                 if (!_prune.Add(name[..i])) break;
         }
@@ -182,6 +192,7 @@ internal sealed class WorktreeChanges(Repository repo, WorktreePaths paths, Canc
         {
             token.ThrowIfCancellationRequested();
             if (hard ? keep.Contains(name) : entry == staged.GetValueOrDefault(name)) continue;
+            if (_remove.GetValueOrDefault(name).Replacement != null) continue;
             var kind = Inspect(name, out var missing);
             if (kind == DiskKind.Directory)
             {
@@ -195,17 +206,12 @@ internal sealed class WorktreeChanges(Repository repo, WorktreePaths paths, Canc
             else if (kind != DiskKind.Missing && !_remove.ContainsKey(name))
                 throw new GitWorktreeConflictException(name);
 
-            if (!_created)
-            {
-                Repository.EnsureDirectory(_stage);
-                _created = true;
-            }
             string source;
             if (together && missing != null)
             {
                 if (!directories.TryGetValue(missing, out var group))
                 {
-                    group = new(missing, Path.Combine(_stage, Path.GetRandomFileName()), []);
+                    group = new(missing, StagePath(), []);
                     directories.Add(missing, group);
                     _put.Add(group);
                 }
@@ -223,9 +229,24 @@ internal sealed class WorktreeChanges(Repository repo, WorktreePaths paths, Canc
                     _put.Add(new(name, null));
                     continue;
                 }
-                source = Path.Combine(_stage, Path.GetRandomFileName());
+                source = StagePath();
                 _put.Add(new(name, source));
             }
+            Write(name, entry, source);
+        }
+
+        string StagePath()
+        {
+            if (!_created)
+            {
+                Repository.EnsureDirectory(_stage);
+                _created = true;
+            }
+            return Path.Combine(_stage, Path.GetRandomFileName());
+        }
+
+        void Write(string name, GitTreeEntry entry, string source)
+        {
             writer.Create(name, entry, source, token);
             if (stats != null && entry.Mode is GitFileMode.Regular or GitFileMode.Executable)
                 IndexStat.Record(stats, entry, IndexStat.FromFile(source));
@@ -262,7 +283,7 @@ internal sealed class WorktreeChanges(Repository repo, WorktreePaths paths, Canc
 
     internal void Apply(List<GitPath> changed, Action<string>? before)
     {
-        foreach (var (name, kind) in _remove)
+        foreach (var (name, (kind, replacement)) in _remove)
         {
             token.ThrowIfCancellationRequested();
             before?.Invoke(name);
@@ -270,6 +291,7 @@ internal sealed class WorktreeChanges(Repository repo, WorktreePaths paths, Canc
             if (paths.Kind(name) != kind) throw new GitWorktreeConflictException(name);
             paths.Delete(name, kind);
             changed.Add(new GitPath(name));
+            if (replacement != null) File.Move(replacement, paths.Full(name));
         }
         foreach (string name in _prune.OrderByDescending(n => n.Length))
         {
