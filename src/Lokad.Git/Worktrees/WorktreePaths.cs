@@ -166,10 +166,20 @@ internal sealed class WorktreePaths
         return entries;
     }
 
-    internal static string DecodeRules(ReadOnlySpan<byte> bytes, string file)
+    // Git splits rules at LF. A CR inside a line is part of the pattern.
+    internal static IEnumerable<string> RuleLines(byte[] bytes, string file)
     {
-        try { return Utf8.GetString(bytes).TrimStart('\ufeff'); }
+        string text;
+        try { text = Utf8.GetString(bytes); }
         catch (DecoderFallbackException e) { throw new InvalidDataException($"Invalid UTF-8 in '{file}'.", e); }
+        int start = text.StartsWith('\ufeff') ? 1 : 0;
+        while (start < text.Length)
+        {
+            int end = text.IndexOf('\n', start);
+            if (end < 0) end = text.Length;
+            yield return text[start..(end > start && text[end - 1] == '\r' ? end - 1 : end)];
+            start = end + 1;
+        }
     }
 
     internal static string Name(GitPath raw)

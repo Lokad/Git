@@ -18,16 +18,7 @@ internal sealed class WorktreePattern
         if (_directory) pattern = pattern[..^1];
         _basename = !pattern.Contains('/');
         if (pattern.StartsWith('/')) pattern = pattern[1..];
-        string[] parts = pattern.Split('/');
-        _parts = new byte[parts.Length][];
-        for (int i = 0; i < parts.Length; i++)
-        {
-            string part = parts[i];
-            // An unpaired escape belongs to the separator, not the name.
-            if (i + 1 < parts.Length && ((part.Length - part.AsSpan().TrimEnd('\\').Length) & 1) != 0)
-                part = part[..^1];
-            _parts[i] = Encoding.UTF8.GetBytes(part.Length > 2 && !part.AsSpan().ContainsAnyExcept('*') ? "**" : part);
-        }
+        _parts = _basename ? [Encoding.UTF8.GetBytes(pattern)] : ByteGlob.PathComponents(pattern);
     }
 
     internal bool Matches(string path, bool directory, CancellationToken token)

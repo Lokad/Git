@@ -112,12 +112,12 @@ internal sealed class UntrackedScan(Repository repo, WorktreePaths paths,
         byte[] bytes = new byte[stream.Length];
         _budget -= bytes.Length;
         stream.ReadExactly(bytes);
-        using var reader = new StringReader(WorktreePaths.DecodeRules(bytes, file));
-        while (reader.ReadLine() is { } line)
+        foreach (var line in WorktreePaths.RuleLines(bytes, file))
         {
             token.ThrowIfCancellationRequested();
             if (line.Length == 0 || line[0] == '#') continue;
-            int end = line.Length;
+            int end = line.IndexOf('\0');
+            if (end < 0) end = line.Length;
             while (end > 0 && line[end - 1] == ' ')
             {
                 int i = end - 2;

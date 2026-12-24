@@ -23,6 +23,25 @@ public sealed class CleanTests : IDisposable
         File.WriteAllText(At(ReaderFixture.FilePath), "edited");
     }
 
+    [GitTheory]
+    [InlineData("keys/[^/]*.key", "keys/private.key")]
+    [InlineData("keys/**/[!/]ecret.key", "keys/sub/secret.key")]
+    public async Task CleanAndStageProtectTheSameKeysAsGit(string rule, string name)
+    {
+        var repo = Repository.Init(Target);
+        File.WriteAllText(At(".gitignore"), rule + "\n");
+        repo.Stage(new(".gitignore"));
+        Directory.CreateDirectory(Path.GetDirectoryName(At(name))!);
+        File.WriteAllText(At(name), "keep");
+        await GitCli.RunAsync(Target, "check-ignore", name);
+        await GitCli.RunAsync(Target, "clean", "-fd");
+        Assert.Empty(repo.Clean(new() { Directories = true }));
+        Assert.Empty(repo.Clean(new() { Directories = true, Delete = true }));
+        Assert.Equal("keep", File.ReadAllText(At(name)));
+        repo.StageAll();
+        Assert.Equal(".gitignore", Assert.Single(repo.ReadIndex()).Path.ToString());
+    }
+
     [Theory]
     [InlineData(GitObjectFormat.Sha1)]
     [InlineData(GitObjectFormat.Sha256)]
@@ -31,9 +50,11 @@ public sealed class CleanTests : IDisposable
         var repo = Repository.Init(Target, new() { Format = format });
         repo.SetConfigValues("core", null, "ignorecase", ["true"]);
         File.WriteAllText(At(".gitignore"), "foo/***/bar\n!foo/keep/bar\nfoo/x***y/baz\n" +
-            "foo\\/secret\n[[:upper:]]*.key\n!public.key\n[A-z].dat\n[A-Z].bin\n");
+            "foo\\/secret\n[[:upper:]]*.key\n!public.key\n[A-z].dat\n[A-Z].bin\n" +
+            "keys/**/[^/]*.pem\n[a-Z].bak\n*.token\0note\n*.safe\n!*.safe\r!*.txt\n");
         repo.Stage(new(".gitignore"));
-        string[] ignored = ["foo/bar", "foo/a/bar", "foo/a/b/bar", "foo/xy/baz", "foo/secret", "X.key", "_.dat", "z.bin"];
+        string[] ignored = ["foo/bar", "foo/a/bar", "foo/a/b/bar", "foo/xy/baz", "foo/secret", "X.key", "_.dat", "z.bin",
+            "keys/private.pem", "keys/sub/private.pem", "a.bak", "local.token", "local.safe"];
         string[] visible = ["1.key", "_.bin", "foo/keep/bar", "foo/x/y/baz", "public.key"];
         foreach (var name in ignored.Concat(visible))
         {

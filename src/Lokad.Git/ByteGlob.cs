@@ -31,6 +31,40 @@ internal static class ByteGlob
         return !pattern[p..].ContainsAnyExcept((byte)'*');
     }
 
+    // A slash inside a bracket expression is a member of the class. Use
+    // the same parser here and when matching, including escapes and [:class:].
+    internal static byte[][] PathComponents(string path)
+    {
+        byte[] bytes = Encoding.UTF8.GetBytes(path);
+        var parts = new List<byte[]>();
+        int start = 0;
+        for (int i = 0; i < bytes.Length;)
+        {
+            bool escaped = bytes[i] == '\\' && i + 1 < bytes.Length && bytes[i + 1] == '/';
+            if (!escaped && bytes[i] != '/')
+            {
+                MatchesByte(0, bytes, ref i, false);
+                continue;
+            }
+            Add(i, escaped);
+            i += escaped ? 2 : 1;
+            start = i;
+        }
+        Add(bytes.Length, false);
+        return parts.ToArray();
+
+        void Add(int end, bool escaped)
+        {
+            if (end - start >= 2 && !bytes.AsSpan(start, end - start).ContainsAnyExcept((byte)'*'))
+            {
+                // Only an unescaped separator lets **/ skip all directories.
+                if (escaped) parts.Add("*"u8.ToArray());
+                parts.Add("**"u8.ToArray());
+            }
+            else parts.Add(bytes[start..end]);
+        }
+    }
+
     // Git folds ASCII literals and the input byte. Ranges and POSIX
     // character classes must retain their original spelling.
     private static byte Fold(byte c) => char.IsAsciiLetterUpper((char)c) ? (byte)(c | 32) : c;
@@ -68,6 +102,7 @@ internal static class ByteGlob
                 continue;
             }
             byte lower = NextLiteral(pattern, ref index);
+            matched |= value == lower;
             if (index + 1 < pattern.Length && pattern[index] == '-' && pattern[index + 1] != ']')
             {
                 index++;
@@ -79,8 +114,6 @@ internal static class ByteGlob
                     matched |= capital >= lower && capital <= upper;
                 }
             }
-            else
-                matched |= value == lower;
         }
         return false;
     }

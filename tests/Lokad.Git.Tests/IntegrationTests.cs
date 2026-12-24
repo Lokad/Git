@@ -48,7 +48,7 @@ public sealed class IntegrationTests : IDisposable
     {
         var repo = Repository.Init(Root);
         ObjectId Version(ObjectId[] parents, string text) => Commit(repo, parents,
-            (".gitattributes", "* merge\n"), ("dir/.gitattributes", $"f {policy}\n"), ("dir/f", text));
+            (".gitattributes", "* merge\n"), ("dir/.gitattributes", $"[!/] {policy}\n"), ("dir/f", text));
         var root = Version([], "a\nb\nc\n");
         var left = Version([root], "A\nb\nc\n");
         var right = Version([root], "a\nb\nC\n");

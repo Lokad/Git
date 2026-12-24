@@ -129,11 +129,10 @@ internal sealed class WorktreeAttributes
     {
         var data = new byte[stream.Length];
         stream.ReadExactly(data);
-        using var lines = new StringReader(WorktreePaths.DecodeRules(data, file));
-        while (lines.ReadLine() is { } line)
+        foreach (var raw in WorktreePaths.RuleLines(data, file))
         {
             token.ThrowIfCancellationRequested();
-            line = line.TrimStart(' ', '\t');
+            var line = raw.TrimStart(' ', '\t');
             if (line.Length > 0 && line[0] != '#') yield return line;
         }
     }

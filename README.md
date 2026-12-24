@@ -195,7 +195,10 @@ or removing the final newline always counts as a change. Git's
 
 - `Stage(path)` stages a file or directory. `StageAll()` covers the whole
   worktree. Staging checks file bytes even when metadata matches
-  the index and skips ignored additions unless forced.
+  the index and skips ignored additions unless forced. Staging and
+  cleanup use UTF-8 rules from `.gitignore` and `.git/info/exclude`,
+  including negation, bracket expressions and recursive `**` patterns.
+  External exclude files are unsupported.
 - Set `GitCommitOptions.IncludeTracked` to include unstaged edits and
   deletions, or `Amend` to replace the tip. Commit messages use the exact
   supplied bytes, including any final newline.
