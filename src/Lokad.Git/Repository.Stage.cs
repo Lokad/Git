@@ -59,6 +59,7 @@ public sealed partial class Repository
 
     /// <summary>Compares HEAD, the index and tracked files. Optionally lists nonignored untracked files.
     /// Unstaged IDs describe canonical file bytes and may be absent from the object store.</summary>
+    /// <remarks>Normalization can hide line-ending edits that still block checkout or merge.</remarks>
     public IReadOnlyList<GitStatusEntry> Status(bool includeUntracked = true, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -86,7 +87,7 @@ public sealed partial class Repository
     public IReadOnlyList<GitChange> CompareStaged(CancellationToken cancellationToken = default) =>
         StagedChanges(ReadIndex(cancellationToken), RequireHead(cancellationToken), cancellationToken).ToArray();
 
-    /// <summary>Compares resolved index entries to working files, excluding untracked files.</summary>
+    /// <summary>Compares resolved index entries to canonical working file bytes, excluding untracked files.</summary>
     /// <param name="ignoreCrAtEol">Ignore a CR immediately before LF in text, subject to the text size limit.
     /// A missing final newline remains significant.</param>
     /// <param name="cancellationToken">Cancels the comparison.</param>

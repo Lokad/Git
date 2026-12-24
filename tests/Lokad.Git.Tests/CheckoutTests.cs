@@ -282,6 +282,44 @@ public sealed class CheckoutTests : IDisposable
         Assert.Equal("dirty", File.ReadAllText(At("x")));
     }
 
+    private (Repository Repo, ObjectId Next) LineEndingEdit(string eol)
+    {
+        var repo = Repository.Init(Target);
+        var rules = (".gitattributes", $"f text eol={eol}\n");
+        var first = Commit(repo, [], rules, ("f", "one\n"));
+        var next = Commit(repo, [first], rules, ("f", "two\n"));
+        repo.HardReset(first, Ada);
+        File.WriteAllText(At("f"), eol == "lf" ? "one\r\n" : "one\n");
+        return (repo, next);
+    }
+
+    [Theory]
+    [InlineData("lf")]
+    [InlineData("crlf")]
+    public void CanonicalStatusDoesNotAuthorizeOverwritingLineEndingEdits(string eol)
+    {
+        var (repo, next) = LineEndingEdit(eol);
+        string edited = File.ReadAllText(At("f"));
+        Assert.Empty(repo.Status());
+        Assert.Empty(repo.CompareUnstaged());
+        Assert.Empty(repo.DiffUnstaged());
+        Assert.Throws<GitWorktreeConflictException>(() => repo.CheckoutDetached(next, Ada));
+        Assert.Throws<GitWorktreeConflictException>(() => repo.Merge(next, Ada));
+        Assert.Equal(edited, File.ReadAllText(At("f")));
+    }
+
+    [GitTheory]
+    [InlineData("lf")]
+    [InlineData("crlf")]
+    public async Task GitReportsLineEndingEditsButProducesAnEmptyDiff(string eol)
+    {
+        var (_, next) = LineEndingEdit(eol);
+        Assert.Equal(" M f\n"u8.ToArray(), await GitCli.RunAsync(Target, "status", "--porcelain"));
+        Assert.Empty(await GitCli.RunAsync(Target, "diff", "--name-only"));
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            GitCli.RunAsync(Target, "checkout", "--detach", next.ToString()));
+    }
+
     [Fact]
     public void CheckoutReusesNamesButChecksChangedAttributesAndLinkTypes()
     {

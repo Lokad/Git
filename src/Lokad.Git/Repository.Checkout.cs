@@ -4,7 +4,8 @@ public sealed partial class Repository
 {
     /// <summary>Switches to a local branch or detaches at a revision. Carries compatible
     /// staged and unstaged changes. Rejects untracked collisions before applying the plan.</summary>
-    /// <remarks>Checks tracked file contents before replacing or removing them.</remarks>
+    /// <remarks>Checks expected working bytes before replacement or removal, including
+    /// line endings that normalize away in <see cref="Status"/>.</remarks>
     public ObjectId Checkout(string revision, GitIdentity committer, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrEmpty(revision);

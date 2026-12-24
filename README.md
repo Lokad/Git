@@ -214,8 +214,12 @@ compatible edits and raises `GitWorktreeConflictException` on conflicts.
 Checkout and hard reset refuse to overwrite untracked files. Hard reset
 leaves matching files in place.
 
-Checkout checks tracked files before replacement or removal. Status,
-unstaged diff and hard reset read tracked files even when size, mode
+`Status()` and unstaged diffs compare files after line-ending normalization.
+Git's porcelain status can report a line-ending edit even when both diffs
+are empty. Checkout and merge check the expected working bytes before
+replacing or removing a file and can refuse that edit.
+
+Status, unstaged diff and hard reset read tracked files even when size, mode
 and modification time match. .NET lacks a portable Unix change-time
 check, so clean scans can cost more than Git on large working copies.
 
@@ -521,7 +525,7 @@ multi-pack-index, keep markers, promisor metadata or cruft timestamps.
 | Enumerate and compare trees | Raw paths up to 1 MiB, executable bits, symlinks and gitlinks. Up to 1,024 open tree levels including the root and 128 MiB of active tree data. No link traversal, submodule recursion or copy detection. |
 | Read metadata and text | Up to 64 MiB per object or text read. Text diffs allow one million lines per input and a 4,096-edit search after trimming common ends. Pure additions and deletions skip the search. |
 | Write trees and scan working directories | Up to 512 nested directories below the root. Working trees require safe UTF-8 paths. Hooks never run. |
-| Update the index | Full indexes v2–4. Select `index.version` before the first write. The default is v2. Writes preserve the version. Clone, checkout and hard reset record file metadata. No split, sparse, extended or assume-unchanged entries. |
+| Update the index | Full indexes v2–4. Select `index.version` before the first write. The default is v2. Writes preserve the version and reuse valid file metadata for unchanged entries. No split, sparse, extended or assume-unchanged entries. |
 | Handle signatures | Raw objects preserve signatures. Signing and signature verification are unsupported. Configured signing policies and required merge verification block the affected operations. |
 | Transfer objects | Local paths, file URLs, smart HTTPS and provider-backed SSH. Push sends whole objects. Push can stop at shared history. A shallow local receiver requires complete source history. Qualify authentication and push policies with your hosting service. |
 
