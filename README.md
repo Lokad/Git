@@ -90,10 +90,10 @@ Reuse a `Repository` for repeated reports and working-copy refreshes.
 It can reuse verified trees, short ranges and index metadata. Resolve
 moving refs again for each report.
 
-Lokad.Git checks the ID of each object it returns. When reconstructing
-a packed object it can skip hashing intermediate versions. Corruption
-overwritten by a later delta can go unnoticed. `FullVerification` checks
-every version in the chain.
+`ReadObject` checks the requested ID. By default, comparisons between
+commits trust packed tree IDs and entry ordering. Delta reconstruction
+can skip hashing intermediate versions. `FullVerification` checks tree
+ordering and IDs and hashes every version in the chain.
 
 By default, short ranges may skip excluded history. Lookups may inspect
 only relevant pack index entries and packed refs. A fetch can check

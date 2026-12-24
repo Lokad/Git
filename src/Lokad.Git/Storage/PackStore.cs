@@ -183,6 +183,9 @@ internal sealed partial class PackStore(string objectsDirectory, GitObjectFormat
     internal sealed class Cursor(PackStore store, bool probeIndex = false,
         MetadataCache<ObjectId, byte[]>? treeBases = null) : IDisposable
     {
+        // Only ordinary tree comparisons share intermediate tree versions.
+        // Object reads, transfers and full verification never use this cache.
+        internal bool ComparingTrees => treeBases != null;
         private Probe? _probe;
         private IEnumerator<(PackIndex Index, PackReader Pack, long Offset)>? _active;
         internal PackIndex? ActiveIndex => _active?.Current.Index;
@@ -198,7 +201,7 @@ internal sealed partial class PackStore(string objectsDirectory, GitObjectFormat
             depth = saved.Depth;
             if (pending + depth >= MaxChainLength)
                 throw new NotSupportedException("Pack delta chain exceeds 4096 objects.");
-            if (pending == 0) return GitObject.VerifyBuffer(id, saved.Kind, saved.Bytes.ToArray());
+            if (pending == 0 && !ComparingTrees) return GitObject.VerifyBuffer(id, saved.Kind, saved.Bytes.ToArray());
             return GitObject.Buffered(id, saved.Kind, saved.Bytes);
         }
 
@@ -646,8 +649,12 @@ internal sealed partial class PackStore(string objectsDirectory, GitObjectFormat
     private GitObject Read(PackIndex index, PackReader pack, long offset, CancellationToken token,
         bool standalone = false, Cursor? traversal = null)
     {
-        EntryRole Role(bool isBase) => !isBase ? EntryRole.Result
-            : fullVerification ? EntryRole.VerifiedBase : EntryRole.Base;
+        bool comparing = traversal?.ComparingTrees == true;
+        EntryRole Role(bool isBase)
+        {
+            if (isBase) return fullVerification ? EntryRole.VerifiedBase : EntryRole.Unverified;
+            return comparing ? EntryRole.Unverified : EntryRole.Result;
+        }
 
         long start = offset, limit = offset;
         int depth = 0;
@@ -720,7 +727,9 @@ internal sealed partial class PackStore(string objectsDirectory, GitObjectFormat
             using var basis = current;
             token.ThrowIfCancellationRequested();
             traversal?.RememberBase(basis, depth++);
-            current = Extract(pack, entry, basis.Kind, basis.Content, token, Role(deltas.Count != 0), verifier);
+            // The final tree must own its bytes even if no hash is required.
+            current = Extract(pack, entry, basis.Kind, basis.Content, token, Role(deltas.Count != 0),
+                deltas.Count == 0 && comparing ? null : verifier);
         }
         if (standalone && current.Length <= MaxSpillToCache && limit - start <= Scratch.MemoryLimit)
         {
@@ -772,7 +781,7 @@ internal sealed partial class PackStore(string objectsDirectory, GitObjectFormat
         }
     }
 
-    private enum EntryRole { Result, Base, VerifiedBase }
+    private enum EntryRole { Result, Unverified, VerifiedBase }
 
     private static GitObject Extract(PackReader pack, Entry entry, GitObjectKind kind, Stream? basis,
         CancellationToken token, EntryRole role = EntryRole.Result, GitObject.DeltaVerifier? verifier = null)
@@ -788,7 +797,7 @@ internal sealed partial class PackStore(string objectsDirectory, GitObjectFormat
                 var bytes = GC.AllocateUninitializedArray<byte>((int)entry.Length);
                 if (SmallInflater.TryDecode(compressed, bytes))
                 {
-                    if (basis is null) return role == EntryRole.Base ? GitObject.Buffered(entry.Id, kind, bytes)
+                    if (basis is null) return role == EntryRole.Unverified ? GitObject.Buffered(entry.Id, kind, bytes)
                         : GitObject.VerifyBuffer(entry.Id, kind, bytes);
                     using var instructions = new MemoryStream(bytes, writable: false);
                     using var delta = new PackDeltaStream(basis, instructions, entry.Length, token);
@@ -801,7 +810,7 @@ internal sealed partial class PackStore(string objectsDirectory, GitObjectFormat
         using var inflated = new ZLibStream(source, CompressionMode.Decompress);
         using var program = basis is null ? null : new PackDeltaStream(basis, inflated, entry.Length, token);
         var result = program is not null ? ReadDelta(program)
-            : role == EntryRole.Base ? GitObject.ReadDeltaBase(entry.Id, kind, entry.Length, inflated, token, null)
+            : role == EntryRole.Unverified ? GitObject.ReadUnverified(entry.Id, kind, entry.Length, inflated, token, null)
             : GitObject.ReadVerified(entry.Id, kind, entry.Length, inflated, token);
         try
         {
@@ -816,7 +825,7 @@ internal sealed partial class PackStore(string objectsDirectory, GitObjectFormat
 
         GitObject ReadDelta(PackDeltaStream delta)
         {
-            if (role == EntryRole.Base) return GitObject.ReadDeltaBase(entry.Id, kind, delta.Length, delta, token, verifier);
+            if (role == EntryRole.Unverified) return GitObject.ReadUnverified(entry.Id, kind, delta.Length, delta, token, verifier);
             if (verifier is not null && basis is MemoryStream memory && delta.Length <= Scratch.MemoryLimit)
                 return verifier.Read(entry.Id, memory, delta, role == EntryRole.VerifiedBase);
             return GitObject.ReadVerified(entry.Id, kind, delta.Length, delta, token, role == EntryRole.VerifiedBase ? verifier : null);

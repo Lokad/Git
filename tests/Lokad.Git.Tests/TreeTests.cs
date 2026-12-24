@@ -6,6 +6,26 @@ namespace Lokad.Git.Tests;
 public sealed class TreeTests
 {
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void TreeComparisonsCanTrustPackedNamesWithoutWeakeningExplicitReads(bool sha256)
+    {
+        using var fixture = new ReaderFixture(sha256, false);
+        var root = fixture.DirectoryPath;
+        string tree = fixture.TipTreeId;
+        File.Delete(Path.Combine(root, "objects", tree[..2], tree[2..]));
+        byte[] replacement = [.. "100644 old.txt\0"u8, .. Convert.FromHexString(fixture.BlobId)];
+        PackFixture.Write(Path.Combine(root, "objects", "pack"), sha256, [(tree, "tree", replacement)]);
+        var repo = Repository.Open(root);
+        var before = ObjectId.Parse(fixture.FirstCommitId);
+        var after = ObjectId.Parse(fixture.TipId);
+        Assert.Equal(GitChangeKind.Modified, Assert.Single(repo.Compare(before, after)).Kind);
+        Assert.Throws<InvalidDataException>(() => repo.ReadObject(ObjectId.Parse(tree)));
+        var strict = Repository.Open(root, new() { FullVerification = true });
+        Assert.Throws<InvalidDataException>(() => strict.Compare(before, after).ToArray());
+    }
+
+    [Theory]
     [InlineData(false, false)]
     [InlineData(true, false)]
     [InlineData(false, true)]

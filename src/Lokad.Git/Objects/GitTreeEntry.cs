@@ -78,7 +78,7 @@ internal sealed class TreeData(byte[] bytes)
 }
 
 // Keep only the encoded directory and its current entry while walking trees.
-internal sealed class GitTree(TreeData storage, GitObjectFormat format)
+internal sealed class GitTree(TreeData storage, GitObjectFormat format, bool checkOrder = true)
 {
     private readonly byte[] data = storage.Bytes;
     internal int Length => data.Length;
@@ -163,7 +163,7 @@ internal sealed class GitTree(TreeData storage, GitObjectFormat format)
         var hash = rest.Slice(nul + 1, hashSize);
         if (!hash.ContainsAnyExcept((byte)0))
             throw new InvalidDataException("Null object ID in Git tree.");
-        if (_offset != 0)
+        if (checkOrder && _offset != 0)
         {
             var left = _previous.Bytes;
             var right = name.Bytes;

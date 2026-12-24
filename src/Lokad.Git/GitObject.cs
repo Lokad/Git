@@ -188,7 +188,7 @@ public sealed class GitObject : IDisposable
         }
     }
 
-    internal static GitObject ReadDeltaBase(ObjectId id, GitObjectKind kind, long length, Stream stream,
+    internal static GitObject ReadUnverified(ObjectId id, GitObjectKind kind, long length, Stream stream,
         CancellationToken token, DeltaVerifier? scratch) =>
         length <= Scratch.MemoryLimit
             ? Buffered(id, kind, ReadPayload(stream, checked((int)length), token, scratch))

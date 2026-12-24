@@ -77,16 +77,17 @@ public sealed partial class Repository
     private GitTree OpenTree(ObjectId id, CancellationToken token, PackStore.Cursor? cursor = null)
     {
         token.ThrowIfCancellationRequested();
-        if (_trees.Find(id) is { } cached) return new GitTree(cached, Format);
+        bool check = cursor?.ComparingTrees != true;
+        if (_trees.Find(id) is { } cached) return new GitTree(cached, Format, check);
         if (_treeBases.Find(id) is not { } bytes)
         {
             using var tree = ReadObject(id, token, cursor);
             bytes = Metadata(tree, GitObjectKind.Tree, token);
         }
-        else GitObject.VerifyPayload(id, GitObjectKind.Tree, bytes);
+        else if (check) GitObject.VerifyPayload(id, GitObjectKind.Tree, bytes);
         var data = new TreeData(bytes);
         _trees.Remember(id, data, data.CacheCost);
-        return new GitTree(data, Format);
+        return new GitTree(data, Format, check);
     }
 
     /// <summary>Looks up a path at a commit. Does not follow symlinks or enter submodules.</summary>
@@ -196,6 +197,8 @@ public sealed partial class Repository
     /// Compares commits in Git path order. A null old commit means the empty tree.
     /// The default streams changes without reading blobs. Rename detection buffers
     /// the comparison and reports moves at their destination paths.
+    /// Comparing two commits assumes packed tree IDs and entry ordering are correct
+    /// unless <see cref="RepositoryOptions.FullVerification"/> is enabled.
     /// </summary>
     public IEnumerable<GitChange> Compare(ObjectId? oldCommitId, ObjectId newCommitId,
         GitCompareOptions? options = null, CancellationToken cancellationToken = default)
