@@ -134,7 +134,7 @@ public sealed class WorktreeIndexTests
             transaction.Reserve(path);
             var index = WorktreeIndex.Read(path, id.Format, default, stats: stats, retainEncoding: true);
             IndexStat.Record(stats, entries[1].File, expected[entries[1].File]);
-            index.Refresh!.Stage(transaction, path, default);
+            index.Refresh!.Stage(transaction, path, default, durable: false);
             transaction.Publish(default);
         }
         using var full = new MemoryStream();
@@ -145,7 +145,7 @@ public sealed class WorktreeIndexTests
         using var repeat = new MetadataTransaction((step, _) => Assert.Equal(MetadataWriteStep.Lock, step));
         repeat.Reserve(path);
         var clean = WorktreeIndex.Read(path, id.Format, default, stats: new(), retainEncoding: true);
-        Assert.Equal(checksum, clean.Refresh!.Stage(repeat, path, default));
+        Assert.Equal(checksum, clean.Refresh!.Stage(repeat, path, default, durable: false));
         repeat.Publish(default);
     }
 

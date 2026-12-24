@@ -13,6 +13,26 @@ internal sealed class RepositoryLayout
     private volatile IReadOnlyList<GitConfigEntry> _configuration;
     internal IReadOnlyList<GitConfigEntry> Configuration => _configuration;
     private readonly RepositoryOptions? _options;
+    // Neither index nor reference is in Git's default fsync set. The
+    // "added" group includes "committed", which includes references.
+    internal (bool Index, bool References) MetadataFsync
+    {
+        get
+        {
+            var setting = Configuration.LastOrDefault(e =>
+                e.Section == "core" && e.Subsection == null && e.Name == "fsync");
+            if (setting?.Value == null) return default;
+            bool index = false, references = false;
+            foreach (var name in setting.Value.Split(',', StringSplitOptions.TrimEntries))
+            {
+                if (name is "all" or "added") return (true, true);
+                if (name == "index") index = true;
+                if (name is "reference" or "committed") references = true;
+            }
+            return (index, references);
+        }
+    }
+
     internal bool FullVerification => _options?.FullVerification == true;
     internal bool VerifyWorktreeContent => FullVerification || _options?.VerifyWorktreeContent == true;
 

@@ -14,6 +14,7 @@ public sealed partial class Repository
 
     /// <summary>Checks out an exact commit and detaches HEAD without resolving any reference name.
     /// Carries compatible staged and unstaged changes as in <see cref="Checkout"/>.</summary>
+    /// <remarks>Set core.fsync to index,reference for explicit disk flushes of the index and file refs.</remarks>
     public ObjectId CheckoutDetached(ObjectId commit, GitIdentity committer, CancellationToken cancellationToken = default)
     {
         CheckFormat(commit);
@@ -24,7 +25,8 @@ public sealed partial class Repository
     /// Matching tracked files remain in place. Requires the effective origin URL in a clone.
     /// Untracked collisions must be cleaned separately.</summary>
     /// <remarks>Enable <see cref="RepositoryOptions.VerifyWorktreeContent"/> to restore edits that
-    /// preserve file size, modification time and mode.</remarks>
+    /// preserve file size, modification time and mode. Set core.fsync to index,reference
+    /// for explicit disk flushes of the index and file refs.</remarks>
     public void HardReset(ObjectId target, GitIdentity committer, string? expectedOrigin = null,
         CancellationToken cancellationToken = default)
     {
@@ -56,7 +58,7 @@ public sealed partial class Repository
             int version = repo.ReadIndexForUpdate(token).Version;
             var files = repo.EnumerateFiles(target, token).Select(e => new GitIndexEntry(e)).ToArray();
             new WorktreePaths(repo).Validate(files.Select(e => e.File), token);
-            transaction.Stage(IndexPath, s => WorktreeIndex.Write(s, Format, files, token, version), token);
+            transaction.Stage(IndexPath, s => WorktreeIndex.Write(s, Format, files, token, version), token, repo.SyncIndex);
         }
         else if (repo.ReadIndex(token).Any(e => e.Stage != GitIndexStage.Resolved))
             throw new InvalidOperationException("Resolve conflicts before a soft reset.");
@@ -77,7 +79,7 @@ public sealed partial class Repository
         }
         string path = Path.Combine(GitDirectory, "ORIG_HEAD");
         transaction.Reserve(path);
-        transaction.Stage(path, head.Id is { } id ? s => s.Write(WorktreePaths.Utf8.GetBytes($"{id}\n")) : null, token);
+        transaction.Stage(path, head.Id is { } id ? s => s.Write(WorktreePaths.Utf8.GetBytes($"{id}\n")) : null, token, _layout.MetadataFsync.References);
     }
 
     private static List<GitReferenceUpdate> HeadUpdates(GitReference head, ObjectId? target)
@@ -152,10 +154,10 @@ public sealed partial class Repository
         var next = plan.Prepare(head.Id, target, entries, hardReset, _validatedIndex);
         ObjectId checksum = default;
         if (next == entries && refresh != null)
-            checksum = refresh.Stage(transaction, indexPath, token);
+            checksum = refresh.Stage(transaction, indexPath, token, repo.SyncIndex);
         else
             transaction.Stage(indexPath, stream =>
-                checksum = WorktreeIndex.Write(stream, Format, next, token, version, stats), token);
+                checksum = WorktreeIndex.Write(stream, Format, next, token, version, stats), token, repo.SyncIndex);
         repo._refs.StageUpdates(transaction, repo, updates, committer,
             hardReset ? $"reset: moving to {target}" : $"checkout: moving to {revision ?? target.ToString()}", token, allowRootRefs: true);
         var changed = new List<GitPath>();

@@ -6,6 +6,7 @@ public sealed record GitStatusEntry(GitPath Path, GitChange? Staged, GitChange? 
 
 public sealed partial class Repository
 {
+    internal bool SyncIndex => _layout.MetadataFsync.Index;
     private string IndexPath => Path.Combine(GitDirectory, "index");
 
     /// <summary>Reads all index stages in Git path and stage order.</summary>
@@ -161,6 +162,7 @@ public sealed partial class Repository
         var selected = repo.StageFiles(entries, exact, pattern, force, false, token);
         WorktreeIndex.Write(index.Content, Format, selected, token, version);
         token.ThrowIfCancellationRequested();
+        index.Prepare(repo.SyncIndex);
         index.Commit(overwrite: true);
     }
 

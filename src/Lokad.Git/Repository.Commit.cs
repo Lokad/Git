@@ -189,7 +189,8 @@ public sealed partial class Repository
         if (options.IncludeTracked)
         {
             entries = repo.StageFiles(entries, null, null, false, true, cancellationToken);
-            transaction.Stage(IndexPath, s => WorktreeIndex.Write(s, Format, entries, cancellationToken, version), cancellationToken);
+            transaction.Stage(IndexPath, s => WorktreeIndex.Write(s, Format, entries, cancellationToken, version),
+                cancellationToken, repo.SyncIndex);
         }
         // The index is already sorted and resolved.
         var tree = repo.BuildTree(entries.Select(e => e.File).ToArray(), cancellationToken);

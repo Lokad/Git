@@ -101,7 +101,7 @@ internal static class WorktreeIndex
     // entries. Reuse their validated encoding and omit optional extensions.
     internal sealed class StatRefresh(Memory<byte> body, ObjectId original, Dictionary<GitTreeEntry, IndexStat> stats)
     {
-        internal ObjectId Stage(MetadataTransaction transaction, string path, CancellationToken token)
+        internal ObjectId Stage(MetadataTransaction transaction, string path, CancellationToken token, bool durable)
         {
             foreach (var stat in stats.Values)
             {
@@ -118,7 +118,7 @@ internal static class WorktreeIndex
                 {
                     output.Write(body.Span);
                     output.Write(digest);
-                }, token);
+                }, token, durable);
             return checksum;
         }
     }

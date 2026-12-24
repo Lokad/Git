@@ -106,7 +106,8 @@ public sealed partial class Repository
         var next = paths.Validate(plan.Snapshot.Files, token);
         using var changes = new WorktreeChanges(repo, paths, token);
         changes.PrepareFiles(staged, next, abort);
-        files.Stage(IndexPath, stream => WorktreeIndex.Write(stream, Format, plan.Snapshot.Index, token, version), token);
+        files.Stage(IndexPath, stream => WorktreeIndex.Write(stream, Format, plan.Snapshot.Index, token, version),
+            token, repo.SyncIndex);
         var updates = HeadUpdates(head, plan.Head);
         if (start != null) repo.SaveOriginalHead(files, updates, head, token);
         if ((stopped ?? plan.Pending) is { } state)

@@ -126,7 +126,7 @@ public sealed partial class Repository
     {
         paths.Validate(next.DistinctBy(e => e.Path).Select(e => e.File), token);
         WorktreeIndex.Write(index.Content, Format, next.OrderBy(e => e.Path).ThenBy(e => e.Stage).ToArray(), token, version);
-        index.Prepare();
+        index.Prepare(SyncIndex);
         token.ThrowIfCancellationRequested();
     }
 }

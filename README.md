@@ -219,6 +219,11 @@ Set `RepositoryOptions.VerifyWorktreeContent` to compare file contents
 regardless of timestamps while keeping ordinary history checks.
 `FullVerification` includes this check.
 
+By default, checkout and reset close the index, file refs and reflogs before
+renaming them. A power loss can lose recent changes. Set `core.fsync` to
+`index,reference` to flush the index and file refs to disk before renaming.
+`FullVerification` controls integrity checks independently of disk flushing.
+
 | Operation | Effect | Required in a clone |
 | --- | --- | --- |
 | `SoftReset` | Move HEAD and save the old tip in `ORIG_HEAD` | |

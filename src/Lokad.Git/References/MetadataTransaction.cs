@@ -50,7 +50,7 @@ internal sealed class MetadataTransaction(Action<MetadataWriteStep, string>? bef
         _locks.Add(path, new GitLockFile(path, preservePermissions: true));
     }
 
-    internal void Stage(string path, Action<Stream>? write, CancellationToken token)
+    internal void Stage(string path, Action<Stream>? write, CancellationToken token, bool durable = true)
     {
         token.ThrowIfCancellationRequested();
         string? blocker = _blocked?.GetValueOrDefault(path);
@@ -71,7 +71,7 @@ internal sealed class MetadataTransaction(Action<MetadataWriteStep, string>? bef
         {
             write!(replacement.Content);
             token.ThrowIfCancellationRequested();
-            replacement.Prepare();
+            replacement.Prepare(durable);
         }
     }
 

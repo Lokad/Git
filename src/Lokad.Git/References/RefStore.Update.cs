@@ -139,6 +139,7 @@ internal sealed partial class RefStore
             ReftableStack.Edit Owner(string name) => local != null && new RefName(name).IsPrivate ? local : common;
         }
 
+        bool syncReferences = _layout.MetadataFsync.References;
         if (initial && updates.Keys.Any(Pack))
         {
             transaction.Stage(_packedPath, output =>
@@ -152,7 +153,7 @@ internal sealed partial class RefStore
                     if (targets[id] == GitObjectKind.Tag)
                         output.Write(StrictUtf8.GetBytes($"^{repo.Peel(id, null, token)}\n"));
                 }
-            }, token);
+            }, token, syncReferences);
         }
 
         // As with git update-ref, new loose values shadow packed entries.
@@ -169,7 +170,7 @@ internal sealed partial class RefStore
             else
             {
                 string text = value.SymbolicTarget is { } target ? $"ref: {target}\n" : $"{value.Id}\n";
-                transaction.Stage(path, stream => stream.Write(StrictUtf8.GetBytes(text)), token);
+                transaction.Stage(path, stream => stream.Write(StrictUtf8.GetBytes(text)), token, syncReferences);
             }
         }
         GitReferenceValue? Current(string name)
@@ -276,7 +277,7 @@ internal sealed partial class RefStore
                 omitPeeled = line[0] is not ('#' or '^') && drop.Contains(line[(line.IndexOf(' ') + 1)..].ToString());
                 if (!omitPeeled) writer.WriteLine(line);
             }
-        }, token);
+        }, token, _layout.MetadataFsync.References);
     }
 
     private static string ReflogSuffix(GitIdentity actor, string message)
@@ -343,6 +344,6 @@ internal sealed partial class RefStore
         {
             if (File.Exists(source)) MetadataTransaction.Copy(source, stream, token);
             stream.Write(line);
-        }, token);
+        }, token, durable: false);
     }
 }

@@ -4,6 +4,22 @@ namespace Lokad.Git.Tests;
 
 public sealed class ConfigTests
 {
+    [Theory]
+    [InlineData("none", false, false)]
+    [InlineData("all", true, true)]
+    [InlineData("added", true, true)]
+    [InlineData("committed, -index", false, true)]
+    [InlineData("pack, index", true, false)]
+    [InlineData("reference", false, true)]
+    public void MetadataFlushesFollowTheLastCoreFsyncSetting(string value, bool index, bool references)
+    {
+        using var repo = new ReaderFixture(false, false, empty: true);
+        var path = Path.Combine(repo.DirectoryPath, "config");
+        Assert.Equal((false, false), RepositoryLayout.Open(repo.DirectoryPath).MetadataFsync);
+        File.AppendAllText(path, $"\n[core]\nfsync = all\nfsync = {value}\n");
+        Assert.Equal((index, references), RepositoryLayout.Open(repo.DirectoryPath).MetadataFsync);
+    }
+
     [Fact]
     public void UserIncludesAndWorktreeValuesAreOrderedWithCaseSensitiveSubsections()
     {

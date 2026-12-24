@@ -24,6 +24,7 @@ internal sealed class WorktreeWriter(Repository repo, WorktreePaths paths, Workt
         }
         WorktreeIndex.Write(index.Content, repository.Format, entries.Values.Select(x => new GitIndexEntry(x)).ToArray(),
             token, repository.InitialIndexVersion(), stats);
+        index.Prepare(repository.SyncIndex);
         index.Commit(overwrite: false);
     }
 
