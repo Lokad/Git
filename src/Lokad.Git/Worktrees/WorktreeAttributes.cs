@@ -221,13 +221,28 @@ internal readonly record struct TextConversion(bool Automatic, bool Crlf, bool T
         Stream? clean = null;
         try
         {
-            clean = input.Length <= Scratch.MemoryLimit ? new MemoryStream((int)input.Length) : Scratch.CreateFile();
             bool cr = false;
             while (true)
             {
                 token.ThrowIfCancellationRequested();
                 int count = input.Read(buffer);
                 if (count == 0) break;
+                if (clean == null)
+                {
+                    if ((!cr || buffer[0] != 10) && buffer.AsSpan(0, count).IndexOf("\r\n"u8) < 0)
+                    {
+                        cr = buffer[count - 1] == 13;
+                        continue;
+                    }
+                    clean = input.Length <= Scratch.MemoryLimit ? new MemoryStream((int)input.Length) : Scratch.CreateFile();
+                    // A late first CRLF needs the unchanged prefix as well.
+                    if (input.Position != count)
+                    {
+                        input.Position = 0;
+                        cr = false;
+                        continue;
+                    }
+                }
                 int offset = 0;
                 if (cr && buffer[0] != 10) clean.WriteByte(13);
                 for (int i = 1; i < count; i++)
@@ -241,6 +256,7 @@ internal readonly record struct TextConversion(bool Automatic, bool Crlf, bool T
                 cr = buffer[count - 1] == 13;
                 clean.Write(buffer, offset, count - offset - (cr ? 1 : 0));
             }
+            if (clean == null) return null;
             if (cr) clean.WriteByte(13);
             if (clean.Length == input.Length) return null;
             clean.Position = 0;

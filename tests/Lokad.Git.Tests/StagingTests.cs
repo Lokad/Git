@@ -159,11 +159,14 @@ public sealed class StagingTests : IDisposable
         string prefix = new('X', 65535);
         Put("a.txt", prefix + "\r\n\r\n\t\r");
         Put("b.bin", "a\0\r\nb");
-        repo.StagePattern("[ab].*");
+        string unchanged = prefix + "\rx\n\r";
+        Put("c.txt", unchanged);
+        repo.StagePattern("[abc].*");
         var files = repo.ReadIndex();
-        Assert.Equal(2, files.Count);
+        Assert.Equal(3, files.Count);
         Assert.Equal(repo.WriteObject(GitObjectKind.Blob, System.Text.Encoding.UTF8.GetBytes(prefix + "\n\n\t\r")), files[0].File.Id);
         Assert.Equal(repo.WriteObject(GitObjectKind.Blob, "a\0\r\nb"u8), files[1].File.Id);
+        Assert.Equal(repo.WriteObject(GitObjectKind.Blob, System.Text.Encoding.UTF8.GetBytes(unchanged)), files[2].File.Id);
         Assert.Empty(repo.CompareUnstaged());
     }
 
