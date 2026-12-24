@@ -152,6 +152,18 @@ public sealed class StagingTests : IDisposable
     }
 
     [Fact]
+    public void AttributePatternsMatchEscapedSeparatorsAndAsciiClasses()
+    {
+        var repo = Repository.Init(Root);
+        repo.SetConfigValues("core", null, "ignorecase", ["true"]);
+        Directory.CreateDirectory(At("dir"));
+        Put(".gitattributes", "dir\\/[[:upper:]].txt text eol=lf\n");
+        Put("dir/A.txt", "a\r\n");
+        repo.Stage(new("dir/A.txt"));
+        Assert.Equal(repo.WriteObject(GitObjectKind.Blob, "a\n"u8), Assert.Single(repo.ReadIndex()).File.Id);
+    }
+
+    [Fact]
     public void NormalizesSplitCrlfAndPreservesBinaryBytes()
     {
         var repo = Repository.Init(Root);

@@ -6,7 +6,8 @@ namespace Lokad.Git;
 // begin and end. Keep the last star as a restart point.
 internal static class ByteGlob
 {
-    internal static bool Matches(ReadOnlySpan<byte> name, ReadOnlySpan<byte> pattern, CancellationToken token)
+    internal static bool Matches(ReadOnlySpan<byte> name, ReadOnlySpan<byte> pattern, CancellationToken token,
+        bool ignoreCase = false)
     {
         int n = 0, p = 0, star = -1, restart = 0;
         while (n < name.Length)
@@ -17,7 +18,7 @@ internal static class ByteGlob
                 star = ++p;
                 restart = n;
             }
-            else if (p < pattern.Length && MatchesByte(name[n], pattern, ref p))
+            else if (p < pattern.Length && MatchesByte(name[n], pattern, ref p, ignoreCase))
                 n++;
             else if (star >= 0)
             {
@@ -30,15 +31,20 @@ internal static class ByteGlob
         return !pattern[p..].ContainsAnyExcept((byte)'*');
     }
 
-    private static bool MatchesByte(byte value, ReadOnlySpan<byte> pattern, ref int index)
+    // Git folds ASCII literals and the input byte. Ranges and POSIX
+    // character classes must retain their original spelling.
+    private static byte Fold(byte c) => char.IsAsciiLetterUpper((char)c) ? (byte)(c | 32) : c;
+
+    private static bool MatchesByte(byte value, ReadOnlySpan<byte> pattern, ref int index, bool ignoreCase)
     {
+        if (ignoreCase) value = Fold(value);
         byte c = pattern[index++];
         if (c == '?')
             return true;
         if (c == '\\')
             return index < pattern.Length && pattern[index++] == value;
         if (c != '[')
-            return c == value;
+            return (ignoreCase ? Fold(c) : c) == value;
 
         bool negate = index < pattern.Length && pattern[index] is (byte)'!' or (byte)'^';
         if (negate)
@@ -57,7 +63,7 @@ internal static class ByteGlob
                 int end = pattern[(index + 2)..].IndexOf(":]"u8);
                 if (end < 0)
                     return false;
-                matched |= InClass(value, pattern.Slice(index + 2, end));
+                matched |= InClass(value, pattern.Slice(index + 2, end), ignoreCase);
                 index += end + 4;
                 continue;
             }
@@ -67,6 +73,11 @@ internal static class ByteGlob
                 index++;
                 byte upper = NextLiteral(pattern, ref index);
                 matched |= value >= lower && value <= upper;
+                if (ignoreCase && char.IsAsciiLetterLower((char)value))
+                {
+                    int capital = value - 32;
+                    matched |= capital >= lower && capital <= upper;
+                }
             }
             else
                 matched |= value == lower;
@@ -81,7 +92,7 @@ internal static class ByteGlob
         return pattern[index++];
     }
 
-    private static bool InClass(byte value, ReadOnlySpan<byte> name) => Encoding.ASCII.GetString(name) switch
+    private static bool InClass(byte value, ReadOnlySpan<byte> name, bool ignoreCase) => Encoding.ASCII.GetString(name) switch
     {
         "alnum" => char.IsAsciiLetterOrDigit((char)value),
         "alpha" => char.IsAsciiLetter((char)value),
@@ -93,7 +104,7 @@ internal static class ByteGlob
         "print" => value is >= 32 and < 127,
         "punct" => value is > 32 and < 127 && !char.IsAsciiLetterOrDigit((char)value),
         "space" => value is 32 or >= 9 and <= 13,
-        "upper" => char.IsAsciiLetterUpper((char)value),
+        "upper" => ignoreCase ? char.IsAsciiLetter((char)value) : char.IsAsciiLetterUpper((char)value),
         "xdigit" => char.IsAsciiHexDigit((char)value),
         _ => throw new NotSupportedException("Unknown pattern character class.")
     };

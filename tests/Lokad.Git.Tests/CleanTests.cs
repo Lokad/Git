@@ -26,13 +26,15 @@ public sealed class CleanTests : IDisposable
     [Theory]
     [InlineData(GitObjectFormat.Sha1)]
     [InlineData(GitObjectFormat.Sha256)]
-    public void WholeStarRunsProtectIgnoredFilesDuringCleanAndStaging(GitObjectFormat format)
+    public void IgnoredPathsSurviveCleanAndStaging(GitObjectFormat format)
     {
         var repo = Repository.Init(Target, new() { Format = format });
-        File.WriteAllText(At(".gitignore"), "foo/***/bar\n!foo/keep/bar\nfoo/x***y/baz\n");
+        repo.SetConfigValues("core", null, "ignorecase", ["true"]);
+        File.WriteAllText(At(".gitignore"), "foo/***/bar\n!foo/keep/bar\nfoo/x***y/baz\n" +
+            "foo\\/secret\n[[:upper:]]*.key\n!public.key\n[A-z].dat\n[A-Z].bin\n");
         repo.Stage(new(".gitignore"));
-        string[] ignored = ["foo/bar", "foo/a/bar", "foo/a/b/bar", "foo/xy/baz"];
-        string[] visible = ["foo/keep/bar", "foo/x/y/baz"];
+        string[] ignored = ["foo/bar", "foo/a/bar", "foo/a/b/bar", "foo/xy/baz", "foo/secret", "X.key", "_.dat", "z.bin"];
+        string[] visible = ["1.key", "_.bin", "foo/keep/bar", "foo/x/y/baz", "public.key"];
         foreach (var name in ignored.Concat(visible))
         {
             Directory.CreateDirectory(Path.GetDirectoryName(At(name))!);
@@ -125,7 +127,12 @@ public sealed class CleanTests : IDisposable
     {
         using var source = new ReaderFixture(false, false);
         var repo = Repository.Clone(source.DirectoryPath, Target);
+        repo.SetConfigValues("core", null, "ignorecase", ["true"]);
         Dirty();
+        File.AppendAllText(At("docs/.gitignore"), "sub\\/secret\n[[:upper:]]*.key\n!public.key\n[A-z].dat\n");
+        Directory.CreateDirectory(At("docs/sub"));
+        foreach (var name in new[] { "sub/secret", "X.key", "1.key", "public.key", "_.dat" })
+            File.WriteAllText(At("docs/" + name), "data");
         var expected = repo.Clean(new() { Directories = directories, IncludeIgnored = ignored });
         string[] files = Directory.GetFiles(Target, "*", SearchOption.AllDirectories)
             .Where(s => !s.StartsWith(At(".git") + Path.DirectorySeparatorChar, StringComparison.Ordinal)).ToArray();
