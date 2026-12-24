@@ -102,6 +102,54 @@ public sealed class IntegrationTests : IDisposable
         Assert.Equal("new", File.ReadAllText(At("g")));
     }
 
+    [Theory]
+    [InlineData(GitObjectFormat.Sha1)]
+    [InlineData(GitObjectFormat.Sha256)]
+    public void RepeatedLinesCannotHideAnOverlappingDeletion(GitObjectFormat format)
+    {
+        var repo = Repository.Init(Root, new() { Format = format });
+        const string original = "d\nb\nc\nc\nc\n", ours = "x\nb\nc\n", theirs = original + "x\n";
+        var root = Commit(repo, [], ("f", original));
+        var left = Commit(repo, [root], ("f", ours));
+        var right = Commit(repo, [root], ("f", theirs));
+        repo.HardReset(left, Actor);
+        Check(repo.Merge(right, Actor));
+        Check(repo.CherryPick(right, Actor));
+        Check(repo.Rebase(right, Actor));
+        var inverse = Commit(repo, [right], ("f", original));
+        Check(repo.Revert(inverse, Actor));
+        repo.Merge(right, Actor);
+        Put("f", "resolved\n");
+        repo.Stage(new("f"));
+        Assert.Equal(GitIntegrationStatus.Committed, repo.ContinueIntegration(Actor).Status);
+        Assert.Empty(repo.Status());
+
+        void Check(GitIntegrationResult result)
+        {
+            Assert.Equal(GitConflictKind.Content, Assert.Single(result.Conflicts).Kind);
+            Assert.Equal(left, repo.Resolve("HEAD"));
+            Assert.Equal([GitIndexStage.Base, GitIndexStage.Ours, GitIndexStage.Theirs],
+                repo.ReadIndex().Select(e => e.Stage));
+            Assert.Contains("<<<<<<<", File.ReadAllText(At("f")));
+            repo.AbortIntegration();
+            Assert.Equal(ours, File.ReadAllText(At("f")));
+        }
+    }
+
+    [Theory]
+    [InlineData("base\n", "base\nboth\nours\n", "base\nboth\ntheirs\n", "base\nboth\nours\ntheirs\n")]
+    [InlineData("base\n", "ours\n\nend\n", "theirs\n\nend\n", "ours\ntheirs\n\nend\n")]
+    [InlineData("a\r\nb", "a\r\nours", "a\r\ntheirs", "a\r\nours\r\ntheirs")]
+    [InlineData("a\na\n", "a\nz", "", "a\nz\n")]
+    [InlineData("a\nc\na\na\na\n", "a\na\na\n", "a\na\ny\na\n", "a\na\ny\na\n")]
+    public void UnionRefinesTheOverlappingLines(string original, string ours, string theirs, string expected)
+    {
+        var result = TextMerge.Combine(Encoding.UTF8.GetBytes(original), Encoding.UTF8.GetBytes(ours),
+            Encoding.UTF8.GetBytes(theirs), default, union: true);
+        Assert.False(result.Conflict);
+        Assert.Equal(expected, Encoding.UTF8.GetString(result.Bytes));
+    }
+
     [GitTheory]
     [InlineData(GitObjectFormat.Sha1)]
     [InlineData(GitObjectFormat.Sha256)]
@@ -110,9 +158,9 @@ public sealed class IntegrationTests : IDisposable
         var repo = Repository.Init(Root, new() { Format = format });
         ObjectId Version(ObjectId[] parents, string f, string g) => Commit(repo, parents,
             (".gitattributes", "f -merge\ng merge=union\n"), ("f", f), ("g", g));
-        var root = Version([], "a\nb\nc\n", "base");
-        var left = Version([root], "A\nb\nc\n", "ours");
-        var right = Version([root], "a\nb\nC\n", "theirs");
+        var root = Version([], "a\nb\nc\n", "base\n");
+        var left = Version([root], "A\nb\nc\n", "base\nboth\nours\n");
+        var right = Version([root], "a\nb\nC\n", "base\nboth\ntheirs\n");
         repo.HardReset(left, Actor);
         await Assert.ThrowsAsync<InvalidOperationException>(() => GitCli.RunAsync(Root, "-c", "user.name=Tester",
             "-c", "user.email=t@example.org", "merge", "--no-commit", right.ToString()));

@@ -2,23 +2,22 @@ namespace Lokad.Git;
 
 internal static class TextMerge
 {
-    // Cluster overlapping base ranges, including insertions at the same
-    // boundary. Compare the rendered sides of each cluster so identical
-    // changes are applied once even when their edit scripts differ.
     internal static (byte[] Bytes, bool Conflict) Combine(byte[] original, byte[] ours, byte[] theirs,
         CancellationToken token, bool union = false)
     {
         var basis = new TextLines(original, token);
         var left = new TextLines(ours, token);
         var right = new TextLines(theirs, token);
-        var a = basis.Changes(left, token);
-        var b = basis.Changes(right, token);
+        var a = MergeDiff.Changes(basis, left, token);
+        var b = MergeDiff.Changes(basis, right, token);
         using var output = new MemoryStream();
         int i = 0, j = 0, position = 0;
+        TextEdit? pending = null;
         bool conflict = false;
         while (i < a.Count || j < b.Count)
         {
             token.ThrowIfCancellationRequested();
+            // Cluster edits touching the same base lines or insertion point.
             int start = Math.Min(i == a.Count ? int.MaxValue : a[i].Start, j == b.Count ? int.MaxValue : b[j].Start);
             int end = start, leftStart = i, rightStart = j;
             while (true)
@@ -27,50 +26,88 @@ internal static class TextMerge
                 else if (j < b.Count && b[j].Start <= end) end = Math.Max(end, b[j++].End);
                 else break;
             }
-            Append(basis.Range(position, start));
-            if (i == leftStart) Append(Side(right, b, rightStart, j, start, end));
-            else if (j == rightStart) Append(Side(left, a, leftStart, i, start, end));
-            else
+            int x = start + Offset(a, leftStart), y = start + Offset(b, rightStart);
+            int xEnd = end + Offset(a, i), yEnd = end + Offset(b, j);
+            if (i > leftStart && j > rightStart && left.Range(x, xEnd).SequenceEqual(right.Range(y, yEnd)))
+                continue;
+            if (i == leftStart || j == rightStart)
             {
-                var oursChunk = Side(left, a, leftStart, i, start, end);
-                var theirsChunk = Side(right, b, rightStart, j, start, end);
-                if (oursChunk.SequenceEqual(theirsChunk)) Append(oursChunk);
-                else if (union)
+                FlushConflict();
+                // Unchanged lines and our own clean changes come from the left.
+                if (i == leftStart)
                 {
-                    if (theirsChunk.IsEmpty) Append(oursChunk);
-                    else
-                    {
-                        Section(oursChunk);
-                        Append(theirsChunk);
-                    }
+                    Append(left.Range(position, x));
+                    Append(right.Range(y, yEnd));
+                    position = xEnd;
                 }
+                continue;
+            }
+
+            // Refine competing changes so shared lines appear once. Git
+            // keeps conflicts separated by at most three lines together.
+            foreach (var e in MergeDiff.Changes(left.Slice(x, xEnd), right.Slice(y, yEnd), token))
+            {
+                if (pending is { } prior && x + e.Start - prior.End <= 3)
+                    pending = prior with { End = x + e.End, NewEnd = y + e.NewEnd };
                 else
                 {
-                    conflict = true;
-                    Append("<<<<<<< HEAD\n"u8);
-                    Section(oursChunk);
-                    Append("=======\n"u8);
-                    Section(theirsChunk);
-                    Append(">>>>>>> incoming\n"u8);
+                    FlushConflict();
+                    pending = new(x + e.Start, x + e.End, y + e.NewStart, y + e.NewEnd);
                 }
             }
-            position = end;
         }
-        Append(basis.Range(position, basis.Count));
+        FlushConflict();
+        Append(left.Range(position, left.Count));
         return (output.ToArray(), conflict);
 
-        static ReadOnlySpan<byte> Side(TextLines lines, List<TextEdit> edits, int from, int to, int start, int end)
+        static int Offset(List<TextEdit> edits, int count) =>
+            count == 0 ? 0 : edits[count - 1].NewEnd - edits[count - 1].End;
+
+        void FlushConflict()
         {
-            var first = edits[from];
-            var last = edits[to - 1];
-            return lines.Range(first.NewStart - (first.Start - start), last.NewEnd + (end - last.End));
+            if (pending is not { } edit) return;
+            pending = null;
+            Append(left.Range(position, edit.Start));
+            position = edit.End;
+            var first = left.Range(edit.Start, edit.End);
+            var second = right.Range(edit.NewStart, edit.NewEnd);
+            bool crlf = UsesCrlf(left, edit.Start) != false && UsesCrlf(right, edit.NewStart) != false &&
+                UsesCrlf(basis, 0) == true;
+            if (!union)
+            {
+                conflict = true;
+                Append("<<<<<<< HEAD"u8);
+                Newline(crlf);
+            }
+            Append(first);
+            if (!first.IsEmpty && first[^1] != '\n') Newline(crlf);
+            if (!union)
+            {
+                Append("======="u8);
+                Newline(crlf);
+            }
+            Append(second);
+            if (!union)
+            {
+                if (!second.IsEmpty && second[^1] != '\n') Newline(crlf);
+                Append(">>>>>>> incoming"u8);
+                Newline(crlf);
+            }
         }
 
-        void Section(ReadOnlySpan<byte> bytes)
+        static bool? UsesCrlf(TextLines lines, int start)
         {
-            Append(bytes);
-            if (!bytes.IsEmpty && bytes[^1] != '\n') Append("\n"u8);
+            if (lines.Count == 0) return null;
+            int i = Math.Max(0, start - 1);
+            if (!lines.Line(i).Span.EndsWith("\n"u8))
+            {
+                if (i == 0) return null;
+                i--;
+            }
+            return lines.Line(i).Span.EndsWith("\r\n"u8);
         }
+
+        void Newline(bool crlf) => Append(crlf ? "\r\n"u8 : "\n"u8);
 
         void Append(ReadOnlySpan<byte> bytes)
         {

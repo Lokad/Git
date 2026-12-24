@@ -387,7 +387,11 @@ Merge and rebase can stop at a visible fork in linear history, even in a
 shallow clone. Divergent histories with `FullVerification` and explicit
 `MergeBases` queries require complete ancestry.
 
-Content merges honor the built-in `text`, `binary` and `union` drivers.
+Content merges use built-in `text`, `binary` and `union` drivers. Text
+merges align changes around infrequent lines and refine overlapping edits.
+Union keeps both versions of conflicting regions in order. Review the
+result, especially for repeated lines where Git can choose a different
+alignment.
 `-merge` and the `binary` attribute leave competing edits for resolution.
 Custom drivers are never executed. Selecting one for a content merge
 raises `NotSupportedException` before updating the index or HEAD.

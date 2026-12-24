@@ -31,7 +31,7 @@ public enum GitConflictKind
 {
     /// <summary>Both sides changed overlapping lines.</summary>
     Content,
-    /// <summary>The sides contain incompatible binary data.</summary>
+    /// <summary>Binary content or a binary merge driver requires manual resolution.</summary>
     Binary,
     /// <summary>One side removed a file modified by the other.</summary>
     ModifyDelete,

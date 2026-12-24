@@ -9,8 +9,8 @@ internal sealed class TextLines
     internal const int Limit = 64 << 20;
     internal const int BinaryProbe = 8000;
     private readonly byte[] _bytes;
-    private readonly int[] _offsets;
-    internal int Count => _offsets.Length - 1;
+    private readonly ArraySegment<int> _offsets;
+    internal int Count => _offsets.Count - 1;
     internal ReadOnlyMemory<byte> Line(int i) => _bytes.AsMemory(_offsets[i], _offsets[i + 1] - _offsets[i]);
     internal ReadOnlySpan<byte> Range(int start, int end) => _bytes.AsSpan(_offsets[start], _offsets[end] - _offsets[start]);
 
@@ -30,6 +30,10 @@ internal sealed class TextLines
 
         static ReadOnlySpan<byte> TrimCr(ReadOnlySpan<byte> line) => line.EndsWith("\r"u8) ? line[..^1] : line;
     }
+
+    private TextLines(byte[] bytes, ArraySegment<int> offsets) => (_bytes, _offsets) = (bytes, offsets);
+
+    internal TextLines Slice(int start, int end) => new(_bytes, _offsets.Slice(start, end - start + 1));
 
     internal TextLines(byte[] bytes, CancellationToken token)
     {
