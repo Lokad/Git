@@ -8,7 +8,63 @@ internal enum MergeDriver { Text, Binary, Union }
 // order. Never invoke filters or interpreters named by repository data.
 internal sealed class WorktreeAttributes
 {
-    private sealed record Rule(string Line, WorktreePattern Pattern, string[] Attributes);
+    private enum Text { Default, On, Off, Auto }
+    private enum Eol { Default, Lf, Crlf }
+    private readonly record struct Driver(MergeDriver? BuiltIn, string? Name = null);
+
+    // Null leaves an earlier rule in force. An explicit !attribute
+    // restores its default even when a parent directory set it.
+    private sealed class Rule(string line, WorktreePattern pattern)
+    {
+        internal readonly string Line = line;
+        internal readonly WorktreePattern Pattern = pattern;
+        internal Text? Content;
+        internal Eol? Ending;
+        internal Driver? Merge;
+        internal bool? Filter, Encoding, Ident;
+        internal string? Unsupported;
+
+        internal void Set(string attr)
+        {
+            switch (attr)
+            {
+                case "text" or "crlf": Content = Text.On; return;
+                case "text=auto": Content = Text.Auto; return;
+                case "-text" or "-crlf": Content = Text.Off; return;
+                case "!text" or "!crlf": Content = Text.Default; return;
+                case "crlf=input": Content = Text.On; Ending = Eol.Lf; return;
+                case "eol=lf": Ending = Eol.Lf; return;
+                case "eol=crlf": Ending = Eol.Crlf; return;
+                case "-eol" or "!eol": Ending = Eol.Default; return;
+                case "binary": Content = Text.Off; Merge = new(MergeDriver.Binary); return;
+                case "merge": Merge = new(MergeDriver.Text); return;
+                case "-merge": Merge = new(MergeDriver.Binary); return;
+                case "!merge": Merge = new(null); return;
+            }
+
+            bool set = attr[0] is not ('-' or '!');
+            var key = attr.AsSpan(set ? 0 : 1);
+            int separator = key.IndexOf('=');
+            if (separator >= 0) key = key[..separator];
+            switch (key)
+            {
+                case "merge" when set: Merge = new(null, attr[(separator + 1)..]); break;
+                case "text" or "crlf" or "merge" or "eol": Unsupported = attr; break;
+                case "filter": Filter = set; break;
+                case "working-tree-encoding": Encoding = set; break;
+                case "ident": Ident = set; break;
+            }
+        }
+    }
+
+    private struct Settings
+    {
+        internal Text Content;
+        internal Eol Ending;
+        internal Driver Merge;
+        internal bool Filter, Encoding, Ident;
+    }
+
     private readonly Dictionary<string, List<Rule>?> _rules;
     private readonly List<Rule> _info = [];
     private readonly bool _auto;
@@ -54,9 +110,10 @@ internal sealed class WorktreeAttributes
         }
     }
 
-    private List<Rule>? RulesFor(string prefix, CancellationToken token)
+    private List<Rule>? RulesFor(ReadOnlySpan<char> directory, CancellationToken token)
     {
-        if (_rules.TryGetValue(prefix, out var rules)) return rules;
+        if (_rules.GetAlternateLookup<ReadOnlySpan<char>>().TryGetValue(directory, out var rules)) return rules;
+        string prefix = directory.ToString();
         string name = prefix + ".gitattributes";
         var kind = _preferWorking ? _paths.Inspect(name, _index) : DiskKind.Missing;
         if (kind == DiskKind.Link) throw new NotSupportedException("Linked attributes are unsupported.");
@@ -116,7 +173,7 @@ internal sealed class WorktreeAttributes
             {
                 if (lookup.TryGetValue(path.AsSpan(0, start), out var patterns))
                     foreach (var pattern in patterns)
-                        if (pattern.Matches(path[start..], false, token)) return true;
+                        if (pattern.Matches(path.AsSpan(start), false, token)) return true;
                 int slash = path.IndexOf('/', start);
                 if (slash < 0) break;
                 start = slash + 1;
@@ -147,8 +204,10 @@ internal sealed class WorktreeAttributes
             if (line[0] is '"' or '!' || line.StartsWith("[attr]", StringComparison.Ordinal) || line.Contains('\0'))
                 throw new NotSupportedException("Unsupported attributes pattern or macro.");
             string[] fields = line.Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries);
-            if (fields.Length > 1)
-                rules.Add(new(line, new WorktreePattern(fields[0], _ignoreCase), fields[1..]));
+            if (fields.Length < 2) continue;
+            var rule = new Rule(line, new WorktreePattern(fields[0], _ignoreCase));
+            for (int i = 1; i < fields.Length; i++) rule.Set(fields[i]);
+            rules.Add(rule);
         }
         return rules;
     }
@@ -158,11 +217,10 @@ internal sealed class WorktreeAttributes
 
     internal MergeDriver MergeFor(string name, CancellationToken token)
     {
-        Resolve(name, token, out var attr);
-        if (attr == "merge") return MergeDriver.Text;
-        if (attr == "-merge") return MergeDriver.Binary;
-        string? driver = attr == null ? _repo.Configuration.LastOrDefault(e =>
-            e.Section == "merge" && e.Subsection == null && e.Name == "default")?.Value : attr["merge=".Length..];
+        var merge = Resolve(name, token).Merge;
+        if (merge.BuiltIn.HasValue) return merge.BuiltIn.Value;
+        string? driver = merge.Name ?? _repo.Configuration.LastOrDefault(e =>
+            e.Section == "merge" && e.Subsection == null && e.Name == "default")?.Value;
         if (driver == null) return MergeDriver.Text;
         if (_repo.Configuration.Any(e => e.Section == "merge" && e.Subsection == driver && e.Name == "driver"))
             throw new NotSupportedException("External merge drivers are unsupported.");
@@ -175,72 +233,43 @@ internal sealed class WorktreeAttributes
         };
     }
 
-    internal TextConversion For(string name, CancellationToken token) => Resolve(name, token, out _);
-
-    private TextConversion Resolve(string name, CancellationToken token, out string? merge)
+    internal TextConversion For(string name, CancellationToken token)
     {
-        string? text = null, eol = null, driver = null;
-        bool filter = false, encoding = false, ident = false;
+        var settings = Resolve(name, token);
+        bool unspecified = settings.Content == Text.Default && settings.Ending == Eol.Default;
+        if (settings.Content == Text.Off || unspecified && !_auto) return default;
+        return new(settings.Content == Text.Auto || unspecified,
+            settings.Ending == Eol.Crlf || settings.Ending == Eol.Default && _crlf, true);
+    }
+
+    private Settings Resolve(string name, CancellationToken token)
+    {
+        Settings settings = default;
         for (int start = 0; start < name.Length;)
         {
-            if (RulesFor(name[..start], token) is { } local) Apply(local, name[start..]);
+            if (RulesFor(name.AsSpan(0, start), token) is { } local) Apply(local, name.AsSpan(start));
             int slash = name.IndexOf('/', start);
             if (slash < 0) break;
             start = slash + 1;
         }
         Apply(_info, name);
-        merge = driver;
-        if (filter || encoding || ident)
+        if (settings.Filter || settings.Encoding || settings.Ident)
             throw new NotSupportedException("Checkout would require a filter, working-tree encoding or ident expansion.");
-        if (text == "off" || text == null && eol == null && !_auto) return default;
-        return new(text == "auto" || text == null && eol == null, eol == "crlf" || eol == null && _crlf, true);
+        return settings;
 
-        void Apply(List<Rule> rules, string relative)
+        void Apply(List<Rule> rules, ReadOnlySpan<char> relative)
         {
             foreach (var rule in rules)
             {
                 if (!rule.Pattern.Matches(relative, false, token)) continue;
-                foreach (string attr in rule.Attributes)
-                {
-                    bool set = attr[0] is not ('-' or '!');
-                    string key = (set ? attr : attr[1..]).Split('=')[0];
-                    switch (key)
-                    {
-                        case "text":
-                        case "crlf":
-                            text = attr switch
-                            {
-                                "text" or "crlf" => "on",
-                                "text=auto" => "auto",
-                                "-text" or "-crlf" => "off",
-                                "!text" or "!crlf" => null,
-                                "crlf=input" => "on",
-                                _ => throw new NotSupportedException("Unsupported text attribute.")
-                            };
-                            if (attr == "crlf=input") eol = "lf";
-                            break;
-                        case "binary" when attr == "binary": text = "off"; driver = "-merge"; break;
-                        case "merge":
-                            driver = attr switch
-                            {
-                                "!merge" => null,
-                                "merge" or "-merge" => attr,
-                                _ when attr.StartsWith("merge=", StringComparison.Ordinal) => attr,
-                                _ => throw new NotSupportedException("Unsupported merge attribute.")
-                            };
-                            break;
-                        case "eol":
-                            eol = attr switch
-                            {
-                                "eol=lf" => "lf", "eol=crlf" => "crlf", "-eol" or "!eol" => null,
-                                _ => throw new NotSupportedException("Unsupported eol attribute.")
-                            };
-                            break;
-                        case "filter": filter = set; break;
-                        case "working-tree-encoding": encoding = set; break;
-                        case "ident": ident = set; break;
-                    }
-                }
+                if (rule.Unsupported != null)
+                    throw new NotSupportedException($"Unsupported attribute '{rule.Unsupported}'.");
+                settings.Content = rule.Content ?? settings.Content;
+                settings.Ending = rule.Ending ?? settings.Ending;
+                settings.Merge = rule.Merge ?? settings.Merge;
+                settings.Filter = rule.Filter ?? settings.Filter;
+                settings.Encoding = rule.Encoding ?? settings.Encoding;
+                settings.Ident = rule.Ident ?? settings.Ident;
             }
         }
     }

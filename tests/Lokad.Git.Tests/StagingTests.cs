@@ -10,6 +10,26 @@ public sealed class StagingTests : IDisposable
     private void Put(string name, string text) => File.WriteAllText(At(name), text);
     public void Dispose() => _root.DeleteFixture();
 
+    [Fact]
+    public void NestedAttributesOverrideOnlyTheSpecifiedSettings()
+    {
+        var repo = Repository.Init(Root);
+        Directory.CreateDirectory(At("sub"));
+        Put(".gitattributes", "*.txt text eol=lf filter=external\nunused text=invalid\n");
+        Put("sub/.gitattributes", "*.txt !filter\nraw.txt !text !eol\n");
+        Put("sub/raw.txt", "a\r\n");
+        Put("sub/clean.txt", "a\r\n");
+        repo.StagePattern("sub/*.txt");
+        Assert.Equal(["a\n", "a\r\n"], repo.ReadIndex().Select(e =>
+        {
+            using var reader = new StreamReader(repo.OpenBlob(e.File.Id));
+            return reader.ReadToEnd();
+        }));
+        Put("unused", "x");
+        Assert.Throws<NotSupportedException>(() => repo.Stage(new("unused")));
+        Assert.Equal(2, repo.ReadIndex().Count);
+    }
+
     [Theory]
     [InlineData(".gitignore")]
     [InlineData(".gitattributes")]

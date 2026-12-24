@@ -98,7 +98,7 @@ internal sealed class UntrackedScan(Repository repo, WorktreePaths paths,
         {
             token.ThrowIfCancellationRequested();
             var rule = _rules[i];
-            if (rule.Pattern.Matches(path[rule.Prefix.Length..], directory, token)) return !rule.Negate;
+            if (rule.Pattern.Matches(path.AsSpan(rule.Prefix.Length), directory, token)) return !rule.Negate;
         }
         return false;
     }

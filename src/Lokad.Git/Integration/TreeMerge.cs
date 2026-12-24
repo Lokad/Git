@@ -41,10 +41,13 @@ public sealed partial class Repository
         var left = Files(ours);
         var right = Files(theirs);
         // Replay and virtual merges may have a different attribute tree from HEAD.
-        var layout = new WorktreePaths(this);
-        var rules = left.Values.Where(e => WorktreeAttributes.IsAttributes(e.Path))
-            .ToDictionary(e => WorktreePaths.Name(e.Path), layout.Comparer);
-        var attributes = new WorktreeAttributes(this, layout, rules, token, preferWorking: RequireHead(token).Id == ours);
+        var files = left.Values.Where(e => WorktreeAttributes.IsAttributes(e.Path)).ToArray();
+        var attributes = new Lazy<WorktreeAttributes>(() =>
+        {
+            var layout = new WorktreePaths(this);
+            var rules = files.ToDictionary(e => WorktreePaths.Name(e.Path), layout.Comparer);
+            return new(this, layout, rules, token, preferWorking: RequireHead(token).Id == ours);
+        });
         var options = new GitCompareOptions { Renames = GitRenameDetection.Similarity };
         Dictionary<GitPath, GitPath> Renames(ObjectId? id) =>
             basis == null || id == null ? [] : Compare(basis, id.Value, options, token)
@@ -146,7 +149,7 @@ public sealed partial class Repository
     }
 
     private MergePath MergeFile(GitTreeEntry? basis, GitTreeEntry? ours, GitTreeEntry? theirs,
-        WorktreeAttributes attributes, CancellationToken token)
+        Lazy<WorktreeAttributes> attributes, CancellationToken token)
     {
         MergePath Clean(GitTreeEntry? result) => new(basis, ours, theirs, result, null);
         MergePath Conflict(GitConflictKind kind) => new(basis, ours, theirs, ours ?? theirs, kind);
@@ -160,7 +163,7 @@ public sealed partial class Repository
         var mode = a.Mode == basis?.Mode ? b.Mode : a.Mode;
         if (a.Id == b.Id || b.Id == basis?.Id) return Clean(a with { Mode = mode });
         if (a.Id == basis?.Id) return Clean(b with { Mode = mode });
-        var driver = attributes.MergeFor(WorktreePaths.Name(a.Path), token);
+        var driver = attributes.Value.MergeFor(WorktreePaths.Name(a.Path), token);
         if (driver == MergeDriver.Binary) return Conflict(GitConflictKind.Binary);
         byte[] original = ContentBytes(basis, token), left = ContentBytes(a, token), right = ContentBytes(b, token);
         if (TextLines.Binary(original) || TextLines.Binary(left) || TextLines.Binary(right))
